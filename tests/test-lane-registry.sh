@@ -670,7 +670,7 @@ want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -l
 [ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "sidecar: the relaunch passes it as --settings, word for word" || bad "sidecar relaunch: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] $(cat "$T/out")"
 fresh; printf 'money:0.0' > "$T/st/display"; mkdir -p "$T/lanes"; chmod 700 "$T/lanes"; printf '{"env":{}}\n' > "$T/lanes/money.settings"
 lau money --cwd "$T/work/a" --sid "$SID1"; rc=$?
-[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q -- "--permission-mode bypassPermissions --settings \"$T/lanes/money.settings\"'$" && ok "sidecar: lane-launch passes it too (one launch for both)" || bad "sidecar lane-launch: rc=$rc $(cat "$T/err") [$(cut -f2- "$T/st/log" | grep '^new-session')]"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q -- "--permission-mode bypassPermissions --model \"claude-opus-5-5\" --settings \"$T/lanes/money.settings\"'$" && ok "sidecar: lane-launch passes it too (one launch for both)" || bad "sidecar lane-launch: rc=$rc $(cat "$T/err") [$(cut -f2- "$T/st/log" | grep '^new-session')]"
 #    refused: a symlink, writable by others, not a JSON object. Nothing starts, one line says why
 for kind in symlink open array; do
   fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; f="$T/lanes/money.settings"
@@ -770,7 +770,7 @@ rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ 
 lau money --cwd "$T/work/a" --sid "$SID1"; [ "$?" = 1 ] && grep -q "a tmux session named money already exists: nothing started" "$T/err" && [ "$(calls '^new-session')" = 1 ] && ok "lane-launch never starts a lane twice" || bad "second launch: $(cat "$T/err")"
 #    a new session (no --sid): the record has no session id until the lane's own SessionStart hook brings it
 fresh; printf 'fresh1:0.0' > "$T/st/display"; lau fresh1 --cwd "$T/work/b"; rc=$?
-[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=fresh1; claude --permission-mode bypassPermissions'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=fresh1; claude --permission-mode bypassPermissions --model \"claude-opus-5-5\"'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
   && ok "lane-launch without --sid starts a NEW session (no --resume), types nothing without --brief, and records the lane without a session id" || bad "new session: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session') $(cat "$T/out")"
 proctable; ( cd "$T/work/b" && printf '{"session_id":"%s","model":"opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT="$T/proc" bash "$REG" record --hook ); reg get fresh1
 grep -qx "sid=$SID8" "$T/out" && ok "the new lane's own SessionStart hook then writes its session id into that record: a lane started this way can be brought back" || bad "hook after launch: $(cat "$T/out")"
@@ -805,8 +805,9 @@ lau early --cwd "$T/work/b" --model first-model; rc=$?; reg get early
 #    round 3 (4): the record says what was started: nothing of an older launch survives a fresh one
 fresh; printf 'money:0.0' > "$T/st/display"; reg record money --cwd "$T/work/a" --sid "$SID1" --pane money:3.1 --model old-model --parked yes
 lau money --cwd "$T/work/b"; rc=$?; reg get money
-[ "$rc" = 0 ] && grep -qx "sid=" "$T/out" && grep -qx "model=" "$T/out" && grep -qx "pane=money:0.0" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" && grep -qx "parked=no" "$T/out" \
-  && ok "a fresh launch (no --sid, no --model) over an old record: the old session id, model and pane are gone, the directory is the new one, not parked" || bad "old fields survive: rc=$rc $(cat "$T/out")"
+[ "$rc" = 0 ] && grep -qx "sid=" "$T/out" && grep -qx "model=claude-opus-5-5" "$T/out" && grep -qx "pane=money:0.0" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" && grep -qx "parked=no" "$T/out" \
+  && cut -f2- "$T/st/log" | grep '^new-session' | grep -qF -- '--model "claude-opus-5-5"' \
+  && ok "a fresh launch (no --sid, no --model) over an old record: the old session id and pane are gone, the model is the lane default claude-opus-5-5 (JP 12-26 17:45), started with it, the directory is the new one, not parked" || bad "old fields survive: rc=$rc $(cat "$T/out")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model old-model; before=$(grep -v '^updated=' "$T/lanes/money.lane"); : > "$T/st/new.fail"
 lau money --cwd "$T/work/b"; [ "$?" = 1 ] && [ "$(grep -v '^updated=' "$T/lanes/money.lane")" = "$before" ] && [ "$(stat -c %a "$T/lanes/money.lane")" = 600 ] && [ "$(lsl "$T/lanes" | grep -v '^\.relaunch\.lock$')" = money.lane ] \
   && ok "tmux cannot start the session: the registry is put back as it was (an older record keeps its session id), nothing left behind" || bad "undo: $(cat "$T/lanes/money.lane") / $(ls -A "$T/lanes")"

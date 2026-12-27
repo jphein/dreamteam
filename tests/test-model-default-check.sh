@@ -32,12 +32,14 @@ tree_hash() { { find "$1" -printf '%p %y %m %s %l\n' | sort; find "$1" -type f -
 run() {   # run [extra env...]: prints the output and rc=<n>
   local b a o; chmod -R u+r "$F" 2>/dev/null; b=$(tree_hash "$F" 2>/dev/null)
   o=$(env DREAMTEAM_MODEL_DEFAULT_HOSTS="$HOSTS" DREAMTEAM_MODEL_DEFAULT_SSH="$TMP/fakessh" DREAMTEAM_MODEL_DEFAULT_LOCAL=familiar \
-        DREAMTEAM_CLAUDE_HOME="$F/familiar/.claude" FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" DREAMTEAM_MODEL_DEFAULT_TIMEOUT=3 "$@" \
+        DREAMTEAM_CLAUDE_HOME="$F/familiar/.claude" FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" DREAMTEAM_MODEL_DEFAULT_TIMEOUT=3 \
+        DREAMTEAM_LANE_REGISTRY="$TMP/lanes0" DREAMTEAM_PARKED_LANES="$TMP/parked" "$@" \
         bash "$S" 2>&1; echo "rc=$?")
   chmod -R u+r "$F" 2>/dev/null; a=$(tree_hash "$F" 2>/dev/null); [ "$b" = "$a" ] || echo "changed: $F" >> "$TMP/snapdiffs"
   printf '%s\n' "$o"
 }
 line() { cat "$DREAMTEAM_CHECKS_DIR/model-default.line" 2>/dev/null; }
+mkdir -m 700 "$TMP/lanes0"; : > "$TMP/parked"    # the default fixture: a lane registry with no lanes (the host rows above)
 
 # 1 all ok
 reset; out=$(run)
@@ -87,10 +89,12 @@ reset; rm -f "$F/katana/.claude/settings.json"; out=$(run)
 [[ "$out" == *"CHECK model-default warn · katana missing; 4 ok"* ]] && ok "katana without settings.json: warn 'missing'" || bad "missing" "$out"
 if [ "$(id -u)" != 0 ]; then
   reset; chmod 000 "$F/gpu0/.claude/settings.json"; out=$(env DREAMTEAM_MODEL_DEFAULT_HOSTS="$HOSTS" DREAMTEAM_MODEL_DEFAULT_SSH="$TMP/fakessh" DREAMTEAM_MODEL_DEFAULT_LOCAL=familiar \
-        DREAMTEAM_CLAUDE_HOME="$F/familiar/.claude" FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" DREAMTEAM_MODEL_DEFAULT_TIMEOUT=3 bash "$S" 2>&1)
+        DREAMTEAM_CLAUDE_HOME="$F/familiar/.claude" FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" DREAMTEAM_MODEL_DEFAULT_TIMEOUT=3 \
+        DREAMTEAM_LANE_REGISTRY="$TMP/lanes0" DREAMTEAM_PARKED_LANES="$TMP/parked" bash "$S" 2>&1)
   [[ "$out" == *"CHECK model-default warn · gpu0 unreadable (PermissionError); 4 ok"* ]] && ok "an unreadable remote file: warn 'unreadable'" || bad "unreadable remote" "$out"
   reset; chmod 000 "$F/familiar/.claude/settings.json"; out=$(env DREAMTEAM_MODEL_DEFAULT_HOSTS="$HOSTS" DREAMTEAM_MODEL_DEFAULT_SSH="$TMP/fakessh" DREAMTEAM_MODEL_DEFAULT_LOCAL=familiar \
-        DREAMTEAM_CLAUDE_HOME="$F/familiar/.claude" FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" DREAMTEAM_MODEL_DEFAULT_TIMEOUT=3 bash "$S" 2>&1)
+        DREAMTEAM_CLAUDE_HOME="$F/familiar/.claude" FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" DREAMTEAM_MODEL_DEFAULT_TIMEOUT=3 \
+        DREAMTEAM_LANE_REGISTRY="$TMP/lanes0" DREAMTEAM_PARKED_LANES="$TMP/parked" bash "$S" 2>&1)
   [[ "$out" == *"CHECK model-default warn · familiar unreadable (PermissionError); 4 ok"* ]] && ok "an unreadable local file: warn 'unreadable'" || bad "unreadable local" "$out"
 fi
 
@@ -114,10 +118,46 @@ reset; out=$(run DREAMTEAM_MODEL_DEFAULT_HOSTS="katana bad;host")
 reset; out=$(run DREAMTEAM_MODEL_DEFAULT_HOSTS=" ")
 [[ "$out" == *"CHECK model-default warn · no host to check"* ]] && ok "an empty host list: warn, not ok" || bad "empty list" "$out"
 
+# 12 THE LANES (JP 2026-12-26 17:45 "agents are not sonnet anymore, just use sonnet for very discrete tasks"): every
+#    registered, unparked lane of this host runs on the default; a lane on Sonnet or Haiku is a fail, named with its model
+L="$TMP/lanes"
+lanes() {   # lanes <name>=<model> ...: a fresh registry of this host's lanes ("-" = no model recorded)
+  rm -rf "$L"; mkdir -m 700 "$L"; : > "$TMP/parked"; local a n m
+  for a in "$@"; do n=${a%%=*}; m=${a#*=}; [ "$m" = - ] && m=""
+    DREAMTEAM_LANE_REGISTRY="$L" DREAMTEAM_PARKED_LANES="$TMP/parked" DREAMTEAM_CHECK_HOST=familiar \
+      bash "$ROOT/scripts/lane-registry.sh" record "$n" --cwd /srv/x --model "$m" >/dev/null 2>&1 || echo "fixture: $n not recorded" >&2
+  done; }
+reset; lanes ha=claude-opus-5-5 money=claude-opus-5-5; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default ok · 5 hosts on claude-opus-5-5 (familiar, katana, serialhub, gpu0, gpu1); 2 lanes on claude-opus-5-5 · hourly"* ]] \
+  && ok "lanes: two lanes on the default: ok, counted" || bad "lanes ok" "$out"
+reset; lanes ha=claude-opus-5-5 plan-62=claude-sonnet-5-6 techempower=claude-sonnet-5-5; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default fail · lane plan-62 claude-sonnet-5-6; lane techempower claude-sonnet-5-5; 5 ok, expected claude-opus-5-5; 1 of 3 lanes ok · hourly"* ]] \
+  && ok "lanes: Sonnet on two lanes: fail, each named with its model" || bad "lanes sonnet" "$out"
+reset; lanes ha=claude-haiku-5-5; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default fail · lane ha claude-haiku-5-5;"* ]] && ok "lanes: Haiku on a lane: fail" || bad "lanes haiku" "$out"
+reset; lanes ha=claude-opus-5-5 money=claude-sonnet-5-5; echo money > "$TMP/parked"; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default ok ·"*"; 1 lanes on claude-opus-5-5 · hourly"* ]] && ok "lanes: a PARKED lane is not judged (it runs nothing)" || bad "lanes parked" "$out"
+reset; lanes ha=claude-fable-5-2; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default warn · lane ha claude-fable-5-2 (above the default: a step up belongs on its row);"* ]] \
+  && ok "lanes: a step UP (Fable): warn, not fail" || bad "lanes fable" "$out"
+reset; lanes ha=-; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default warn · lane ha no model recorded;"* ]] && ok "lanes: no model recorded: warn (unjudged is not ok)" || bad "lanes unrecorded" "$out"
+reset; lanes ha=claude-opus-5-5 far=claude-sonnet-5-5; sed -i 's/^host=familiar$/host=serialhub/' "$L/far.lane"; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default ok ·"*"; 1 lanes on claude-opus-5-5 · hourly"* ]] && ok "lanes: a record for another host is that host's to judge" || bad "lanes other host" "$out"
+reset; lanes ha=claude-sonnet-5-5; set_model katana '"claude-sonnet-5-5"'; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default fail · katana claude-sonnet-5-5; lane ha claude-sonnet-5-5; 4 ok, expected claude-opus-5-5; 0 of 1 lanes ok · hourly"* ]] \
+  && ok "lanes: a host and a lane wrong: both named, hosts first" || bad "host+lane" "$out"
+reset; rm -rf "$L"; mkdir -m 755 "$L"; out=$(run DREAMTEAM_LANE_REGISTRY="$L/missing")
+[[ "$out" == *"CHECK model-default warn · the lane registry could not be read;"* || "$out" == *"CHECK model-default ok ·"* ]] \
+  && ok "lanes: no registry dir: no false fail" || bad "lanes no registry" "$out"
+
 # 10 the constant and its source; the default ssh command
 grep -qx 'EXPECTED_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"' "$S" && ok "one constant, claude-opus-5-5, citing MODEL-POLICY.md" || bad "constant"
 grep -q '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" && grep -A4 '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" | grep -q '`claude-opus-5-5`' \
   && ok "MODEL-POLICY.md names claude-opus-5-5 as the fleet default" || bad "policy source"
+grep -qx 'LANE_MODEL_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Lane default"' "$ROOT/scripts/lane-launch.sh" \
+  && grep -q '^## Lane default' "$ROOT/docs/MODEL-POLICY.md" && grep -A6 '^## Lane default' "$ROOT/docs/MODEL-POLICY.md" | grep -q '`claude-opus-5-5`' \
+  && ok "the lane default: lane-launch's constant, MODEL-POLICY.md's Lane default section, and this check's EXPECT agree" || bad "lane default source"
 grep -q 'ssh -o BatchMode=yes -o ConnectTimeout=5' "$S" && ok "the default ssh is BatchMode with a short ConnectTimeout" || bad "ssh default"
 
 # 11 a bad argument
