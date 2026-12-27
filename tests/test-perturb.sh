@@ -66,6 +66,10 @@ for code in 124 126 127 137; do
   fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "grep -q yes rule.sh || exit $code"
   is "a mutated run ending in $code is not a red" "$rc" 6; clean "inconclusive $code"
 done
+fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "echo junk >> '$W/other.txt'"
+is "a test that writes the REAL tree by its path is refused before the mutation" "$rc" 22; git -C "$W" checkout -q -- other.txt
+fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "grep -q yes rule.sh || { git -C '$W' commit -q --allow-empty -m oops; exit 1; }"
+is "a test that moves the REAL tree's HEAD by its path is rc 5" "$rc" 5; has "and says so" "$out" "HEAD moved"
 fresh; p "$W" rule.sh 's/yes/no/' -- sh -c 'echo junk >> other.txt'
 is "a test that dirties the tree by itself is refused before the mutation" "$rc" 22
 is "and the file was never mutated" "$(cat "$W/rule.sh")" "$(git -C "$W" show HEAD:rule.sh)"
@@ -75,7 +79,7 @@ fresh
 p "$W" rule.sh 's/yes/no/'; is "no test command" "$rc" 22
 p "$W" rule.sh 's/yes/no/' --; is "an empty test command" "$rc" 22
 p "$W" rule.sh 's/yes/no/' sh test.sh; is "a command without --" "$rc" 22
-p "$W/sub" 'a b.txt' 's/x/y/' -- true; is "not the top of a worktree" "$rc" 22
+p "$W/sub" 'a b.txt' 's/x/y/' -- true; is "not the top of a worktree" "$rc" 22; has "and says why" "$out" "not the top"
 p "$TMP" rule.sh 's/yes/no/' -- true; is "not a git tree" "$rc" 22
 p "$W" nope.sh 's/yes/no/' -- true; is "a file that is not there" "$rc" 22
 p "$W" 'rule*' 's/yes/no/' -- true; is "a glob is not a file name" "$rc" 22
