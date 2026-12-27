@@ -325,5 +325,32 @@ EX=$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$U" | cut -d= -f2-)
 is "the unit runs python3 -I on the feed" "$EX" "/usr/bin/python3 -I %h/Projects/dreamteam/scripts/hearth/hearth_feed.py"
 is "the script the unit names exists in this repo" "$([ -f "$ROOT/scripts/hearth/hearth_feed.py" ] && echo yes)" "yes"
 
+# --- which gitleaks 8.30.1 (Flow 4e34f033: on exchange, no mise and a source-built gitleaks that prints no version, the
+# redaction rows failed as an IndexError, a 0 count and a FileNotFoundError, and a dropped-lines cascade 30 rows later).
+# ONE resolver, hearth_collect.gitleaks_cmd(home, path), serves the collector and this test: HEARTH_GITLEAKS (a seam),
+# else mise on PATH, else <home>/.local/bin/mise (each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on
+# PATH whose `version` prints 8.30.1; else none, with the reason. Stubs only, on a PATH and a home made here.
+G="$T/gl"; mkdir -p "$G/pm" "$G/pg" "$G/pbad" "$G/empty" "$G/home/.local/bin" "$G/nohome"
+printf '#!/bin/bash\nwhile read -r _; do :; done\nprintf "%%s\\n" "$*" >> "%s/mise.calls"\necho "[]"\n' "$G" > "$G/pm/mise"
+cp "$G/pm/mise" "$G/home/.local/bin/mise"
+printf '#!/bin/bash\n[ "$1" = version ] && { echo v8.30.1; exit 0; }\nexit 9\n' > "$G/pg/gitleaks"
+printf '#!/bin/bash\n[ "$1" = version ] && { echo "version is set by build process"; exit 0; }\nexit 9\n' > "$G/pbad/gitleaks"
+chmod +x "$G/pm/mise" "$G/home/.local/bin/mise" "$G/pg/gitleaks" "$G/pbad/gitleaks"
+gc() { env -u HEARTH_GITLEAKS python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+c, why = h.gitleaks_cmd(home=sys.argv[2], path=sys.argv[3]); print(" ".join(c) if c else "NONE: " + why)' "$H" "$1" "$2" 2>&1 | tail -n 1; }
+is "gitleaks: mise on PATH first" "$(gc "$G/home" "$G/pm:$G/pg")" "$G/pm/mise exec gitleaks@8.30.1 -- gitleaks"
+is "gitleaks: else <home>/.local/bin/mise" "$(gc "$G/home" "$G/empty:$G/pg")" "$G/home/.local/bin/mise exec gitleaks@8.30.1 -- gitleaks"
+is "gitleaks: else a gitleaks on PATH that prints 8.30.1" "$(gc "$G/nohome" "$G/empty:$G/pg")" "$G/pg/gitleaks"
+is "gitleaks: a gitleaks without that version is no gitleaks 8.30.1, and the reason says so" \
+  "$(gc "$G/nohome" "$G/pbad" | grep -c "NONE: .*$G/pbad/gitleaks.*version is set by build process")" "1"
+is "gitleaks: nothing at all is none, with a reason" "$(gc "$G/nohome" "$G/empty" | grep -c '^NONE: .*no mise')" "1"
+is "gitleaks: HEARTH_GITLEAKS wins (the test seam)" \
+  "$(HEARTH_GITLEAKS="/x/gl --flag" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+print(" ".join(h.gitleaks_cmd(home="/nowhere", path="")[0]))' "$H" 2>&1 | tail -n 1)" "/x/gl --flag"
+# the collector itself goes through the resolver: no seam, a home without mise, mise on PATH -> that mise runs the pass
+OUTG=$(env -u HEARTH_GITLEAKS HOME="$G/nohome" PATH="$G/pm:/usr/bin:/bin" python3 -I "$H/hearth_collect.py" --host testhost 2>&1)
+is "the collector with mise only on PATH: no redaction error" "$(printf '%s' "$OUTG" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["errors"])' 2>&1 | tail -n 1)" "[]"
+is "the collector ran the pinned pass through the PATH mise" "$(grep -c '^exec gitleaks@8.30.1 -- gitleaks stdin' "$G/mise.calls" 2>/dev/null)" "1"
+
 echo "test-hearth-feed: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
