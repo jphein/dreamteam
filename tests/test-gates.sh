@@ -868,9 +868,12 @@ g DREAMTEAM_CONFIG="$OV/config.json" DREAMTEAM_HOST=trunc FAKE_AVAIL=30000 FAKE_
 # turned CHECK dreamteam-audit red on 11-22 with every floor still as accepted.
 # perAgentMB 800 since 2026-12-19 (was 750): the measured teammate maximum is 0.79 GB (docs/MEMORY-BUDGET.md).
 # .memory.maxPerSession (the lead, 2026-12-19: 1 on the fleet host) is the one other .memory key allowed: absent (before the deploy)
-# or exactly 1; a raised per-session cap is refused like a lowered floor
-floors_ok() { jq -e '(.memory | del(.maxPerSession)) == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048}
-         and ((.memory | has("maxPerSession") | not) or .memory.maxPerSession == 1) and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
+# or a whole number from the base policy CAP_BASE (1) up to CAP_CEIL (4). Sen 2026-12-27 08:2x: overlays are host data by design,
+# and the fleet host's lanes run an Oracle and a lucid at once, so its overlay keeps 4; 0 (the cap off), over 4, a fraction or null
+# is refused like a lowered floor (Flow b948ed04)
+CAP_BASE=1; CAP_CEIL=4
+floors_ok() { jq -e --argjson lo "$CAP_BASE" --argjson hi "$CAP_CEIL" '(.memory | del(.maxPerSession)) == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048}
+         and ((.memory | has("maxPerSession") | not) or (.memory.maxPerSession | type == "number" and . == floor and . >= $lo and . <= $hi)) and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
          and (.overnight | type == "object" and .min_available_mb == 5500 and .min_swap_free_mb == 4096) and (.memory | has("balloonReserveMB") | not)' "$1" >/dev/null 2>&1; }
 FL='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096}'
 printf '{%s,"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096,"prune_quarantine":"/srv/q","prune_keep_days":14,"prune_min_free_pct":10}}\n' "$FL" > "$TMP/fl-more.json"
@@ -894,6 +897,10 @@ printf '{%s,"overnight":{"min_available_mb":5400,"min_swap_free_mb":4096}}\n' "$
 floors_ok "$TMP/fl-low.json" && fail "overlay floors: a lowered overnight floor (5400) passed" || pass "overlay floors: a lowered overnight floor is still refused"
 printf '{%s}\n' "$FL" > "$TMP/fl-none.json"
 floors_ok "$TMP/fl-none.json" && fail "overlay floors: no .overnight section passed" || pass "overlay floors: a missing .overnight section is refused"
+# the base policy and the ceiling are pinned where the config documents them
+grep -qF "base 1, a host overlay may raise it to a ceiling of 4" "$ROOT/config.json" \
+  && pass "config.json documents maxPerSession's base policy (1) and ceiling (4), as floors_ok checks them" \
+  || fail "config.json does not document maxPerSession's base 1 and ceiling 4"
 if [ -f "$ROOT/config.familiar.json" ]; then
   floors_ok "$ROOT/config.familiar.json" \
     && pass "config.familiar.json (synced tree): the accepted floors, balloonReserveMB left to the base" || fail "config.familiar.json content"
