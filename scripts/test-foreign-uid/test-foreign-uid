@@ -11,7 +11,7 @@
 #                                                      "SEEN <x-api-key> <authorization>" for each request; ends on SIGTERM or after 40 s
 #   test-foreign-uid hold nobody UUID SECONDS          a process tagged "lw-other --resume=UUID" in its own session; sleeps SECONDS (1-60)
 #   test-foreign-uid release nobody UUID               ends nobody's processes tagged "lw-other --resume=UUID" (exit 1: there were none)
-#   test-foreign-uid chown-test nobody PATH            gives the caller's own regular file PATH (one link) to nobody
+#   test-foreign-uid chown-test nobody PATH            gives the caller's own regular file PATH (one link when checked) to nobody
 #   test-foreign-uid chown-test root PATH --mode 666   gives it to root, mode 0666
 #
 # PORT: 1024-65535, decimal, no leading zero. UUID: lower-case 8-4-4-4-12 hex. PATH: absolute, no empty, . or .. part,

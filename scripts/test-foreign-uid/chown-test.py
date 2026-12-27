@@ -51,6 +51,9 @@ def main(argv):
         no("PATH is not a regular file")
     if st.st_uid != caller:
         no("PATH is not the caller's own file")
+    # one link when checked: a second name made before this check is refused. One made later (the caller still owns the
+    # file until the fchown, and may link a 0666 file after it) is not prevented here: the owner check and the private
+    # directory check below are the guards, not this one (r1 row 2)
     if st.st_nlink != 1:
         no("PATH has more than one link")
     # the file's directory is the caller's own and no one else can write it: a file given to root or nobody directly in
