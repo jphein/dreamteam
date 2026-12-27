@@ -45,7 +45,8 @@ M = [
     ("P10-runtime-not-private", "chown-test.py", "if rd is None or rd.st_uid != caller or rd.st_mode & 0o077:", "if rd is None or rd.st_uid != caller:"),
     # r2 item 1: no group or other write once given away (protected_hardlinks then lets no one else link the file)
     ("F21-mode-666-ok", "tool", "case $4 in 644|600) ;;", "case $4 in 644|600|666) ;;"),
-    ("P14-nobody-writable-ok", "chown-test.py", "if target == 65534 and st.st_mode & 0o022:", "if False:"),
+    ("P14-nobody-writable-ok", "chown-test.py", "    if st.st_mode & 0o022:", "    if target == 0 and st.st_mode & 0o022:"),
+    ("P19-root-writable-ok", "chown-test.py", "    if st.st_mode & 0o022:", "    if target == 65534 and st.st_mode & 0o022:"),
     # r2 item 3: chown-test runs only under fs.protected_hardlinks=1
     ("F22-hardlinks-unchecked", "tool", '[ "$hl" = 1 ] || no "fs.protected_hardlinks', 'true || no "fs.protected_hardlinks'),
     # r2 item 2: one name after the change too; a second one undoes the change

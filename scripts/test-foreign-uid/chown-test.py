@@ -89,8 +89,9 @@ def main(argv):
         no("PATH's directory is not the caller's own, or others can write it: the file must sit in a private directory "
            "(never directly in /tmp or /var/tmp, where anyone can plant a name)")
     # no group or other write once given away: with fs.protected_hardlinks=1 a user links only a file they own or can
-    # read and write, so no one else can link a file given to nobody (its mode kept) or to root (mode 644 or 600)
-    if target == 65534 and st.st_mode & 0o022:
+    # read and write, so no one else can link a file given to nobody (its mode kept) or to root (mode 644 or 600). For root
+    # too: between the fchown and the fchmod the original mode is a root-owned file's (r3)
+    if st.st_mode & 0o022:
         no("PATH is writable by group or others: a file given away keeps no group or other write")
     orig = stat.S_IMODE(st.st_mode)
     try:
