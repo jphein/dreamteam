@@ -71,5 +71,40 @@ run "$S8" "$Q1"
 run "$S8" "$Q1" "$MARK"
 [ "$(out)" = "$MARK" ] && ok "8: control: the identical line is skipped as before" || bad "8: identical" "$(out)"
 
+# 9. the host-suffixed check name (check_name in scripts/lib/check-line.sh: quota-resume-<host> off the lead host) folds the same way
+S9="$T/s9"; mkdir -p "$S9"
+H1='[check-fail] CHECK quota-resume-gpu0 warn · 1 pane walled · fx-seat (seat wall: tried 0 min ago, next try in 30 min) · sweep'
+H2='[check-fail] CHECK quota-resume-gpu0 warn · 1 pane walled · fx-seat (seat wall: tried 2 min ago, next try in 28 min) · sweep'
+run "$S9" "$H1"
+run "$S9" "$H2" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "9: a quota-resume-<host> countdown repeat is skipped" || bad "9: host-suffixed repeat printed" "$(out)"
+# 10. the host-suffixed line of another host is another line
+H3="${H1//gpu0/gpu1}"
+run "$S9" "$H3"
+[ "$(out)" = "$H3" ] && ok "10: another host's quota-resume line is printed" || bad "10: other host" "$(out)"
+# 11. the real wrapper shape quota_resume.py prints, plain name, countdown folded
+S11="$T/s11"; mkdir -p "$S11"
+W1='[check-fail] CHECK quota-resume warn · 2 panes read, 1 walled: fx-seat (seat wall: tried 0 min ago, next try in 30 min) · every 2 min, owner the lead'
+W2='[check-fail] CHECK quota-resume warn · 2 panes read, 1 walled: fx-seat (seat wall: tried 2 min ago, next try in 28 min) · every 2 min, owner the lead'
+run "$S11" "$W1"
+run "$S11" "$W2" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "11: the real wrapper shape folds" || bad "11: real wrapper repeat printed" "$(out)"
+# 12. the non-seat wall countdown "waits N s for the reset" folds, plain and host-suffixed
+S12="$T/s12"; mkdir -p "$S12"
+N1='[check-fail] CHECK quota-resume warn · 9 panes read, 1 walled: nebula (waits 412 s for the reset) · every 2 min, owner the lead'
+N2='[check-fail] CHECK quota-resume warn · 9 panes read, 1 walled: nebula (waits 292 s for the reset) · every 2 min, owner the lead'
+run "$S12" "$N1"
+run "$S12" "$N2" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "12: a waits-N-s countdown repeat is skipped" || bad "12: waits countdown printed" "$(out)"
+NH1="${N1/quota-resume /quota-resume-gpu0 }"; NH2="${N2/quota-resume /quota-resume-gpu0 }"
+S12b="$T/s12b"; mkdir -p "$S12b"
+run "$S12b" "$NH1"
+run "$S12b" "$NH2" "$MARK"
+[ "$(out)" = "$MARK" ] && ok "13: the same, host-suffixed" || bad "13: host-suffixed waits printed" "$(out)"
+# 14. control: another walled pane under a waits line is another line
+N3="${N1/nebula/luna-map}"
+run "$S12" "$N3"
+[ "$(out)" = "$N3" ] && ok "14: control: another pane's waits line is printed" || bad "14: control" "$(out)"
+
 echo "watch-once quota countdown: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

@@ -85,7 +85,9 @@ seen_recently() {
     # TOOLING-FRICTION L753 (12-19 09:53): a CHECK quota-resume warn carries a countdown ("seat wall: tried N min ago, next try in M
     # min") that changes every run, so the identical-line window never matched and the lead was re-woken every 2 min for one unchanged
     # state. The KEY folds those two numbers; the line that is PRINTED is untouched. Another seat, outcome or count is another line.
-    *"CHECK quota-resume "*) key=$(printf '%s' "$key" | sed -E 's/tried [0-9]+ min ago/tried N min ago/g; s/next try in [0-9]+ min/next try in M min/g') ;;
+    # Both name forms (check_name in scripts/lib/check-line.sh: quota-resume on the lead host, quota-resume-<host> elsewhere), and the
+    # non-seat wall's "waits N s" countdown too.
+    *"CHECK quota-resume "*|*"CHECK quota-resume-"*) key=$(printf '%s' "$key" | sed -E 's/tried [0-9]+ min ago/tried N min ago/g; s/next try in [0-9]+ min/next try in M min/g; s/waits [0-9]+ s/waits N s/g') ;;
     "[sweep] "*) key=$(printf '%s' "$key" | sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/') ;;
   esac
   h=$(printf '%s' "$key" | sha256sum | cut -c1-32)
