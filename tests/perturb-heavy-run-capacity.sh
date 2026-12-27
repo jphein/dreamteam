@@ -63,7 +63,7 @@ mutant "cap default not 3600"      'HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}'        
 mutant "cap on a small job"        'if [ "$CLASS" = heavy ]; then HOLDMAX='         'if true; then HOLDMAX='
 mutant "cap unsaid"                'echo "heavy-run: stopped at the hold cap'      'true "heavy-run: stopped at the hold cap'
 mutant "cap kills one process"     'JOB=(timeout -k 30 "$HOLDMAX"'                 'JOB=(timeout --foreground -k 30 "$HOLDMAX"'
-mutant "TERM not passed on"        "trap 'stop=1; kill -TERM -- \"-\$jp\" 2>/dev/null || kill -TERM \"\$jp\" 2>/dev/null' TERM INT HUP" ':'
+mutant "TERM not passed on"        "kill -TERM -- \"-\$jp\" 2>/dev/null || kill -TERM \"\$jp\" 2>/dev/null; [ -z" ':; [ -z'
 mutant "perturb bar gone"          'if [ "$ongate" = 1 ] && perturbish "$@"; then'  'if false; then'
 mutant "bar: by name only"         'if [ -f "$a" ] && [ -r "$a" ] && grep'          'if false && grep'
 mutant "bar: comments count"       "grep -vE '^[[:space:]]*#' -- \"\$a\" 2>/dev/null | grep -qiE" "cat -- \"\$a\" 2>/dev/null | grep -qiE"
