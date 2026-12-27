@@ -65,13 +65,27 @@ def main(argv):
     # read and write, so no one else can link a file given to nobody (its mode kept) or to root (mode 644 or 600)
     if target == 65534 and st.st_mode & 0o022:
         no("PATH is writable by group or others: a file given away keeps no group or other write")
+    orig = stat.S_IMODE(st.st_mode)
     try:
+        # CHANGE: tests/test-test-foreign-uid.sh puts a stand-in for these lines in a copy (no root there), nothing else
         os.fchown(f, target, -1)
         if mode != "-":
             os.fchmod(f, int(mode, 8))
+        # END CHANGE
     except OSError as e:
         sys.stderr.write(f"test-foreign-uid: chown-test failed: {e.strerror}\n")
         sys.exit(1)
+    # one name after the change too: the caller owned the file until the fchown and could link it in between. Caught
+    # here, the change is undone and refused; after it, no group or other write (above) leaves no one else able to link
+    if os.fstat(f).st_nlink != 1:
+        try:
+            os.fchown(f, caller, -1)
+            os.fchmod(f, orig)
+        except OSError as e:
+            sys.stderr.write(f"test-foreign-uid: chown-test: a second link appeared during the change, and the undo failed: {e.strerror}\n")
+            sys.exit(3)
+        sys.stderr.write("test-foreign-uid: refused: a second link appeared during the change: the file is given back to the caller with its mode\n")
+        sys.exit(3)
     print(target)
 
 

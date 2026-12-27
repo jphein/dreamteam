@@ -39,6 +39,9 @@ M = [
     # r2 item 1: no group or other write once given away (protected_hardlinks then lets no one else link the file)
     ("F21-mode-666-ok", "tool", "case $4 in 644|600) ;;", "case $4 in 644|600|666) ;;"),
     ("P14-nobody-writable-ok", "chown-test.py", "if target == 65534 and st.st_mode & 0o022:", "if False:"),
+    # r2 item 2: one name after the change too; a second one undoes the change
+    ("P15-no-recheck", "chown-test.py", "if os.fstat(f).st_nlink != 1:", "if False:"),
+    ("P16-undo-keeps-mode", "chown-test.py", "            os.fchmod(f, orig)\n", "            pass\n"),
     # r1 row 1: the file's directory is the caller's own and private
     ("P11-dir-any-owner", "chown-test.py", "if dst.st_uid != caller or dst.st_mode & 0o022:", "if dst.st_mode & 0o022:"),
     ("P12-dir-others-write", "chown-test.py", "if dst.st_uid != caller or dst.st_mode & 0o022:", "if dst.st_uid != caller:"),
