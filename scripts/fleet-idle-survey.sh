@@ -20,6 +20,10 @@ set -uo pipefail
 HOSTS="${FLEET_SURVEY_HOSTS-serialhub gpu0 gpu1 ubox0 exchange disks nodered}"
 STATE="${FLEET_SURVEY_STATE:-$HOME/.cache/dreamteam/fleet-idle-survey}"
 DEAF_S="${FLEET_SURVEY_DEAF_S:-600}"
+# a pane read on this host uses the pane_plain.py of the tree this script runs from (the same version as the survey); a
+# remote host gets pane_line by declare -f without this variable, so it reads with its own ~/Projects copy
+FLEET_SURVEY_PANE_PLAIN="${FLEET_SURVEY_PANE_PLAIN:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pane_plain.py}"
+export FLEET_SURVEY_PANE_PLAIN
 usage() { echo "usage: fleet-idle-survey.sh [--pane HOST SESSION | --mark]" >&2; exit 22; }
 
 # pane_line HOST SESSION < capture: runs on the host that holds the pane (shipped over ssh by declare -f)
@@ -28,7 +32,7 @@ pane_line() {
   cap=$(cat)
   plain=$(printf '%s\n' "$cap" | python3 -I "$pp" 2>/dev/null) || plain=$(printf '%s\n' "$cap")
   busy=$(printf '%s\n' "$cap" | python3 -I "$pp" --busy 2>/dev/null)
-  ctx=$(printf '%s\n' "$plain" | grep -o 'ctx [0-9]*%' | head -n 1); ctx=${ctx#ctx }
+  ctx=$(printf '%s\n' "$plain" | grep -o 'ctx [0-9]*%' | sed -n 1p); ctx=${ctx#ctx }
   # a host without pane_plain.py (it syncs only where ~/Projects does) gets the old reading: esc to interrupt is BUSY
   if [ "$busy" = busy ] || { [ -z "$busy" ] && printf '%s' "$plain" | grep -q 'esc to interrupt'; }; then st=BUSY
   elif [ "$busy" = idle ] || [ -n "$ctx" ]; then st=IDLE
