@@ -87,7 +87,9 @@ __pycache__, .pytest_cache, .ruff_cache, .mypy_cache, .hypothesis, .venv, node_m
 Such a cache counts only as a DIRECTORY (an ignored regular file named `.venv` is somebody's file), and only when it
 holds no `.git` anywhere below it (pip -e checks a repository out under .venv/src, perhaps with unpushed commits) and
 nothing at its top that its tool does not write there (CACHE_LAYOUT: a hand-made .venv/NOTES.md keeps the clone).
-Below the top of a cache only a `.git` is looked for: a hand-made file deep inside a package is not seen.
+One level further down, a top directory of node_modules must be a package (a package.json), a scope of packages, or
+.bin/.pnpm/.cache, and a .venv's lib holds only interpreter directories (a hand-made node_modules/mylib keeps it).
+Deeper than that only a `.git` is looked for: a hand edit inside a real package is not seen.
 A limit of rule 5b, stated plainly: it judges the worktrees as they are during the second judgment. Between that
 judgment and the rename into the quarantine nothing is locked (nothing in the fleet locks a clone or its worktrees),
 so a file a short-lived writer creates in an internal worktree there, or a `git worktree add` that links a new
@@ -502,6 +504,51 @@ CACHE_LAYOUT = {
     "node_modules": ({".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml"}, lambda n: True),
 }
 CACHE_WALK_MAX = 500000   # entries looked at below one cache before it counts as too large to check (it keeps)
+# One level further down (#762 r2 row 3): a top directory of node_modules counts as npm's only when it is a package
+# (holds a package.json), a scope (@x, every entry of it a package) or one of NM_TOOL_DIRS; a lib directory of a
+# .venv holds only the interpreters' directories (VENV_LIB_DIR). Anything else may be a hand edit's only copy.
+NM_TOOL_DIRS = frozenset({".bin", ".pnpm", ".cache"})
+VENV_LIBS = frozenset({"lib", "lib64", "Lib"})
+VENV_LIB_DIR = re.compile(r"^((python|pypy)[0-9]+(\.[0-9]+)*|site-packages)$").match
+
+
+def sub_ok(fd, name, test):
+    """True when the directory <name> under fd (not followed if a link) passes test(its fd); False on any error."""
+    try:
+        sub = os.open(name, NOFOLLOW_DIR, dir_fd=fd)
+    except OSError:
+        return False
+    try:
+        return test(sub)
+    finally:
+        os.close(sub)
+
+
+def is_package(fd):
+    try:
+        return stat.S_ISREG(os.stat("package.json", dir_fd=fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def is_scope(fd):
+    names = os.listdir(fd)
+    return bool(names) and all(sub_ok(fd, n, is_package) for n in names)
+
+
+def is_venv_lib(fd):
+    return all(VENV_LIB_DIR(n) and sub_ok(fd, n, lambda _f: True) for n in os.listdir(fd))
+
+
+def below_ok(kind, fd, n):
+    """The second-level test for the top directory <n> of a cache of <kind> (#762 r2 row 3)."""
+    if kind == "node_modules":
+        if n in NM_TOOL_DIRS:
+            return True
+        return sub_ok(fd, n, is_scope if n.startswith("@") else is_package)
+    if kind == ".venv" and n in VENV_LIBS:
+        return sub_ok(fd, n, is_venv_lib)
+    return True
 
 
 def cache_alien(wt_fd, rel):
@@ -520,14 +567,15 @@ def cache_alien(wt_fd, rel):
                 return "a cache directory too large to check"
         if errors:
             return "a cache directory that could not be read whole"
-        files, dir_ok = CACHE_LAYOUT[rel.rsplit("/", 1)[-1]]
+        kind = rel.rsplit("/", 1)[-1]
+        files, dir_ok = CACHE_LAYOUT[kind]
         names = os.listdir(fd)
-        if rel.rsplit("/", 1)[-1] == ".venv" and "pyvenv.cfg" not in names:
+        if kind == ".venv" and "pyvenv.cfg" not in names:
             return "a cache directory holding what its tool does not write (a .venv without pyvenv.cfg)"
         for n in names:
             m = os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode
             if stat.S_ISDIR(m):
-                good = dir_ok(n)
+                good = dir_ok(n) and below_ok(kind, fd, n)
             elif stat.S_ISREG(m) or stat.S_ISLNK(m):
                 good = n.endswith((".pyc", ".pyo")) if files is None else n in files
             else:
