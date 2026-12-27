@@ -135,11 +135,14 @@
 #   HEAVY_RUN_* variable reaches it. So a mutant's writes to $HOME, its git and gh config, and this script's own locks
 #   and queue land in the tree. The tree is removed on every way out once claimed (a SIGKILL leaves it, and the next
 #   ticket naming it is refused as not empty).
-#   What a mutant can still reach, said plainly (no user namespace here): ssh keys (OpenSSH reads the passwd home, not
-#   $HOME); this user's other processes and systemd --user units; the network; and absolute paths that the code under
-#   test writes itself (/tmp, /dev/shm), since the look is by name and one level deep; and the shared tools through a
-#   path the code builds (`command -v` of a tool, an explicit `mise install`, which still writes mise's real installs). The ticket dir is the job's own,
-#   to write.
+#   What a mutant can still reach, said plainly (no user namespace here; the ticket dir is the job's own, to write):
+#   . the passwd home, through anything that reads it instead of $HOME: getent passwd, pwd.getpwuid, OpenSSH (ssh
+#     keys), and code that resolves it on purpose (an acct-home.sh helper, a scanner's ~/.trivy module cache), which
+#     reads, writes and locks in the real home whatever HOME says (768 r1 row 3);
+#   . this user's other processes and systemd --user units; the network;
+#   . absolute paths that the code under test writes itself (/tmp, /dev/shm), since the look is by name and one level
+#     deep; and the shared tools through a path the code builds (`command -v` of a tool, an explicit `mise install`,
+#     which still writes mise's real installs).
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
