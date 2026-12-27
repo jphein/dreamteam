@@ -106,6 +106,7 @@ mutant "$S" "record not rewritten after the launch" '[ "$ASETTLE" = 0 ] || recwr
 mutant "$S" "admission lock let go before the launch" 'CMD not run" >&2; return 1; }
         return 0' 'CMD not run" >&2; return 1; }
         flock -u "$AFD"; return 0' 'settle-slow-launch: the second job started'
+mutant "$S" "signal trap set after the record write" "$(printf '%s\n' "trap 'stop=1; kill -TERM -- \"-\$jp\" 2>/dev/null || kill -TERM \"\$jp\" 2>/dev/null' TERM INT HUP" 'if [ "$ADMIT" = 1 ]; then' '  [ "$ASETTLE" = 0 ] || recwrite || echo "heavy-run: admission: cannot write the settle record $(clean "$AREC" 160) after the launch; the window runs from the admission" >&2' 'fi')" "$(printf '%s\n' 'if [ "$ADMIT" = 1 ]; then' '  [ "$ASETTLE" = 0 ] || recwrite' 'fi' "trap 'stop=1; kill -TERM -- \"-\$jp\" 2>/dev/null || kill -TERM \"\$jp\" 2>/dev/null' TERM INT HUP")" 'settle-launch-signal'
 mutant "$S" "a waited-out record waits again" '            settled=$REC
 ' '            :
 ' 'future record: rc'

@@ -192,5 +192,11 @@ Main had rewritten the same waiting loop (#765 the wait costs no CPU, #772 the l
   ran the suite's EXIT trap, so the child removed the dir. A probe of `sleep 30 & kill $!` alone: 2 in 1567 tries. The admit
   suite's cleanup now acts only in the suite's own shell. The other heavy-run suites have the same trap and are not changed.
 
+- The Oracle round on the merge (6e47e7a3, MERGE) found a gap between the launch and the signal trap: a TERM that reached
+  only the wrapper during the second record write ended it, freed the slot and left the job running. Reproduced, then the trap
+  moved to right after the launch; new case settle-launch-signal and its mutant. The blocking wait for the admission lock no
+  longer hands the slot lock to its flock child. Left as is: a holder line can outlive a run that ends between its two
+  writes; the lane count skips it (its pid is dead), so it shows only in a waiting line.
+
 **Not covered:** a free lock whose older ticket never takes it is still looked at about once a second (main's behaviour,
 kept). Ten mutants of the older tables do not apply; the same ten do not apply on main either.

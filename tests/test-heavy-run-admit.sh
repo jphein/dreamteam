@@ -268,6 +268,28 @@ kill -KILL -- "-$A" 2>/dev/null; wait $A 2>/dev/null; BGS=()
 HEAVY_RUN_ADMIT_SETTLE=10 hr --wait 60 --who sk2 -- touch "$T/ran"
 [ $rc -eq 0 ] && [ -e "$T/ran" ] && [ ! -e "$T/ranA" ] && grep -q 'waiting .*for it to show in the meter' "$T/err" \
   && ok "settle-record-outlives-wrapper: A killed after admission, B still waits out A's window" || bad "record outlives wrapper: rc $rc ranA=$([ -e "$T/ranA" ] && echo y) $(cat "$T/err")"
+# settle-launch-signal (Oracle on the merge, Low): a TERM that reaches only the wrapper while it writes the record again
+# after the launch (a stand-in mv holds that second write open) ends the job too: it never runs on behind a freed slot
+reset; rm -f "$T/jobpid" "$T/mv1" "$T/mv2" "$ALOCK.start"; mkdir -p "$T/sb4"
+cat > "$T/sb4/mv" <<'EOS'
+#!/usr/bin/env bash
+if [ "${*: -1}" = "$MVREC" ]; then
+  if [ ! -e "$STUB_DIR/mv1" ]; then : > "$STUB_DIR/mv1"
+  else
+    for _i in $(seq 1 200); do [ ! -s "$STUB_DIR/jobpid" ] || break; "$REAL_SLEEP" 0.05; done
+    : > "$STUB_DIR/mv2"; "$REAL_SLEEP" 2
+  fi
+fi
+exec "$REAL_MV" "$@"
+EOS
+chmod +x "$T/sb4/mv"; REAL_MV=$(type -P mv); export REAL_MV   # looked up before the stand-in is on PATH
+PATH="$T/sb4:$PATH" MVREC="$ALOCK.start" HEAVY_RUN_ADMIT_SETTLE=10 \
+  bash "$S" --wait 60 --who sig -- bash -c 'echo $$ > "$0"; exec "$REAL_SLEEP" 25' "$T/jobpid" 2> "$T/err" & W=$!; BGS+=($W)
+for _i in $(seq 1 400); do [ ! -e "$T/mv2" ] || break; "$REAL_SLEEP" 0.05; done
+jpid=$(cat "$T/jobpid" 2>/dev/null); alive() { [ -n "$jpid" ] && kill -0 "$jpid" 2>/dev/null; }; kill -TERM "$W" 2>/dev/null; wait "$W" 2>/dev/null; rc=$?; BGS=()
+for _i in $(seq 1 60); do alive || break; "$REAL_SLEEP" 0.05; done
+if [ -e "$T/mv2" ] && [ -n "$jpid" ] && ! alive && [ $rc -ne 0 ]; then ok "settle-launch-signal: TERM during the second record write ends the job with the wrapper (rc $rc)"
+else bad "settle-launch-signal: rc $rc, job '$jpid' $(alive && echo 'still running') $(cat "$T/err")"; [ -z "$jpid" ] || kill "$jpid" 2>/dev/null; fi
 export HEAVY_RUN_SLOTS=1; rm -f "$ALOCK.start"
 
 # 11. --host carries HEAVY_RUN_MAX_HOLD, HEAVY_RUN_MAX_LOAD and HEAVY_RUN_MAX_PAYLOAD; a stub ssh drops them from the

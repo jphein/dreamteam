@@ -1402,7 +1402,7 @@ if [ "$ADMIT" = 1 ]; then
     while :; do
       if ! flock -n "$AFD"; then   # another start's reading or settle: wait for it, never past the deadline
         s=$(left_us)
-        if [ "$s" -le 0 ] || ! flock -w "$(us_s "$s")" "$AFD" || ! before_dl; then
+        if [ "$s" -le 0 ] || ! flock -w "$(us_s "$s")" "$AFD" 9>&- || ! before_dl; then
           flock -u "$AFD" 2>/dev/null
           echo "heavy-run: admission: the admission lock ($(clean "$ALOCK" 160)) was held by other starts to the ${WAIT}s deadline; CMD not run" >&2; return 1
         fi
@@ -1508,6 +1508,9 @@ else
   "${JOB[@]}" 9>&- {AFD}>&- <&0 &
 fi
 jp=$!; stop=0; r=0; spid=""; reaped=0
+# Set before anything else runs: a signal during the record write below would otherwise end this wrapper, free the slot and
+# leave the job running (Oracle on the merge of #681).
+trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null' TERM INT HUP
 if [ "$ADMIT" = 1 ]; then
   [ "$ASETTLE" = 0 ] || recwrite || echo "heavy-run: admission: cannot write the settle record $(clean "$AREC" 160) after the launch; the window runs from the admission" >&2
 fi
@@ -1515,8 +1518,7 @@ exec {AFD}>&-
 # The 15-min mark (xreview r1 of 595): the wrapper owns it. One plain sleep, its pid ours, waited on beside the job; the
 # warn is said only here, while the job is still unreaped (so it ran past the mark), never by a process of its own.
 # The sleep is ended and reaped on every way out but SIGKILL of this wrapper (then it ends at the mark, holding no lock).
-# The trap is set before the sleep starts: a signal between the two would otherwise end this wrapper and orphan it.
-trap 'stop=1; kill -TERM -- "-$jp" 2>/dev/null || kill -TERM "$jp" 2>/dev/null' TERM INT HUP
+# The signal trap (above) is set before the sleep starts: a signal between the two would otherwise end this wrapper and orphan it.
 [ "$SWARN" = 0 ] || { sleep "$SWARN" 9>&- </dev/null & spid=$!; }
 while :; do   # a passed-on signal ends a wait early: wait again for the job's own status
   dp=""
