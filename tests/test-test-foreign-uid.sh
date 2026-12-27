@@ -66,6 +66,10 @@ refused "probe: two accounts" "probe takes one account" probe nobody root
 refused "probe: no account" "probe takes one account" probe
 for p in 80 1023 65536 0 01024 abc "1024 " "" 99999 "4000;id" "-1"; do refused "post: port '$p'" "a port is 1024-65535" node nobody post "$p"; done
 refused "post: two ports" "post takes one port" node nobody post 4000 4001
+for p in 80 1023 65536 0 01024 abc "1024 " "" "127.0.0.2:4000" "4000/x" "0x1000" "+4000" "4e3"; do refused "root post: port '$p'" "a port is 1024-65535" node root post "$p"; done
+for j in post.cjs /tmp/x "../../tmp/x" "$T/lib/post" ""; do refused "node: job '$j' (a path or script name is no job)" "no node job" node nobody "$j" 4000; done
+refused "probe: a path for an account" "nobody or root" probe /tmp/x
+refused "hold: a path for a UUID" "a UUID is lower-case" hold nobody /tmp/x 5
 refused "node: another account" "nobody or root" node daemon post 4000
 refused "send-exit as root" "send-exit runs as nobody only" node root send-exit 4000
 refused "listen as root" "listen runs as nobody only" node root listen
@@ -104,6 +108,17 @@ refused "PATH that is a directory" "not a regular file" chown-test nobody "$T/d/
 refused "PATH with a second link" "more than one link" chown-test nobody "$T/d/h1"
 refused "PATH that is an allowed root itself" "PATH is not under" chown-test nobody "/run/user/$ME"
 refused "PATH that is missing" "without following a link" chown-test nobody "$T/d/none"
+mkdir -p "$T/d/a/b/c"; : > "$T/d/a/b/c/f"; ln -s "$T/d/a" "$T/d/al"; ln -s "$T/d/a/b" "$T/d/a/bl"
+refused "PATH through a link two levels above the file" "without following a link" chown-test nobody "$T/d/al/b/c/f"
+refused "PATH through a link in the middle" "without following a link" chown-test nobody "$T/d/a/bl/c/f"
+HREAL=$(getent passwd "$ME" | cut -d: -f6)
+refused "PATH in the caller's home outside .cache" "PATH is not under" chown-test nobody "$HREAL/.test-foreign-uid-none"
+refused "PATH that is the caller's .cache itself" "PATH is not under" chown-test nobody "$HREAL/.cache"
+refused "PATH under a look-alike of /tmp" "PATH is not under" chown-test nobody /tmpx/f
+refused "PATH under a look-alike of /var/tmp" "PATH is not under" chown-test nobody /var/tmpx/f
+refused "PATH under a look-alike of the caller's /run/user" "PATH is not under" chown-test nobody "/run/user/${ME}0/f"
+refused "PATH with a NUL-free newline trick" "PATH is not under|empty, . or .. part" chown-test nobody "/etc/passwd
+/tmp/x"
 CALLER=65534 refused "PATH under another uid's /run/user" "PATH is not under" chown-test nobody "$T/d/f"
 # a file this user owns in /var/tmp that another caller names
 VT=$(mktemp /var/tmp/test-foreign-uid.XXXXXX)
@@ -147,13 +162,45 @@ LPORT=$(sed -n 's/^PORT //p' "$T/listen.out")
 curl -s --noproxy '*' -o /dev/null -H 'x-api-key: k-test' "http://127.0.0.1:$LPORT/x" 2>/dev/null
 kill -TERM "$LP" 2>/dev/null; wait "$LP" 2>/dev/null
 grep -qx 'SEEN k-test -' "$T/listen.out" && grep -q " -- /usr/bin/node $T/lib/listen.cjs\$" "$T/setpriv.log" && ok "node nobody listen: PORT, then the key it was sent; ends on SIGTERM" || bad "listen: $(tr '\n' ' ' < "$T/listen.out")"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > %s/node.argv\n/usr/bin/env > %s/node.env\n' "$T" "$T" > "$T/bin/node-stub"; chmod 755 "$T/bin/node-stub"
+sed -e "s|^NODE=.*|NODE=$T/bin/node-stub|" "$TOOL" > "$T/tool6"; chmod 755 "$T/tool6"
+reset; rm -f "$T/node.argv"; "$T/tool6" node root post 4000 > /dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/node.argv" 2>/dev/null)" = "$T/lib/post.cjs 4000" ] && [ "$(grep -vx 'PWD=/' "$T/node.env" | wc -l)" = 0 ] && ran_nothing \
+  && ok "node root post: node gets the lib's post.cjs and the port, nothing else, with an empty environment" || bad "root post argv: rc=$rc $(cat "$T/node.argv" 2>/dev/null)"
+for p in 80 "127.0.0.2" "4000 x" "65536" "0x1000"; do
+  node "$T/lib/post.cjs" "$p" > /dev/null 2>&1; r1=$?; node "$T/lib/send-exit.cjs" "$p" > /dev/null 2>&1; r2=$?
+  [ "$r1$r2" = 22 ] || { bad "the lib scripts check the port themselves: '$p' gave post $r1, send-exit $r2"; continue; }
+done
+node "$T/lib/post.cjs" 4000 4001 > /dev/null 2>&1; r1=$?; node "$T/lib/listen.cjs" x > /dev/null 2>&1; r2=$?
+[ "$r1$r2" = 22 ] && ok "the lib scripts refuse extra arguments and a bad port themselves (2)" || bad "lib extra args: post $r1 listen $r2"
+hosts=$(cat "$T/lib/post.cjs" "$T/lib/send-exit.cjs" "$T/lib/listen.cjs" | grep -oE "host: *'[^']*'|connect\([^)]*\)|listen\([^)]*\)" | LC_ALL=C sort -u | tr '\n' '|')
+[ "$hosts" = "connect(+p, '127.0.0.1', ()|host: '127.0.0.1'|listen(0, '127.0.0.1', ()|" ] \
+  && ok "the lib scripts name no host but 127.0.0.1 (post, send-exit and listen)" || bad "hosts: $hosts"
+argv=$(cat "$T/lib/post.cjs" "$T/lib/send-exit.cjs" "$T/lib/listen.cjs" | grep -oE 'process\.argv(\[[0-9]+\]|\.length)' | LC_ALL=C sort -u | tr '\n' ' ')
+[ "$argv" = "process.argv.length process.argv[2] " ] && ok "the lib scripts read no argument but the port" || bad "argv use: $argv"
+# --- no verb runs a path or script the caller names: the exec lines are exactly these (a change here is a change to review)
+grep -oE 'exec -c .*' "$TOOL_SRC" | sed -e 's/;; *$//' -e 's/; fi$//' -e 's/ *$//' > "$T/exec.now"
+cat > "$T/exec.want" <<'EOF'
+exec -c "$ID" -u
+exec -c "${DROP[@]}" "$ID" -u
+exec -c "$NODE" "$LIB/$job.cjs" "$@"
+exec -c "${DROP[@]}" "$NODE" "$LIB/$job.cjs" "$@"
+exec -c "${DROP[@]}" "$SETSID" "$BASHBIN" "$LIB/hold.sh" lw-other "--resume=$2" "$3"
+exec -c "$PKILL" -u "$NOBODY" -f -- "lw-other --resume=$2"
+exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$home" "$target" "$mode" "$2"
+EOF
+diff "$T/exec.want" "$T/exec.now" > "$T/exec.diff" && ok "the tool's 7 exec lines run constants only; the caller's words reach them as a checked port, UUID or SECONDS, or chown-test's PATH as data" || bad "exec lines changed: $(tr '\n' ' ' < "$T/exec.diff")"
+grep -n '"\$@"' "$TOOL_SRC" | grep -v 'exec -c' > "$T/at"; n_at=$(grep -c 'exec -c.*"\$@"' "$TOOL_SRC")
+[ ! -s "$T/at" ] && [ "$n_at" = 2 ] && ok '"$@" reaches only the node exec lines, after the port check (post, send-exit: one port; listen: none)' || bad "\$@ use: $(cat "$T/at") n=$n_at"
 # --- hold and release
-reset; "$TOOL" hold nobody "$U" 3 > /dev/null 2>&1 < /dev/null & HOLD=$!
-hp=""; for _ in $(seq 1 60); do
-  for c in /proc/[0-9]*/cmdline; do tr '\0' ' ' < "$c" 2>/dev/null | grep -q "^/usr/bin/bash $T/lib/hold.sh lw-other --resume=$U 3 \$" && { hp=${c#/proc/}; hp=${hp%/cmdline}; break; }; done
+reset; "$TOOL" hold nobody "$U" 5 > /dev/null 2>&1 < /dev/null & HOLD=$!
+hp=""; for _ in $(seq 1 60); do   # one grep over every command line (a loop of one process per pid outlasts the hold on a busy host)
+  for c in $(grep -alF -- "--resume=$U" /proc/[0-9]*/cmdline 2>/dev/null); do
+    [ "$(tr '\0' ' ' < "$c" 2>/dev/null)" = "/usr/bin/bash $T/lib/hold.sh lw-other --resume=$U 5 " ] && { hp=${c#/proc/}; hp=${hp%/cmdline}; break; }
+  done
   [ -n "$hp" ] && break; sleep 0.05
 done
-[ -n "$hp" ] && [ "$(ps -o sid= -p "$hp" | tr -d ' ')" = "$hp" ] && grep -q " -- /usr/bin/setsid /usr/bin/bash $T/lib/hold.sh lw-other --resume=$U 3\$" "$T/setpriv.log" \
+[ -n "$hp" ] && [ "$(ps -o sid= -p "$hp" | tr -d ' ')" = "$hp" ] && grep -q " -- /usr/bin/setsid /usr/bin/bash $T/lib/hold.sh lw-other --resume=$U 5\$" "$T/setpriv.log" \
   && ok "hold: a process tagged 'lw-other --resume=<uuid>', leading its own session, run from the lib's hold.sh" || bad "hold: pid=$hp log=$(cat "$T/setpriv.log")"
 wait "$HOLD" 2>/dev/null; HOLD=""
 [ -n "$hp" ] && [ ! -e "/proc/$hp" ] && ok "hold: the process ends after SECONDS" || bad "hold: $hp still there"

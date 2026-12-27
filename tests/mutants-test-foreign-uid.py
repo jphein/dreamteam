@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Mutation table for scripts/test-foreign-uid (tests/perturb-test-foreign-uid.sh).
-Each row: name, the file it changes (tool = test-foreign-uid, py = chown-test.py), old text, new text.
+Each row: name, the file it changes (tool = test-foreign-uid, else a file of the lib dir), old text, new text.
 usage: mutants-test-foreign-uid.py list | file IDX | apply IDX SRC DST   (apply exits 3 when the old text is not found exactly once)"""
 import sys
 
@@ -26,13 +26,21 @@ M = [
      'account "$1"; target=$NOBODY'),
     ("F18-caller-root", "tool", '^[1-9][0-9]{0,9}$ ]] || no "chown-test needs', '^[0-9]{1,10}$ ]] || no "chown-test needs'),
     ("F19-any-node-job", "tool", '*) no "no node job', '*) : "no node job'),
-    ("P1-second-link-ok", "py", "if st.st_nlink != 1:", "if False:"),
-    ("P2-any-owner", "py", "if st.st_uid != caller:", "if False:"),
-    ("P3-not-regular-ok", "py", "if not stat.S_ISREG(st.st_mode):", "if False:"),
-    ("P4-dirs-followed", "py", "os.O_DIRECTORY | os.O_NOFOLLOW |", "os.O_DIRECTORY |"),
-    ("P5-file-followed", "py", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
-    ("P6-dot-parts-ok", "py", 'if any(p in ("", ".", "..") for p in parts):', "if False:"),
-    ("P7-any-root", "py", 'roots = ["/tmp/", "/var/tmp/",', 'roots = ["/", "/var/tmp/",'),
+    ("P1-second-link-ok", "chown-test.py", "if st.st_nlink != 1:", "if False:"),
+    ("P2-any-owner", "chown-test.py", "if st.st_uid != caller:", "if False:"),
+    ("P3-not-regular-ok", "chown-test.py", "if not stat.S_ISREG(st.st_mode):", "if False:"),
+    ("P4-dirs-followed", "chown-test.py", "os.O_DIRECTORY | os.O_NOFOLLOW |", "os.O_DIRECTORY |"),
+    ("P5-file-followed", "chown-test.py", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
+    ("P6-dot-parts-ok", "chown-test.py", 'if any(p in ("", ".", "..") for p in parts):', "if False:"),
+    ("P7-any-root", "chown-test.py", 'roots = ["/tmp/", "/var/tmp/",', 'roots = ["/", "/var/tmp/",'),
+    ("P8-whole-home", "chown-test.py", 'home.rstrip("/") + "/.cache/"]', 'home.rstrip("/") + "/"]'),
+    ("P9-tmp-look-alike", "chown-test.py", 'roots = ["/tmp/", "/var/tmp/", f"/run', 'roots = ["/tmp", "/var/tmp/", f"/run'),
+    ("P10-run-user-look-alike", "chown-test.py", 'f"/run/user/{caller}/",', 'f"/run/user/{caller}",'),
+    ("J1-post-host-from-argv", "post.cjs", "host: '127.0.0.1'", "host: process.argv[3] || '127.0.0.1'"),
+    ("J2-post-port-unchecked", "post.cjs", "if (process.argv.length !== 3 || !/^[1-9][0-9]{3,4}$/.test(p) || +p > 65535)", "if (false)"),
+    ("J3-send-exit-host-from-argv", "send-exit.cjs", "connect(+p, '127.0.0.1'", "connect(+p, process.argv[3] || '127.0.0.1'"),
+    ("J4-listen-any-address", "listen.cjs", "s.listen(0, '127.0.0.1'", "s.listen(0, '0.0.0.0'"),
+    ("F20-root-node-extra-argument", "tool", 'exec -c "$NODE" "$LIB/$job.cjs" "$@"; fi', 'exec -c "$NODE" "$LIB/$job.cjs" "$@" "$SUDO_UID"; fi'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":
