@@ -154,11 +154,13 @@ IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 SENSITIVE_RE='(^|/)systemd/|\.(service|timer|socket|mount|path)$|(^|/)(hooks?)/|(^|/)scripts/vault|(^|/)vault[^/]*\.(sh|py)$|(^|/)\.github/(workflows|actions)/|(^|/)\.env($|\.)|(^|/)Caddyfile|(^|/)docker-compose[^/]*\.ya?ml$|\.tf$|(^|/)sudoers|(^|/)settings(\.local)?\.json$|(^|/)scripts/host/|(^|/)(secret|credential)[^/]*$'
 SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)tests/test-pr-merge-stamp\.sh\$"   # the enforcement scripts protect themselves (xreview #457 r2)
 # Repo-scoped paths (Flow 6ea8e0bf, Sen 2026-12-19 20:2x option B, 20:3x go/ only). In jphein/lexicon.realm.watch every
-# change under go/ needs Sen's word: the validator and the schema, and the catalog loaders the validator depends on (a
-# file-name filter would miss those and any renamed file). No catalog/ path is a stamp path: catalog DATA-only PRs merge
-# on the lane's own gate by Sen's ruling (dreamteam memory feedback_catalog_data_prs_merge_on_own_gate), so a stack or
-# owner change, which is catalog data, is the lane's own ask to Sen. Scoped to that repo only, its name compared
-# case-folded (GitHub names are case-insensitive): a bare go/ here would hit every repo.
+# change under go/ is a schema/validator path: the validator and the schema, and the catalog loaders the validator
+# depends on (a file-name filter would miss those and any renamed file). Every merge through this script needs a stamp
+# anyway (Flow 696adf23, above); what this entry adds is that such a PR is named for what it is: its go/ paths are listed
+# in the refusal and counted on the stamp line, so the stamp is asked for a schema change, not for a plain one. No
+# catalog/ path is one: catalog data stays on its own gate by Sen's ruling (a stack or owner change, which is catalog
+# data, is the lane's own ask to Sen). Scoped to that repo only, its name compared case-folded (GitHub names are
+# case-insensitive): a bare go/ here would hit every repo.
 LEXICON_RE='^go/'
 if [ "${repo,,}" = jphein/lexicon.realm.watch ]; then SENSITIVE_RE="$SENSITIVE_RE|$LEXICON_RE"; fi
 # the file list: up to 300 changed files it is the diff of THAT head against the base (compare by sha: a push-and-restore between the
