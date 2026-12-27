@@ -82,6 +82,29 @@ waitfor "[ -e '$T/w1' ]" && ok "first waiter ran when a slot freed" || bad "firs
 wait; BGS=()
 [ -e "$T/w2" ] && ok "second waiter ran later" || bad "second waiter never ran"
 
+# 3b. the same rule without a race: the first waiter is stopped (alive, its ticket live, not looking), so a slot that frees
+# stays free. The second waiter has one ticket ahead and one slot free: it must leave that slot alone.
+hold() { bash "$S" --wait 30 --who "$1" -- bash -c "until [ -e '$T/go-$1' ]; do sleep 0.1; done"; }
+queued() { waitfor "compgen -G '$L*/*.$1.*' > /dev/null"; }   # its ticket is in the queue
+bg hold h3; bg hold h4
+waitfor "[ -s '$L.holder' ] && [ -s '$L.2.holder' ]"
+bg bash "$S" --wait 60 --who w3 -- touch "$T/w3"; wp=$!
+queued "$wp" && ok "order: the first waiter is queued" || bad "order: no ticket for the first waiter"
+kill -STOP "$wp"
+bg bash "$S" --wait 60 --who w4 -- touch "$T/w4"; wq=$!
+queued "$wq" && ok "order: the second waiter is queued" || bad "order: no ticket for the second waiter"
+touch "$T/go-h3"
+if waitfor "[ ! -e '$L.holder' ] || [ ! -e '$L.2.holder' ]"; then
+  fs="$L.2"; [ -e "$L.holder" ] || fs=$L
+  sleep 3   # three looks of the second waiter (HEAVY_RUN_QPOLL=1)
+  [ ! -e "$T/w4" ] && ok "order: a free slot is left to the waiter ahead" || bad "order: the second waiter took the first one's slot"
+  waitfor "flock -n '$fs' true" && ok "order: that slot really was free" || bad "order: the slot was not free, so the row above shows nothing"
+else bad "order: no slot freed"; fi
+kill -CONT "$wp"
+waitfor "[ -e '$T/w3' ]" && ok "order: the first waiter runs once it looks again" || bad "order: the first waiter never ran"
+touch "$T/go-h4"; wait; BGS=()
+[ -e "$T/w4" ] && ok "order: the second waiter ran after it" || bad "order: the second waiter never ran"
+
 # 4. --probe: free while more slots are free than tickets queued
 bash "$S" --probe > "$T/p0"; rc=$?
 [ $rc -eq 0 ] && grep -q 'free (2 of 2 slots)' "$T/p0" && ok "probe: free (2 of 2 slots)" || bad "probe idle: rc $rc $(cat "$T/p0")"
