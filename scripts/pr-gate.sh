@@ -122,7 +122,10 @@ if [ "$counted" -eq 0 ]; then
   # Name the way through (friction row 2026-12-15 16:49): the sibling script, with the full sha that was just read. Only
   # when that head holds no .github/workflows: where there is CI, its checks may still be on their way.
   case "$(ci_at_head)" in
-    no)  printf -v merge '%q' "$(dirname "$0")/pr-merge.sh"   # quoted: the line is there to be pasted
+    no)  merge="$(dirname "$0")/pr-merge.sh"; home=${HOME:-}; home=${home%/}
+         # quoted, because the line is there to be pasted; ~ for the home directory, because it may land in a public PR
+         if [ -n "$home" ] && [[ "$merge" == "$home"/* ]]; then printf -v merge '~/%q' "${merge#"$home"/}"
+         else printf -v merge '%q' "$merge"; fi
          say "NO CHECKS on ${sha:0:8} — no .github/workflows at this head, so no Actions CI; after a local gate (suite, red perturbation, secret scan, review) at this head: $merge --gated-sha $sha --gate-rc 0 --suite \"<the full suite command>\" $repo $pr (--gate-rc and --suite are required on infra, security, vault or CI paths)" ;;
     yes) say "NO CHECKS on ${sha:0:8} — but this head has .github/workflows: its checks may not have started, or Actions did not run them; look at the repo's Actions runs, then gate again" ;;
     *)   say "NO CHECKS on ${sha:0:8} — and whether this head has .github/workflows could not be read; gate again" ;;
