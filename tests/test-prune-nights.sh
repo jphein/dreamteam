@@ -777,6 +777,15 @@ kept_as $W/wtvlibdir "a cache directory holding"
 kept_as $W/wtnmdot "a cache directory holding"
 [ -f "$(cw wtvlibdir)/.claude/worktrees/wf_vd/.venv/lib/mywork/x" ] && [ -f "$(cw wtnmdot)/.claude/worktrees/wf_nd/node_modules/.hand/x" ] \
   && ok || bad "#762 r4: a kept clone lost its file"
+#   row 3: a free-threaded venv's lib dir (python3.13t, as `python3.13t -m venv` writes it) is an interpreter's: the
+#   clone goes like any other venv's
+W=2026-10-13; cw() { echo "$B/$W/$1"; }
+mkwt wtvlibt -b fix/vt .claude/worktrees/wf_vt; wtcommit wtvlibt .claude/worktrees/wf_vt fix/vt .gitignore "$IGN2"
+d="$(cw wtvlibt)/.claude/worktrees/wf_vt"; mkvenv "$d"; mkdir -p "$d/.venv/lib/python3.13t/site-packages"
+echo c > "$d/.venv/lib/python3.13t/site-packages/m.py"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r4 row 3 run: rc $rc $(head -3 "$T/out/err")"
+goes $W/wtvlibt
 
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]
