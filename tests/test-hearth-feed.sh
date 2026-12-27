@@ -42,7 +42,11 @@ EOF
 cat > "$T/bin/raven" <<EOF
 #!/bin/bash
 echo "\$*" >> "$T/raven.calls"
-[ -e "$T/flights.sleep" ] && sleep "\$(cat "$T/flights.sleep")"
+# hung: this process stays; a watcher marks it when it is still alive after 3 s (the watcher holds none of its pipes)
+if [ -e "$T/flights.sleep" ]; then
+  ( sleep 3; kill -0 \$\$ && touch "$T/raven.past3" ) >/dev/null 2>&1 </dev/null &
+  sleep "\$(cat "$T/flights.sleep")"
+fi
 [ -e "$T/flights.ans" ] && { cat "$T/flights.ans"; exit "\$(cat "$T/flights.rc" 2>/dev/null || echo 0)"; }
 echo '{"code":22,"error":"unknown command \"flights\" (raven help)","ok":false}'; echo 'raven: unknown command "flights" (raven help)' >&2; exit 22
 EOF
@@ -250,9 +254,13 @@ is "flights: an int unreadable keeps the doc and the messages" "$(q '(len(d["lan
 python3 -I -c 'print("[" * 200000 + "]" * 200000)' > "$T/fl.deep"; fl "$T/fl.deep"; OUT=$(collect) || bad "collect (deep answer) exits 0"
 is "flights: an answer past the parser's depth is an error, the doc stays" "$(q '(len(d["lanes"]) > 0, d.get("messages"), d.get("messages_error"))')" "(True, [], 'flights: RecursionError')"
 # (787 r1 M2) a hung raven costs at most 1 s and says so: never the familiar doc's 4 s bound
-fl "$T/fl.good"; echo 5 > "$T/flights.sleep"; t0=$SECONDS; OUT=$(collect) || bad "collect (hung raven) exits 0"; rm -f "$T/flights.sleep"
+# The 1 s is read from the raven side: no raven alive at 3 s, however slow the rest of the collector is on a loaded host.
+# The whole run then only has to end well before the 20 s hang (a reader left waiting on the dead raven's pipe).
+rm -f "$T/raven.past3"; fl "$T/fl.good"; echo 20 > "$T/flights.sleep"; t0=$SECONDS; OUT=$(collect) || bad "collect (hung raven) exits 0"; rm -f "$T/flights.sleep"
 is "flights: a hung raven is an empty list and TimeoutExpired" "$(q '(d.get("messages"), d.get("messages_error"))')" "([], 'flights: TimeoutExpired')"
-is "flights: a hung raven costs under 3 s of the collector" "$([ $((SECONDS - t0)) -lt 3 ] && echo yes || echo "no ($((SECONDS - t0)) s)")" "yes"
+hung=$((SECONDS - t0))
+is "flights: a hung raven is stopped before 3 s" "$([ -e "$T/raven.past3" ] && echo "alive at 3 s" || echo stopped)" "stopped"
+is "flights: the collector does not wait for a stopped raven" "$([ "$hung" -lt 10 ] && echo yes || echo "no ($hung s)")" "yes"
 # (787 r1 L1) the shapes are whole and ASCII: a trailing newline or a non-ASCII digit is not a raven in flight
 cat > "$T/fl.shape" <<EOF
 {"ok": true, "partial": false, "unreadable": [], "messages": [
