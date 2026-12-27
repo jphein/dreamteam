@@ -26,7 +26,8 @@ stub() { # stub <dir> <suite> <exit> [text naming other suites]: a suite that pr
 }
 run() { # run <dir> <out-prefix> [RUN_SHARD value | -]: run.sh in the tree; stdout, stderr, rc to <prefix>.{out,err,rc}
   local d=$1 p=$2
-  if [ "${3:--}" = - ]; then (cd "$d" && env -u RUN_SHARD bash tests/run.sh) >"$p.out" 2>"$p.err"; echo $? >"$p.rc"
+  # ${3--}, not ${3:--}: an empty RUN_SHARD is set, and must be refused
+  if [ "${3--}" = - ]; then (cd "$d" && env -u RUN_SHARD bash tests/run.sh) >"$p.out" 2>"$p.err"; echo $? >"$p.rc"
   else (cd "$d" && RUN_SHARD="$3" bash tests/run.sh) >"$p.out" 2>"$p.err"; echo $? >"$p.rc"; fi
 }
 ran()  { grep -aoE '^RAN test-[a-z0-9-]+\.sh$' "$1.out" | sed 's/^RAN //' | LC_ALL=C sort | tr '\n' ' '; }
@@ -70,7 +71,8 @@ got=$(ran "$T/ag")
   || bad "a-g: ran '$got'"
 grep -qxF 'run.sh: shard a-g: kept 3, carried 4, skipped 1' "$T/ag.err" && ok "a-g: shard line kept 3, carried 4, skipped 1" \
   || bad "a-g: shard line missing or wrong: '$(head -c 300 "$T/ag.err")'"
-[ "$(ls "$S/tests" | grep -c '^test-.*\.sh$')" = 8 ] && ok "a shard run deletes no suite" || bad "a shard run deleted a suite: $(ls "$S/tests" | tr '\n' ' ')"
+left=$(find "$S/tests" -maxdepth 1 -name 'test-*.sh' -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')
+[ "$(wc -w <<<"$left")" = 8 ] && ok "a shard run deletes no suite" || bad "a shard run deleted a suite: $left"
 
 # a failing suite in a shard: the FAILED line self-audit.sh parses, counted over the shard's suites only
 stub "$S" test-quux 3
@@ -84,7 +86,8 @@ small
 for r in '' A a- -a ab a-gz 'a-g]' '*' 'a g' 'g-a'; do
   run "$S" "$T/bad" "$r"
   rc=$(cat "$T/bad.rc"); got=$(ran "$T/bad")
-  if [ "$rc" = 1 ] && [ -z "$got" ] && ! grep -q '━━━' "$T/bad.out"; then ok "bad range '$r': rc 1, no suite run"
+  # the refusal names RUN_SHARD: g-a passed on to split-suites.sh keeps nothing and would exit 1 as "no suites" too
+  if [ "$rc" = 1 ] && [ -z "$got" ] && ! grep -q '━━━' "$T/bad.out" && grep -q "RUN_SHARD must be" "$T/bad.out"; then ok "bad range '$r': rc 1, refused by name, no suite run"
   else bad "bad range '$r': rc $rc, ran '$got'"; fi
 done
 

@@ -6,6 +6,7 @@
 # state via the scripts' DREAMTEAM_* env seams — no production script is touched).
 #
 # Usage: bash tests/run.sh        # exit 0 iff every suite is green
+#        RUN_SHARD=a-g bash tests/run.sh   # only the suites scripts/split-suites.sh keeps for that range (below)
 set -uo pipefail
 # friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
@@ -15,6 +16,18 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 # RUN_TMPDIR_MIN characters (default 96, about what a heavy-run job already gives), so such a test fails on every host.
 RUN_TMPDIR_MIN="${RUN_TMPDIR_MIN:-96}"
 case "$RUN_TMPDIR_MIN" in ''|*[!0-9]*) echo "run.sh: RUN_TMPDIR_MIN must be a whole number, got '$RUN_TMPDIR_MIN'; no suite run"; exit 1 ;; esac
+# RUN_SHARD=<range> (Flow 7ce588ae): a full-suite gate is cut into tickets of at most 90 minutes, one per range of first
+# letters after "test-" (a-g h-k l-m n-r s-s t-z; tests/test-run-shard.sh proves those six keep every suite once). The
+# suites run are exactly what scripts/split-suites.sh lists for the range: tests/test-[RANGE]*.sh (kept) plus every
+# suite those name, down the chain (carried, run as suites of their own beside the kept ones, as the --apply gate tree
+# ran them). Nothing is deleted: a suite that runs others itself (test-compact-guard-hermetic.sh) finds the whole tree.
+# The range is one letter or first-last with first <= last (g-a would keep nothing); anything else, or set but empty,
+# runs no suite. Unset: every suite, as always.
+if [ -n "${RUN_SHARD+x}" ]; then
+  if ! [[ "$RUN_SHARD" =~ ^[a-z](-[a-z])?$ ]] || { [ "${#RUN_SHARD}" -eq 3 ] && [[ "${RUN_SHARD:2:1}" < "${RUN_SHARD:0:1}" ]]; }; then
+    echo "run.sh: RUN_SHARD must be a letter or a range like a-g (first <= last), got '$RUN_SHARD'; no suite run"; exit 1
+  fi
+fi
 
 # No suite may touch REAL state (2026-11-17: a mutated run.sh kept an inherited checks dir and its cleanup rm -rf'd
 # familiar's real ~/.local/state/checks). So every suite runs with a PRIVATE HOME and a private checks dir, both under
@@ -73,11 +86,28 @@ EOF
   export PATH="$PRIV/sr-bin:$PATH"
 fi
 
+declare -A SHARD=()
+if [ -n "${RUN_SHARD+x}" ]; then
+  ROOT="$(cd "$DIR/.." && pwd)"
+  list=$(bash "$ROOT/scripts/split-suites.sh" "$ROOT" "$RUN_SHARD" 2>"$PRIV/shard.err"); lrc=$?
+  sum=$(tail -n 1 "$PRIV/shard.err" 2>/dev/null)
+  if [ "$lrc" -ne 0 ] || ! [[ "$sum" =~ ^split-suites:\ range\ [a-z-]+:\ kept\ ([0-9]+),\ carried\ ([0-9]+),\ dropped\ ([0-9]+)$ ]]; then
+    echo "run.sh: scripts/split-suites.sh gave no list for shard $RUN_SHARD (rc $lrc: $(head -c 300 "$PRIV/shard.err" 2>/dev/null)); no suite run"; exit 1
+  fi
+  sk=${BASH_REMATCH[1]}; sc=${BASH_REMATCH[2]}; sd=${BASH_REMATCH[3]}
+  while IFS= read -r p; do [ -n "$p" ] && SHARD[${p##*/}]=1; done <<< "$list"
+  if [ "${#SHARD[@]}" -ne $((sk + sc)) ]; then
+    echo "run.sh: shard $RUN_SHARD: split-suites.sh listed ${#SHARD[@]} suites but counted $((sk + sc)); no suite run"; exit 1
+  fi
+  echo "run.sh: shard $RUN_SHARD: kept $sk, carried $sc, skipped $sd" >&2
+fi
+
 fail=0; ran=0; failed_suites=""
 for t in "$DIR"/test-*.sh; do
   [ -f "$t" ] || continue
-  ran=$((ran + 1))
   name="$(basename "$t")"
+  [ -n "${RUN_SHARD+x}" ] && [ -z "${SHARD[$name]:-}" ] && continue
+  ran=$((ran + 1))
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ $name"
   # TMUX unset for every suite: the weekly audit runs this under a systemd timer, where TMUX is never set, so an
   # interactive run must see the same environment (self-audit 2026-11-15: test-standards.sh read the caller's tmux).
