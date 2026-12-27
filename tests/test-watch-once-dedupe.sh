@@ -328,36 +328,44 @@ run "$S42" "$BWX"
 run "$S42" "$LQO" "$MARK"
 [ "$(out)" = "$LQO" ] && ok "45: a lane's order nudge quoting the backlog-worker one is printed (control)" || bad "45: a lane's order nudge quoting the backlog-worker one is printed (control)" "$(out)"
 
-# 13. durations do not make a line new (friction 12-19 09:53): the quota-resume warn line counts down every run
+# 46-50. durations in a CHECK-FAIL line do not make it new (friction 12-19 09:53: the quota-resume warn line counts down every
+# run). Only [check-fail] lines: another source's age or countdown is still a new line (25 and 26 pin the [sweep] scope).
 QA='[check-fail] CHECK quota-resume warn · 21 panes read, 1 walled: lane-a (seat wall: tried 3 min ago, next try in 7 min) · every 2 min, owner Sen'
 QB='[check-fail] CHECK quota-resume warn · 21 panes read, 1 walled: lane-a (seat wall: tried 5 min ago, next try in 5 min) · every 2 min, owner Sen'
-S13="$T/s13"; mkdir -p "$S13"
-run "$S13" "$QA"; first=$(out)
-run "$S13" "$QB" "$MARK"
-[ "$first" = "$QA" ] && [ "$(out)" = "$MARK" ] && ok "13: a line differing only in its minutes is skipped" || bad "13: a line differing only in its minutes is skipped" "$first / $(out)"
+S46="$T/s46"; mkdir -p "$S46"; M46='[agent-mail] marker 46'
+run "$S46" "$QA"; first=$(out)
+run "$S46" "$QB" "$M46"
+[ "$first" = "$QA" ] && [ "$(out)" = "$M46" ] && ok "46: a check-fail line differing only in its minutes is skipped" || bad "46: a check-fail line differing only in its minutes is skipped" "$first / $(out)"
 
-# 14. seconds, hours and the unspaced forms count as durations too
-WA='[sweep] pane lane-a: waits 412 s for the reset (idle 2h, last 30s)'
-WB='[sweep] pane lane-a: waits 300 s for the reset (idle 3h, last 45s)'
-S14="$T/s14"; mkdir -p "$S14"
-run "$S14" "$WA"; first=$(out)
-run "$S14" "$WB" "$MARK"
-[ "$first" = "$WA" ] && [ "$(out)" = "$MARK" ] && ok "14: seconds, hours and unspaced durations are ignored" || bad "14: seconds, hours and unspaced durations are ignored" "$first / $(out)"
+# 47. seconds, hours and the unspaced forms count as durations too
+WA='[check-fail] CHECK reset-wait warn · lane-a waits 412 s for the reset (idle 2h, last 30s)'
+WB='[check-fail] CHECK reset-wait warn · lane-a waits 300 s for the reset (idle 3h, last 45s)'
+S47="$T/s47"; mkdir -p "$S47"; M47='[agent-mail] marker 47'
+run "$S47" "$WA"; first=$(out)
+run "$S47" "$WB" "$M47"
+[ "$first" = "$WA" ] && [ "$(out)" = "$M47" ] && ok "47: seconds, hours and unspaced durations are ignored" || bad "47: seconds, hours and unspaced durations are ignored" "$first / $(out)"
 
-# 15. a number that is not a duration still counts, even beside a word starting with s, m or h
+# 48. a number that is not a duration still counts, even beside a word starting with s, m or h
 NA='[check-fail] CHECK fleetwatch-run fail · 6 of 22 steps failed (aptsources) on 3 hosts · realmwatch'
 NB='[check-fail] CHECK fleetwatch-run fail · 7 of 22 steps failed (aptsources) on 3 hosts · realmwatch'
 NC='[check-fail] CHECK fleetwatch-run fail · 7 of 22 steps failed (aptsources) on 4 hosts · realmwatch'
-S15="$T/s15"; mkdir -p "$S15"
-run "$S15" "$NA"; a=$(out)
-run "$S15" "$NB"; b=$(out)
-run "$S15" "$NC"; c=$(out)
-[ "$a" = "$NA" ] && [ "$b" = "$NB" ] && [ "$c" = "$NC" ] && ok "15: counts are not durations ('22 steps', '3 hosts'): each change is printed" || bad "15: counts are not durations" "$a / $b / $c"
+S48="$T/s48"; mkdir -p "$S48"
+run "$S48" "$NA"; a=$(out)
+run "$S48" "$NB"; b=$(out)
+run "$S48" "$NC"; c=$(out)
+[ "$a" = "$NA" ] && [ "$b" = "$NB" ] && [ "$c" = "$NC" ] && ok "48: counts are not durations ('22 steps', '3 hosts'): each change is printed" || bad "48: counts are not durations" "$a / $b / $c"
 
-# 16. the same countdown about ANOTHER pane is a new line
+# 49. the same countdown about ANOTHER lane is a new line
 QC="${QB/lane-a/lane-b}"
-run "$S13" "$QC"
-[ "$(out)" = "$QC" ] && ok "16: the countdown line about another pane is printed" || bad "16: the countdown line about another pane is printed" "$(out)"
+run "$S46" "$QC"
+[ "$(out)" = "$QC" ] && ok "49: the countdown line about another lane is printed" || bad "49: the countdown line about another lane is printed" "$(out)"
+
+# 50. another source's duration still makes a new line (the fold is for [check-fail] lines only)
+XA='[agent-mail] a job waits 412 s for its slot'; XB='[agent-mail] a job waits 300 s for its slot'
+S50="$T/s50"; mkdir -p "$S50"
+run "$S50" "$XA"; first=$(out)
+run "$S50" "$XB"
+[ "$first" = "$XA" ] && [ "$(out)" = "$XB" ] && ok "50: another source's duration is not folded" || bad "50: another source's duration is not folded" "$first / $(out)"
 
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
