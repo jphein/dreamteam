@@ -24,10 +24,11 @@ for b in "${XDG_RUNTIME_DIR:-}" "/run/user/$ME"; do [ -n "$b" ] && [ -d "$b" ] &
 [ -n "$base" ] || { echo "FAIL: no /run/user/$ME here: the trust check needs a base whose parents only root owns"; exit 1; }
 T=$(mktemp -d "$base/test-foreign-uid.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 T=$(cd "$T" && pwd -P)
-SRV=""; HOLD=""; VT=""; TT=""; TL=""; TL2=""; TH=""
-cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; [ -z "$TT" ] || rm -f -- "$TT"; for x in "$TL" "$TL2" "$TH"; do [ -z "$x" ] || rm -f -- "$x"; done; rm -rf -- "$T"; }
+SRV=""; HOLD=""; VT=""; TT=""; TL=""; TL2=""; TH=""; VD=""; TD=""
+cleanup() { [ -z "$SRV" ] || kill "$SRV" 2>/dev/null; [ -z "$HOLD" ] || kill "$HOLD" 2>/dev/null; wait 2>/dev/null; [ -z "$VT" ] || rm -f -- "$VT"; [ -z "$TT" ] || rm -f -- "$TT"; for x in "$TL" "$TL2" "$TH"; do [ -z "$x" ] || rm -f -- "$x"; done; for x in "$VD" "$TD"; do [ -z "$x" ] || rm -rf -- "$x"; done; rm -rf -- "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/lib" "$T/bin" "$T/d"
+chmod 700 "$T/d"   # the file's directory is the caller's own and no one else writes it (a umask of 002 would leave it 775)
 chmod 755 "$T/lib" "$T/bin"
 if [ ! -f "$TOOL_SRC" ]; then echo "FAIL: no tool at $TOOL_SRC"; exit 1; fi
 for f in post.cjs send-exit.cjs listen.cjs hold.sh chown-test.py; do cp "$LIBSRC/$f" "$T/lib/$f" 2>/dev/null && chmod 644 "$T/lib/$f"; done
@@ -124,8 +125,9 @@ CALLER=65534 refused "PATH under another uid's /run/user" "PATH is not under" ch
 VT=$(mktemp /var/tmp/test-foreign-uid.XXXXXX)
 # /tmp too: tests/run.sh puts each suite's TMPDIR under its own mktemp -d, which is /tmp when no TMPDIR is set (TT, made above)
 CALLER=65534 refused "PATH: a file that is not the caller's" "not the caller's own file" chown-test nobody "$VT"
-# /tmp is sticky and world-writable: another user can plant a name there. The walk never follows a link, the file must be
-# SUDO_UID's own, and it must have one link, so a planted name reaches nothing that is not already the caller's.
+# /tmp is sticky and world-writable: another user can plant a name there. The walk never follows a link and the file must be
+# SUDO_UID's own; a second name made before the check is refused (one made later is not: the uid and the private-directory
+# checks are the guards, r1 row 2).
 TT=$(mktemp /tmp/test-foreign-uid.XXXXXX)
 TL=$(mktemp -u /tmp/test-foreign-uid-link.XXXXXX); ln -s /etc/passwd "$TL"
 refused "/tmp: a planted link to another user's file (/etc/passwd)" "without following a link" chown-test nobody "$TL"
@@ -138,8 +140,20 @@ CALLER=65534 refused "/tmp: a file that is not SUDO_UID's" "not the caller's own
 other=""; for c in /tmp/* /tmp/.[!.]*; do [ -f "$c" ] && [ ! -L "$c" ] && [ "$(stat -c %u -- "$c" 2>/dev/null)" != "$ME" ] && { other=$c; break; }; done
 if [ -n "$other" ]; then refused "/tmp: another user's real file ($(stat -c %U -- "$other"))" "not the caller's own file|without following a link|Permission denied" chown-test nobody "$other"
 else echo "note: no regular file of another user in /tmp here; the SUDO_UID row above stands in for it"; fi
+# the file's directory must be the caller's own and writable by no one else (r1 row 1): /tmp and /var/tmp are root's, so
+# a root-owned file directly in them passes fs.protected_regular for root's O_CREAT open of that name (the file is the
+# directory owner's), and a nobody-owned one passes for any 65534 process: a name the caller planted would then be opened
+refused "/tmp: a file directly in /tmp (root's sticky directory)" "directory is not the caller's own" chown-test nobody "$TT"
+refused "/var/tmp: a file directly in /var/tmp" "directory is not the caller's own" chown-test nobody "$VT"
+refused "/tmp: root --mode 666 on a file directly in /tmp" "directory is not the caller's own" chown-test root "$TT" --mode 666
+TD=$(mktemp -d /tmp/test-foreign-uid-d.XXXXXX); VD=$(mktemp -d /var/tmp/test-foreign-uid-d.XXXXXX)
+: > "$TD/f"; : > "$VD/f"
+mkdir -m 770 "$TD/gw"; chmod 770 "$TD/gw"; : > "$TD/gw/f"
+mkdir "$TD/ow"; chmod 1777 "$TD/ow"; : > "$TD/ow/f"
+refused "a file in a private directory that its group can write" "others can write it" chown-test nobody "$TD/gw/f"
+refused "a file in a sticky directory of the caller's that anyone can write" "others can write it" chown-test root "$TD/ow/f" --mode 666
 # --- chown-test reaches fchown for a PATH it may change (a non-root caller then gets EPERM; nothing else runs)
-for p in "$T/d/f" "$VT" "$TT"; do
+for p in "$T/d/f" "$VD/f" "$TD/f"; do
   reset; out=$(SUDO_UID=$ME "$TOOL" chown-test nobody "$p" 2>&1); rc=$?
   [ "$rc" = 1 ] && grep -q '^test-foreign-uid: chown-test failed: Operation not permitted$' <<<"$out" && [ "$(stat -c %u "$p")" = "$ME" ] \
     && ok "chown-test nobody ${p%%/test-foreign-uid*}/…: every check passes and it reaches fchown" || bad "chown-test nobody $p: rc=$rc $out"
