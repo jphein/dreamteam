@@ -22,11 +22,19 @@ hasnt() { case "$2" in *"$3"*) bad "$1 (found '$3' in: $2)" ;; *) ok "$1" ;; esa
 [ -f "$SV" ] || { bad "scripts/fleet-idle-survey.sh exists"; echo "passed $pass, failed $fail"; exit 1; }
 
 IDLE="$HERE/tests/fixtures/idle-after-turn-pane.txt"
-BOX=$'\e[39m\xe2\x9d\xaf\xc2\xa0'
-sed "s/^${BOX}\$/${BOX}carry on with item 1, send the gate line when green/" "$IDLE" > "$T/typed.txt"
-sed "s/^${BOX}\$/${BOX}carry on with item 2/" "$IDLE" > "$T/typed2.txt"
-sed "s/^${BOX}\$/${BOX}"$'\e[2m'"try the next suggestion"$'\e[22m'"/" "$IDLE" > "$T/ghost.txt"
-sed 's/bypass permissions on/bypass permissions on · esc to interrupt/' "$T/typed.txt" > "$T/busy.txt"
+# variant <out> <old> <new>: the fixture with one exact string replaced once (a literal replace: the box line holds an
+# escape sequence whose "[" a sed pattern would read as a bracket expression)
+variant() { python3 -I -c 'import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+old, new = sys.argv[3], sys.argv[4]
+if s.count(old) != 1: sys.exit("fixture: %d matches for %r" % (s.count(old), old))
+open(sys.argv[2], "w", encoding="utf-8").write(s.replace(old, new))' "$IDLE" "$@" || bad "fixture variant $1"; }
+BOX=$'\e[39m\xe2\x9d\xaf\xc2\xa0\n'
+variant "$T/typed.txt"  "$BOX" "${BOX%$'\n'}carry on with item 1, send the gate line when green"$'\n'
+variant "$T/typed2.txt" "$BOX" "${BOX%$'\n'}carry on with item 2"$'\n'
+variant "$T/ghost.txt"  "$BOX" "${BOX%$'\n'}"$'\e[2m'"try the next suggestion"$'\e[22m\n'
+IDLE="$T/typed.txt" variant "$T/busy.txt" "bypass permissions on" "bypass permissions on · esc to interrupt"
+IDLE="$HERE/tests/fixtures/idle-after-turn-pane.txt"
 printf 'jp@gpu0:~$ ls\nREADME.md\njp@gpu0:~$ \n' > "$T/shell.txt"
 pane() { bash "$SV" --pane gpu0 "$1" < "$2"; }
 
