@@ -725,8 +725,8 @@ mkwt wtvok -b fix/vo .claude/worktrees/wf_vo; wtcommit wtvok .claude/worktrees/w
 d="$(cw wtvok)/.claude/worktrees/wf_vo"; mkvenv "$d"; mkdir -p "$d/__pycache__"; echo c > "$d/__pycache__/a.pyc"
 prune; rc=$?
 [ "$rc" = 0 ] && ok || bad "#762 r1 run: rc $rc $(head -3 "$T/out/err")"
-kept_as $W/wtcfile "ignored files"
-kept_as $W/wtcfilenm "ignored files"
+kept_as $W/wtcfile "ignored files (in a worktree they may be the only copy"   # rule 5b itself, not a later layer (r2 row 1)
+kept_as $W/wtcfilenm "ignored files (in a worktree they may be the only copy"   # rule 5b itself, not a later layer (r2 row 1)
 kept_as $W/wtvnote "a cache directory holding"
 kept_as $W/wtvgit "a git repository inside a cache directory"
 kept_as $W/wtnmgit "a git repository inside a cache directory"
