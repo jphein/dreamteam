@@ -223,6 +223,22 @@ reset; out=$(SUDO_UID=$ME "$T/libk.tool" chown-test root "$T/d/r" --mode 600 2>&
   && ok "a SIGTERM between the change and the undo does not skip the undo: refused (3), the file given back with its mode" \
   || bad "a signal in the window: rc=$rc $out; now $(stat -c '%u %a %h' "$T/d/r")"
 rm -f "$T/d/race" "$T/d/r"
+# the undo's order is load-bearing: the owner goes back to the caller BEFORE the old mode does. The other way round, a
+# caller's 4755 would make a setuid file of the new owner's, with the caller's name for it, until the chown cleared the bit.
+# The stand-in records each chown and chmod (Python's audit events) after its change: the undo's two must be chown, chmod
+standin_blk "$T/liba" <<EOF
+        sys.addaudithook(lambda e, a: e in ("os.chown", "os.chmod") and print(e, file=sys.stderr))
+        os.link(f"/proc/self/fd/{f}", "$T/d/race", follow_symlinks=True)
+        os.fchown(f, caller, -1)
+        if mode != "-":
+            os.fchmod(f, int(mode, 8))
+EOF
+: > "$T/d/r"; chmod 644 "$T/d/r"; rm -f "$T/d/race"
+reset; out=$(SUDO_UID=$ME "$T/liba.tool" chown-test root "$T/d/r" --mode 600 2>&1); rc=$?
+ev=$(grep -xE 'os\.ch(own|mod)' <<<"$out" | tr '\n' ' ')
+[ "$rc" = 3 ] && [ "$ev" = "os.chown os.chmod os.chown os.chmod " ] \
+  && ok "the undo gives the owner back before the mode (chown, then chmod)" || bad "the undo's order: rc=$rc events: $ev"
+rm -f "$T/d/race" "$T/d/r"
 # --- r2 item 3: the guarantee (no one else can link a given-away file) rests on fs.protected_hardlinks=1; read at start
 grep -qx 'HARDLINKS=/proc/sys/fs/protected_hardlinks' "$TOOL_SRC" && ok "the tool reads fs.protected_hardlinks from /proc/sys/fs/protected_hardlinks" || bad "no HARDLINKS constant naming /proc/sys/fs/protected_hardlinks"
 printf '0\n' > "$T/hl0"; sed -e "s|^HARDLINKS=.*|HARDLINKS=$T/hl0|" "$TOOL" > "$T/tool-hl0"; chmod 755 "$T/tool-hl0"
