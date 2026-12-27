@@ -506,10 +506,11 @@ CACHE_LAYOUT = {
 CACHE_WALK_MAX = 500000   # entries looked at below one cache before it counts as too large to check (it keeps)
 # One level further down (#762 r2 row 3): a top directory of node_modules counts as npm's only when it is a package
 # (holds a package.json), a scope (@x, every entry of it a package) or one of NM_TOOL_DIRS; a lib directory of a
-# .venv holds only the interpreters' directories (VENV_LIB_DIR). Anything else may be a hand edit's only copy.
+# .venv holds only the interpreters' directories (VENV_LIB_DIR: python3.12, python3.13t of a free-threaded build,
+# pypy3.10, site-packages). Anything else may be a hand edit's only copy.
 NM_TOOL_DIRS = frozenset({".bin", ".pnpm", ".cache"})
 VENV_LIBS = frozenset({"lib", "lib64", "Lib"})
-VENV_LIB_DIR = re.compile(r"^((python|pypy)[0-9]+(\.[0-9]+)*|site-packages)$").match
+VENV_LIB_DIR = re.compile(r"^((python|pypy)[0-9]+(\.[0-9]+)*t?|site-packages)$").match
 
 
 def sub_ok(fd, name, test):
