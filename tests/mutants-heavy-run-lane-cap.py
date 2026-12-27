@@ -28,7 +28,7 @@ M = [
     ("L19-step-down-not-said", 'capnow=1; capwhy="cap 1 while another lane waits', 'capnow=1; capwhy="cap 1 (another lane'),
     # the lane lock: the cap check and the slot take are one step for a lane (incident 2026-12-26 20:0x)
     ("L20-claim-skipped", 'elif lane_claim "$@"; then break', 'elif true; then break'),
-    ("L21-claim-no-recount", 'if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u 8', 'if false; then flock -u 8'),
+    ("L21-claim-no-recount", 'if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u "$lf"', 'if false; then flock -u "$lf"'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

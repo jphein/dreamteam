@@ -1072,16 +1072,16 @@ if [ "$LANECAP" != 0 ]; then
 fi
 lane_claim() {   # holding slot $SLOT on fd 9: 0 = ours (our holder file is written, under the lane lock), 1 = the lane is at its cap now
   [ "$LANECAP" != 0 ] || return 0
-  local lr2
-  exec 8>>"$LANELOCK" || return 1
-  flock -w 30 8 || { exec 8>&-; return 1; }
+  local lr2 lf
+  exec {lf}>>"$LANELOCK" || return 1   # a free descriptor (as nfree and take do): a caller's fd 8 stays its own
+  flock -w 30 "$lf" || { exec {lf}>&-; return 1; }
   lr2=$(lane_running)
-  if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u 8; exec 8>&-; return 1; fi
+  if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u "$lf"; exec {lf}>&-; return 1; fi
   HOLDER="$(slotlock "$SLOT").holder"; tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
   printf '%s\n' "who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)" > "$HOLDER.$$" \
-    && mv -f -- "$HOLDER.$$" "$HOLDER" || { flock -u 8; exec 8>&-; return 1; }
+    && mv -f -- "$HOLDER.$$" "$HOLDER" || { flock -u "$lf"; exec {lf}>&-; return 1; }
   trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
-  flock -u 8; exec 8>&-
+  flock -u "$lf"; exec {lf}>&-
   return 0
 }
 underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
