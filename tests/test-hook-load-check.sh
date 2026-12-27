@@ -26,7 +26,13 @@ has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (no '$3' in: $2)" ;; esac; }
 hasnt() { case "$2" in *"$3"*) bad "$1 ('$3' in: $2)" ;; *) ok "$1" ;; esac; }
 
 mkdir -p "$T/bin" "$T/sessions" "$T/projects" "$T/checks"
-cp "$(command -v sleep)" "$T/bin/claude"
+# the stand-in is a copy of a sleep that still runs under another name: a multicall coreutils (uutils) dispatches on
+# its own name and refuses "claude", so the GNU build is preferred where both are installed
+for c in "$(command -v gnusleep 2>/dev/null)" "$(command -v sleep)"; do
+  [ -n "$c" ] && cp "$c" "$T/bin/claude" && "$T/bin/claude" 0 2>/dev/null && break
+  rm -f "$T/bin/claude"
+done
+[ -x "$T/bin/claude" ] || { echo "FAIL: no sleep binary here runs under another name (the stand-in)"; exit 1; }
 HJ="$T/hooks.json"; echo '{"hooks":{}}' > "$HJ"
 run() { OUT=$(env DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_CHECK_HOST=familiar DREAMTEAM_HOOK_LOAD_HOOKS="$HJ" \
   DREAMTEAM_HOOK_LOAD_SESSIONS="$T/sessions" DREAMTEAM_HOOK_LOAD_PROJECTS="$T/projects" "$@" bash "$CHK" 2>&1); RC=$?; }
@@ -210,7 +216,8 @@ for u in dreamteam-hook-load.service dreamteam-hook-load.timer; do [ -f "$SD/$u"
 grep -q 'scripts/hook-load-check.sh' "$SD/dreamteam-hook-load.service" && ok "the service runs the check" || bad "the service does not run the check"
 grep -q '^OnCalendar=hourly' "$SD/dreamteam-hook-load.timer" && ok "the timer is hourly" || bad "the timer is not hourly"
 if command -v systemd-analyze >/dev/null 2>&1; then
-  v=$(systemd-analyze --user verify "$SD/dreamteam-hook-load.service" "$SD/dreamteam-hook-load.timer" 2>&1 | grep -v -E 'not found|Failed to prepare|is not executable|Command .* is not' )
+  # only lines about these units: a host's own unit files can warn too (an unrelated unit is not this check's)
+  v=$(systemd-analyze --user verify "$SD/dreamteam-hook-load.service" "$SD/dreamteam-hook-load.timer" 2>&1 | grep -F 'dreamteam-hook-load' | grep -v -E 'not found|Failed to prepare|is not executable|Command .* is not' )
   [ -z "$v" ] && ok "units verify" || bad "units: $v"
 fi
 echo "---"; echo "$pass passed, $fail failed"; [ "$fail" -eq 0 ]
