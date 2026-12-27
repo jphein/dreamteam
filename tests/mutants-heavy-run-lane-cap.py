@@ -29,6 +29,9 @@ M = [
     # the lane lock: the cap check and the slot take are one step for a lane (incident 2026-12-26 20:0x)
     ("L20-claim-skipped", 'elif lane_claim "$@"; then break', 'elif true; then break'),
     ("L21-claim-no-recount", 'if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u "$lf"', 'if false; then flock -u "$lf"'),
+    # #772 r1 row 1: the lane lock itself (oracle mutants O1 and O3; the suite's races 17 and 18 kill them)
+    ("L22-claim-without-the-lane-lock", 'flock -w 30 "$lf" || { exec {lf}>&-; return 1; }', 'true || { exec {lf}>&-; return 1; }'),
+    ("L23-a-lane-lock-per-class", '/heavy-lane.$(clean "$WHO" 64', '/heavy-lane.$CLASS.$(clean "$WHO" 64'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

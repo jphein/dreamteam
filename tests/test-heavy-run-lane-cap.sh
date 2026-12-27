@@ -180,5 +180,27 @@ bash "$S" --wait 20 --who lane1 -- bash -c 'echo via-fd8 >&8' 8> "$T/fd8" 2> "$T
   || bad "the caller's fd 8 was lost with the lane cap on: rc $rc, file [$(cat "$T/fd8" 2>/dev/null)] $(tr '\n' '|' < "$T/err.16" | cut -c1-200)"
 rm -f "$T/err.16"
 
+# 17-18. (#772 r1 row 1) races that hold the lane LOCK itself, not only the recount: a recount without the flock (mutant L22) or a
+#     lock per class (L23) lets two waiters of one lane in at once. race CAP CLASS... : one submit per CLASS word (heavy, small or
+#     long), all started together; each job records how many of the lane's jobs run as it starts. Sets ran and peak (no subshell:
+#     the jobs stay in BGS for reset and the EXIT trap).
+race() {
+  local cap=$1 i=0 c o; shift; rm -f "$T/conc" "$T"/run.*
+  for c in "$@"; do i=$((i + 1)); o=""; [ "$c" = heavy ] || o="--$c"
+    HEAVY_RUN_LANE_CAP=$cap bg bash "$S" --wait 180 --who lane1 $o -- bash -c "$(cj "r$i")" 2> "$T/err.r$i"
+  done
+  local all="true"; for c in $(seq 1 "$i"); do all="$all && [ -e '$T/st.r$c' ]"; done
+  waitfor "$all" || waitfor "$all" || waitfor "$all" || waitfor "$all"
+  ran=$(wc -l < "$T/conc" 2>/dev/null || echo 0); peak=$(sort -n "$T/conc" 2>/dev/null | tail -n 1)
+}
+race 2 heavy heavy heavy heavy heavy heavy heavy heavy
+[ "$ran" = 8 ] && ok "17. eight submits of one lane at cap 2 all ran" || bad "17. not every submit ran: $ran of 8 ($(cat "$T"/err.r* | tr '\n' '|' | cut -c1-300))"
+[ "$peak" -le 2 ] 2>/dev/null && ok "...at most 2 of the lane's jobs at once (cap 2, 4 free slots)" || bad "17. the lane cap did not hold: $peak ran at once (cap 2; starts saw: $(tr '\n' ' ' < "$T/conc"))"
+reset
+race 1 heavy small long heavy small long
+[ "$ran" = 6 ] && ok "18. six submits of one lane in three classes at cap 1 all ran" || bad "18. not every submit ran: $ran of 6 ($(cat "$T"/err.r* | tr '\n' '|' | cut -c1-300))"
+[ "$peak" = 1 ] && ok "...one at a time across the classes: the lane lock is one per lane, not per class" || bad "18. the lane cap did not hold across classes: $peak ran at once (cap 1; starts saw: $(tr '\n' ' ' < "$T/conc"))"
+reset
+
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]
