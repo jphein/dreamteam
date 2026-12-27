@@ -739,6 +739,11 @@ finally breaks the check, long after the merge that caused it.
   edit` are GraphQL and are variously rate-limited or broken outright by the
   projects-classic deprecation. Read issues with `gh api repos/O/R/issues/N`;
   edit a body with `gh api -X PATCH repos/O/R/pulls/N -F body=@file`.
+  **Two named exceptions, and nothing else goes through GraphQL** (Sen, Sat
+  2026-12-26 20:20): the mutation that marks a draft ready for review, and ONE
+  read-only `reviewThreads { isResolved }` query, run before a gate line on a repo
+  that requires every conversation resolved, because REST has no resolution
+  field. Mechanism: none yet (2026-12-26).
 - **`gh api rate_limit` cannot warn you.** It reports only the REST budget and
   read 5000 remaining throughout an outage in which every `gh pr …` call failed:
   GraphQL *secondary* limits are invisible to it.
