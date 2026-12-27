@@ -149,6 +149,29 @@ done
 grep -q '^MISE_GLOBAL_CONFIG_FILE=' env.out && bad "MISE_GLOBAL_CONFIG_FILE reaches the job" || ok "MISE_GLOBAL_CONFIG_FILE never reaches the job"
 rm -f mise.seen; reset
 
+# 5c. a ticket under the real HOME (the production layout: ~/srv/wt/...): mise walks up from the ticket and takes the real
+# HOME's .config/mise/config.toml as the nearest config, so a plain `mise set` in the job wrote the real one (768 r2 row 1).
+# The job's mise stops at the ticket dir (MISE_CEILING_PATHS). The real mise runs the case where it is installed.
+TH="$HOME/srv/tk"; mkdir -p "$TH"
+printf '[tools]\n# real-global-marker\n' > "$HOME/.config/mise/config.toml"
+cat > "$TH/job-mset.sh" <<'EOF'
+# a mutant run
+env > env.out
+if command -v mise > /dev/null; then mise set HR_MT_PROBE=1 > mset.out 2>&1; echo "rc=$?" >> mset.out; mise config ls > mls.out 2>&1; fi
+EOF
+( cd "$TH" && H --mutant-tree mt -- bash job-mset.sh 2> e.5c; echo $? > rc.5c )
+[ "$(cat "$TH/rc.5c")" = 0 ] && [ "$(sed -n 's/^MISE_CEILING_PATHS=//p' "$TH/env.out")" = "$TH" ] \
+  && ok "a ticket under the real HOME: the job's mise stops at the ticket dir (MISE_CEILING_PATHS=$TH)" || bad "MISE_CEILING_PATHS='$(sed -n 's/^MISE_CEILING_PATHS=//p' "$TH/env.out" 2>/dev/null)' rc $(cat "$TH/rc.5c") $(tr '\n' '|' < "$TH/e.5c")"
+if [ -e "$TH/mset.out" ]; then
+  [ "$(cat "$HOME/.config/mise/config.toml")" = "$(printf '[tools]\n# real-global-marker')" ] \
+    && ok "...a plain \`mise set\` in that ticket leaves the real HOME's mise config as it was" || bad "mise set wrote the real HOME's config: $(tr '\n' '|' < "$HOME/.config/mise/config.toml") ($(tr '\n' '|' < "$TH/mset.out"))"
+  grep -qF -- "$HOME/.config/mise" "$TH/mls.out" && bad "mise config ls in the ticket loads the real HOME's config: $(tr '\n' '|' < "$TH/mls.out")" \
+    || ok "...and \`mise config ls\` there loads no config from the real HOME"
+else
+  echo "SKIP: no mise on PATH: the real-mise half of the ticket-under-HOME case did not run"
+fi
+rm -rf -- "$TH"; reset
+
 # 6. one ticket per tree: a second ticket naming the tree the first holds is refused
 printf '# a mutant run\necho mutant > ran\nwhile [ ! -e rel ]; do sleep 0.1; done\n' > job-hold.sh
 rm -f rel; H --mutant-tree mt -- bash job-hold.sh 2> e.6a & BGS+=($!)
