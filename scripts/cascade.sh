@@ -50,7 +50,7 @@
 #   0  every PR in the queue is merged
 #   1  stopped: the next PR needs a rebase (a lane must act, or re-run --rebase)
 #   2  usage error
-#   3  stopped: a PR is not green, or its merge was rejected
+#   3  stopped: a PR is not green, its merge was rejected, or it merged but --delete-branch had to keep its branch
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
@@ -186,7 +186,11 @@ for spec in "$@"; do
   # only if it moved. Saves a round trip AND closes the force-push race.
   margs=(--gated-sha "$headsha")
   [ "$DELETE" -eq 1 ] && margs+=(--delete-branch)
-  if ! bash "$MERGE" "${margs[@]}" "$repo" "$pr"; then
+  bash "$MERGE" "${margs[@]}" "$repo" "$pr"; mrc=$?
+  if [ "$mrc" -eq 5 ]; then   # merged; a PR stacked on its branch could not be retargeted, so the branch was kept
+    echo "  CASCADE STOPPED: $repo#$pr merged, but its branch was kept (see above). Fix that, then re-run."
+    exit 3
+  elif [ "$mrc" -ne 0 ]; then
     echo "  CASCADE STOPPED: merge of $repo#$pr failed"
     exit 3
   fi
