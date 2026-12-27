@@ -115,13 +115,15 @@ done
 # what the lane was last started with, refreshed by its SessionStart hook) runs on the default. Per lane:
 #   ok     the default (or the default with a context suffix, e.g. claude-opus-5-5[1m])
 #   fail   Sonnet or Haiku, in any case: those are for one bounded mechanical item under an Opus lead, never for a lane
+#   fail   opusplan (Sonnet outside plan mode) and default (the CLI picks): neither pins the default
+#   warn   the default unpinned: its family alias (opus), a dated id (claude-opus-5-5-YYYYMMDD) or another spelling of it
 #   warn   a step UP (any other model: a row may name one, so it is not a divergence, but it is not the default either),
 #          or no model recorded (unjudged is not ok)
 # A parked lane runs nothing and is not judged; a record for another host is that host's (list skips it). A record the
 # registry refuses (list exits non-zero) is warn, and every lane list DID print is still judged: one junk file never hides
 # a Sonnet lane beside it. No registry dir = no lanes. Seams: DREAMTEAM_LANE_REGISTRY, DREAMTEAM_PARKED_LANES,
 # DREAMTEAM_CHECK_HOST (the registry's).
-lok=0; ln=0
+lok=0; ln=0; efam=${EXPECT#claude-}; efam=${efam%%-*}   # the default's family alias (opus): set, but not pinned
 lst=$(bash "$ROOT/scripts/lane-registry.sh" list 2>/dev/null); lrc=$?
 while IFS=$'\t' read -r n _h p _s _c m; do
   [ -n "$n" ] && [ "$p" != yes ] || continue
@@ -132,6 +134,10 @@ while IFS=$'\t' read -r n _h p _s _c m; do
   esac
   case "$lm" in
     *sonnet*|*haiku*)    bad+=("lane $n $m"); st=fail ;;
+    opusplan|opusplan\[*) bad+=("lane $n $m (Sonnet outside plan mode)"); st=fail ;;
+    default)             bad+=("lane $n $m (not pinned: the CLI's own default)"); st=fail ;;
+    "$efam"|"$efam"\[*|"$EXPECT"|"$EXPECT"\[*|"$EXPECT"-*)
+                         bad+=("lane $n $m (an alias of the default, not pinned)"); [ "$st" = fail ] || st=warn ;;
     *)                   bad+=("lane $n $m (above the default: a step up belongs on its row)"); [ "$st" = fail ] || st=warn ;;
   esac
 done <<<"$lst"
