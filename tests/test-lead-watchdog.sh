@@ -256,17 +256,19 @@ grep -q "the lead's id ${S8} is in the command line of [0-9]*(claude-wrap), outs
   && ok "a process NOT named claude carrying the id as --session=<id>: it is the lead, nothing typed" || bad "another name / argument form: $out"
 fresh ""; sess_file; ( cd "$T" && setsid "$T/bin/claude-wrap" "prefix${SID}suffix" > /dev/null 2>&1 < /dev/null & ); sleep 0.8; out=$(run)
 grep -q "the lead's id ${S8} is in the command line of" <<<"$out" && typed_nothing && ok "…the id anywhere inside an argument counts too" || bad "id inside an argument: $out"
-# host-wide is not uid-wide: needs a second user, so only where sudo works without a password
-if sudo -n true 2>/dev/null; then
-  fresh ""; sess_file; sudo -n -u nobody setsid bash -c 'sleep 25; :' lw-other "--resume=$SID" > /dev/null 2>&1 < /dev/null &
+# host-wide is not uid-wide: needs a second user (nobody), reached through tests/lib/second-user.sh: the root tool
+# test-foreign-uid, or plain sudo while the host allows it; neither, and the two cases are skipped with the reason
+. "$here/tests/lib/second-user.sh"
+if second_user_pick; then
+  fresh ""; sess_file; second_user_hold "$SID" 25 > /dev/null 2>&1 < /dev/null &
   sleep 1.2; out=$(run)
   grep -q "the lead's id ${S8} is in the command line of" <<<"$out" && typed_nothing && ok "a process of ANOTHER USER carrying the id counts: nothing typed" || bad "another user's process: $out"
-  sudo -n pkill -u nobody -f -- "lw-other --resume=$SID" 2>/dev/null; sleep 0.3
-  fresh ""; sess_file; chmod 644 "$T/state/lead.session"; sudo -n chown nobody "$T/state/lead.session"; sleep 0.6; out=$(run)
+  second_user_release "$SID" > /dev/null 2>&1; sleep 0.3
+  fresh ""; sess_file; chmod 644 "$T/state/lead.session"; second_user_chown "$T/state/lead.session" > /dev/null; sleep 0.6; out=$(run)
   grep -q 'no valid lead.session (lead.session is not owned by this user)' <<<"$out" && typed_nothing && ok "record: a file owned by another user → fail, nothing typed" || bad "foreign-owned record: $out"
   rm -f "$T/state/lead.session"
 else
-  echo "skip the two second-user cases: no passwordless sudo here"
+  echo "skip the two second-user cases: $SECOND_USER_WHY"
 fi
 # a lead that starts BETWEEN the first check and the act: the hook runs before every gate and starts one on call N
 cat > "$T/bin/hook" <<EOF
