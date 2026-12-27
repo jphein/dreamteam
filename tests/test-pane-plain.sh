@@ -266,5 +266,24 @@ is "501 r1 #2 control: nine output lines under a completion line in the window: 
 is "501 r1 #3: '● Searching for 3 matches' above a live spinner is busy" "$(busyw "$(printf '✻ Thinking… (12s)\n● Searching for 3 matches\n%s\nctx 50%%' "$(boxed '❯ ')")")" "busy"
 is "501 r1 #3: any word + 'for <digit>' is no completion ('● Ran for 3 minutes'): the live spinner above wins" "$(busyw "$(printf '✻ Thinking… (12s)\n● Ran for 3 minutes\n%s' "$(boxed '❯ ')")")" "busy"
 is "501 r1 #3 control: an accented past-tense completion ('✻ Sautéed for 1m 2s') is idle" "$(busyw "$(printf '● out\n✻ Sautéed for 1m 2s\n%s' "$(boxed '❯ ')")")" "idle"
+# JP 12-26 17:14 "why unread?" (realmwatch e059705e): an idle pane whose completion line is gone from the window (Stop-hook
+# output, teammate notices and scheduled-task lines after it) read unknown, and hearth/1 served 8 of familiar's lanes
+# "pane not read". The footer's mode line is on screen in every pane and carries "esc to interrupt" while a turn runs, so
+# the mode line WITHOUT it is a sign of idle that no spinner above the window can hide. Captured from familiar's
+# realmwatch pane 12-26 18:0x (gitleaks: 0 findings).
+IDLE_CAP="$(cat "$ROOT/tests/fixtures/idle-after-turn-pane.txt")"
+is "e059705e: the captured idle pane (no completion in the window, mode line without esc) is idle" "$(busyw "$IDLE_CAP")" "idle"
+is "e059705e control: the same pane with 'esc to interrupt' in its mode line is busy" \
+  "$(busyw "$(printf '%s' "$IDLE_CAP" | sed '/bypass permissions on/s/$/ · esc to interrupt/')")" "busy"
+MODE_IDLE="  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 6 agents · ↓ to manage"
+is "e059705e: a spinner ninth above the frame with an idle mode line under it is idle" "$(busyw "$NINE"$'\n'"$MODE_IDLE")" "idle"
+is "e059705e: plan mode's line without esc is idle too" "$(busyw "$NINE"$'\n'"  ⏸ plan mode on (shift+tab to cycle)")" "idle"
+is "e059705e: a mode line that says 'esc to' anything is no sign of idle" "$(busyw "$NINE"$'\n'"  ⏵⏵ bypass permissions on · esc to cancel")" "unknown"
+is "e059705e: the mode line quoted above the frame is not the footer" \
+  "$(busyw "$(printf '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 6 agents\n%s' "$NINE")")" "unknown"
+WALLFOOT="  ⚠ Usage limit reached · limit resets 8:30pm"$'\n'"    Continuing automatically at 8:30pm · esc to cancel"
+is "e059705e: a walled pane (its wall says esc to cancel) is no idle, even with a quiet mode line (sweep-remote-compact)" \
+  "$(busyw "$NINE"$'\n'"$WALLFOOT"$'\n'"$MODE_IDLE")" "unknown"
+is "e059705e: the default footer ('? for shortcuts') is not read as idle (unmeasured)" "$(busyw "$NINE"$'\n'"  ? for shortcuts")" "unknown"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

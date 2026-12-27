@@ -183,6 +183,12 @@ def process(text):
 
 
 INTERRUPT = re.compile(r"esc to interrupt", re.I)
+# The footer's permission-mode line, on screen under the frame in every pane: "⏵⏵ bypass permissions on …",
+# "⏵⏵ accept edits on …", "⏸ plan mode on …". While a turn runs it carries "esc to interrupt" (measured 12-26 on
+# familiar: every busy lane); without any "esc to" it is a sign of idle that no spinner above the window can hide
+# (JP 12-26 "why unread?", realmwatch e059705e). The default footer ("? for shortcuts") was not measured: not a sign.
+MODE_LINE = re.compile(r"^\s*(?:⏵⏵ .*\bon\b|⏸ plan mode on\b)")
+ESC_TO = re.compile(r"\besc to\b", re.I)
 SPIN_ACTIVE = re.compile(r"^\s*[·✢✳✶✻✽*●]\s+[A-Za-z][A-Za-z'’-]*…(\s*\(.*)?\s*$")
 # a completion is a PAST-TENSE word, then "for <digit>": "✻ Worked for 3m 2s", "✻ Sautéed for 1m" (xreview 501 r1 #3:
 # "● Searching for 3 matches" is transcript text, and reading it as done hid the live spinner above it)
@@ -203,13 +209,16 @@ def busy(text):
     bottom = min((r for r in rules if r > box), default=box)
     if any(INTERRUPT.search(w) for w in wholes[bottom + 1:]):
         return "busy"
+    foot = wholes[bottom + 1:]           # a wall's "esc to cancel" under the frame is no idle either
+    mode_idle = any(MODE_LINE.match(w) for w in foot) and not any(ESC_TO.search(w) for w in foot)
     seen = 0
     for w in reversed(wholes[:top]):
         if not w.strip():
             continue
         seen += 1
         if seen > 8:                     # a spinner may sit above the window, and nothing in it shows the pane idle
-            return "unknown"             # (xreview 501 r1 #2): never idle without a sign of it
+            return "idle" if mode_idle else "unknown"   # (xreview 501 r1 #2): never idle without a sign; the
+                                                        # mode line without "esc to" is one (e059705e)
         if SPIN_DONE.match(w):
             return "idle"
         if SPIN_ACTIVE.match(w):

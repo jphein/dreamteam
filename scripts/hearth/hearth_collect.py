@@ -38,6 +38,10 @@ MAX_RAVEN = 160
 REDACTED = "[redacted]"
 WALL = re.compile(r"usage limit|limit reached|Continuing automatically|429|temporarily limiting|Resend your message",
                   re.I)
+# A wall under the input frame (Claude Code's "⚠ Usage limit reached … Continuing automatically"). With an agent team the
+# teammate list sits below it, so it is never in the last 3 lines (e059705e). Phrases only: the status line's numbers
+# ("8429MiB free") can hold WALL's "429".
+FOOT_WALL = re.compile(r"usage limit|limit reached|Continuing automatically", re.I)
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 CTX = re.compile(r"\bctx (\d{1,3})%")
 MODEL = re.compile(r"\b(Opus|Sonnet|Haiku|Fable|Mythos) (\d+(?:\.\d+)?)\b")
@@ -89,11 +93,26 @@ def classify(capture: str, plain_lines):
         b = "unknown"
     if b == "busy":
         return "busy"
-    if any(WALL.search(ln) for ln in nonempty[-3:]):
+    if any(WALL.search(ln) for ln in nonempty[-3:]) or wall_under_frame(capture):
         return "walled"
     if b == "idle":
         return "idle"
     return "unknown"
+
+
+def wall_under_frame(capture: str) -> bool:
+    try:
+        raws = capture.split("\n")
+        wholes = [pane_plain.split_line_plain(r) for r in raws]
+        box = pane_plain.box_index(wholes)
+        if box is None:
+            box = pane_plain.hint_box(raws, wholes)
+        if box is None:
+            return False
+        bottom = min((i for i, w in enumerate(wholes) if i > box and pane_plain.RULE.match(w)), default=box)
+        return any(FOOT_WALL.search(w) for w in wholes[bottom + 1:])
+    except Exception:
+        return False
 
 
 def status_bits(plain_lines):
