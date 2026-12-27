@@ -8,6 +8,8 @@ Every tick (about 5 s) on familiar:
     the newest), blocked_since = state_at while the row is blocked;
   - hearth_edges.py in the hearth venv: the broker's per-subject counts as the read-only checker; an edge is the rise of
     a subject's count since the last tick (clamped at 0: the streams keep 7 days, so an expiry can hide an arrival);
+  - each lane host's ravens in flight (the collector's `messages`, from raven flights): merged into "messages", one
+    per (id, to), oldest first, {id, at, from, to} only; messages_error names a host whose list could not be read;
 then writes fleet.json by tmp + rename, mode 0640. Read-only everywhere else; it types nothing.
 
 Usage: hearth_feed.py [--once] [--out FILE] [--every SECONDS]
@@ -26,6 +28,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from hearth_collect import flight  # noqa: E402  (one shape rule for a raven in flight, on the host and here)
 OUT = os.path.expanduser("~/.local/state/hearth/fleet.json")
 WINDOW_S, STALE_S = 5, 15
 LANE_HOSTS = ("familiar", "serialhub")
@@ -158,6 +162,33 @@ def edge_deltas(prev, cur, info):
             [{"from": f, "to": t, "count": c} for (f, t), c in sorted(hosts.items())])
 
 
+def flight_at(m):
+    try:
+        return dt.datetime.fromisoformat(m["at"].replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def merge_messages(got, hosts):
+    """Each host's ravens in flight -> (fleet.json "messages", messages_error or None): one per (id, to), whichever host
+    saw it (a host lists only its own agents' mail, so a repeat is the same delivery), oldest first; every item
+    re-shaped to {id, at, from, to} here too, so an older or odd collector cannot put another key on the page."""
+    seen, msgs, errs = set(), [], []
+    for h in hosts:
+        data = got[h][0]
+        if not data:
+            continue
+        for m in data.get("messages") or []:
+            f = flight(m)
+            if f and (f["id"], f["to"]) not in seen:
+                seen.add((f["id"], f["to"]))
+                msgs.append(f)
+        if data.get("messages_error"):
+            errs.append(f"{h}: {str(data['messages_error'])[:120]}")
+    msgs.sort(key=lambda m: (flight_at(m), m["id"], m["to"]))
+    return msgs, ("; ".join(errs) or None)
+
+
 class Feed:
     def __init__(self):
         self.prev_subjects = None
@@ -213,6 +244,9 @@ class Feed:
                "hosts": out_hosts, "lanes": lanes, "edges": edges, "host_edges": host_edges}
         if not (edata and edata.get("ok")):
             doc["edges_error"] = (edata or {}).get("error") or eerr or "edges unavailable"
+        doc["messages"], merr = merge_messages(got, hosts)
+        if merr:
+            doc["messages_error"] = merr
         return doc
 
 
