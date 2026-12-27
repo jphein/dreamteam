@@ -22,6 +22,23 @@ command -v lane_diff_panel_closed >/dev/null 2>&1 || { bad "lane_diff_panel_clos
 S="$T/store/cc-plugin-diff_builtin-3903e77c01b1.json"
 export DREAMTEAM_DIFF_STORE="$S"
 
+# 0 the store name is computed by Claude Code, not fixed (Oracle L2 on dreamteam 801): when the named file is missing
+# and the directory holds exactly ONE other cc-plugin-diff_builtin-*.json, that one is set to open false (with a note);
+# with two or more others the named file is created and the note names them
+mkdir -p "$T/store"; O1="$T/store/cc-plugin-diff_builtin-aaaaaaaaaaaa.json"
+printf '{\n  "open": true\n}\n' > "$O1"
+lane_diff_panel_closed 2>"$T/err"; rc=$?
+chk "renamed store: rc 0" "$rc" 0
+chk "renamed store: the one other file is open false" "$(openv "$O1")" "false null"
+[ ! -e "$S" ] && ok "renamed store: the named file is not created" || bad "renamed store: the named file is not created"
+has "renamed store: a note names it" "$(cat "$T/err")" "cc-plugin-diff_builtin-aaaaaaaaaaaa.json"
+O2="$T/store/cc-plugin-diff_builtin-bbbbbbbbbbbb.json"; printf '{\n  "open": true\n}\n' > "$O2"; printf '{\n  "open": true\n}\n' > "$O1"
+lane_diff_panel_closed 2>"$T/err"
+chk "two other stores: the named file is created open false" "$(openv "$S")" "false null"
+chk "two other stores: neither is touched" "$(openv "$O1") $(openv "$O2")" "true null true null"
+has "two other stores: a note says so" "$(cat "$T/err")" "2 other"
+rm -rf "$T/store"
+
 # 1 a missing store (and its directory) is created with open false
 lane_diff_panel_closed 2>"$T/err"; rc=$?
 chk "missing: rc 0" "$rc" 0

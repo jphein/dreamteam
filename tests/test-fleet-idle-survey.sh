@@ -89,6 +89,21 @@ has "mark: the threshold is a setting" "$out" " DEAF "
 out=$(printf 'gpu0 shell-1 NOCLAUDE - -\n' | FLEET_SURVEY_STATE="$T/state" FLEET_SURVEY_NOW=$NOW bash "$SV" --mark)
 chk "mark: NOCLAUDE is dropped" "$out" ""
 
+# the whole survey on this host only: each session is read by its EXACT name (=NAME:), so a numeric session name never
+# resolves to a window of the current session (Oracle L3 on dreamteam 801)
+mkdir -p "$T/bin"
+cat > "$T/bin/tmux" <<EOF
+#!/bin/bash
+case "\$1" in
+  list-sessions) printf '2\nlane-a\n' ;;
+  capture-pane) printf '%s\n' "\$*" >> "$T/tmux-args"; cat "$IDLE" ;;
+esac
+EOF
+chmod +x "$T/bin/tmux"
+out=$(PATH="$T/bin:$PATH" FLEET_SURVEY_HOSTS="" FLEET_SURVEY_STATE="$T/state3" bash "$SV")
+has "survey: lane-a listed" "$out" "lane-a"
+chk "survey: capture targets are exact sessions" "$(grep -o -- '-t [^ ]*' "$T/tmux-args" | tr '\n' ' ')" "-t =2: -t =lane-a: "
+
 # bad arguments
 bash "$SV" --pane > /dev/null 2>&1; chk "usage: --pane without host and session is 22" "$?" 22
 bash "$SV" --nope > /dev/null 2>&1; chk "usage: an unknown option is 22" "$?" 22
