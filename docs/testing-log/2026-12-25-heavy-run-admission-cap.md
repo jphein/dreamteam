@@ -188,6 +188,9 @@ Main had rewritten the same waiting loop (#765 the wait costs no CPU, #772 the l
 - Section 16 of the admit suite (30 s between looks) had older tickets but nobody holding the lock. On main that is the
   free-lock case, which sleeps 1 s by design (test-heavy-run-wait-cpu.sh, 4). The oldest ticket's process now holds the
   lock, and the flock spy records the seconds each blocking wait asks for; the 30 s assertions are unchanged.
+- A mutant run's control lost its temp dir halfway (15 cases red at once). Cause: a background child killed before its exec
+  ran the suite's EXIT trap, so the child removed the dir. A probe of `sleep 30 & kill $!` alone: 2 in 1567 tries. The admit
+  suite's cleanup now acts only in the suite's own shell. The other heavy-run suites have the same trap and are not changed.
 
 **Not covered:** a free lock whose older ticket never takes it is still looked at about once a second (main's behaviour,
 kept). Ten mutants of the older tables do not apply; the same ten do not apply on main either.

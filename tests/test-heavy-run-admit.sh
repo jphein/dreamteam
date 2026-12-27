@@ -20,7 +20,9 @@ ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-hr-admit.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 BGS=()
-cleanup() { local p; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
+# Only the suite's own shell cleans up: a child killed between its fork and its exec (section 12b) can run this EXIT trap
+# itself (bash 5.2, about 1 in 800 here), and would remove the suite's temp dir under it.
+cleanup() { [ "$BASHPID" = "$$" ] || return 0; local p; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 mkdir -p -- "$T/cwd" "$T/home/.cache" "$T/sb" "$T/cg" "$T/proc" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 REAL_SLEEP=$(type -P sleep); REAL_DATE=$(type -P date); REAL_FLOCK=$(type -P flock); REAL_ENV=$(type -P env); export REAL_SLEEP REAL_DATE REAL_FLOCK REAL_ENV
@@ -367,6 +369,7 @@ out=$(CLAUDECODE=1 bash "$S" --queue --json --long 2>/dev/null); rc=$?
 #     waits in `flock -s -w N` on a HELD slot lock (THE WAIT COSTS NO CPU), so the oldest ticket's process holds the lock here,
 #     and the flock spy logs that wait as `sleep N` and cuts it to 0.3 s. The naps are read before the holder ends: a lock
 #     just let go is the one case with a 1 s sleep (test-heavy-run-wait-cpu.sh, 4).
+#     A wait asks for what is left of its 30 s plus jitter, a few ms after they were set: 29.99 is 30, so the bound is 29.
 mkdir -p "$T/spy"
 for c in python3 cat head sed tr date grep awk stat hostname flock mkdir rm dpkg-query systemctl readlink dirname basename od mktemp; do
   real=$(PATH=${PATH#"$T/sb:"} type -P "$c") || continue
@@ -394,13 +397,13 @@ bad_looks=$(printf '%s\n' "$looks" | awk '{ n = 0; for (i = 1; i <= NF; i++) if 
 [ -n "$looks" ] && [ -z "$bad_looks" ] && ok "each look starts exactly one python3 for three tickets" || bad "16 python3 per look: $bad_looks | $(printf '%s' "$looks" | head -n 3 | tr '\n' ';')"
 others=$(printf '%s\n' "$looks" | tr ' ' '\n' | grep -vE '^(python3|flock|-|)$' | sort | uniq -c | tr -s ' ' | tr '\n' ';')
 [ -z "$others" ] && ok "between looks nothing else but sleep and flock (no cat, sed, head, tr, date)" || bad "16 also started: $others"
-bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 29' | head -n 3 | tr '\n' ';')
 [ -z "$bad_naps" ] && ok "every nap between looks is 30 s or more (default)" || bad "16 short naps: $bad_naps"
 spywait HEAVY_RUN_QPOLL=2
-bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 29' | head -n 3 | tr '\n' ';')
 [ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.held")" -ge 1 ] && ok "HEAVY_RUN_QPOLL=2 still naps 30 s (the floor)" || bad "16 QPOLL=2 naps: $bad_naps"
 spywait HEAVY_RUN_QPOLL_MIN=1   # the floor at 1: the naps are HEAVY_RUN_QPOLL's own default (a runtime check, item 7)
-bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 30' | head -n 3 | tr '\n' ';')
+bad_naps=$(grep '^sleep ' "$T/spawn.held" | awk '$2 < 29' | head -n 3 | tr '\n' ';')
 [ -z "$bad_naps" ] && [ "$(grep -c '^sleep ' "$T/spawn.held")" -ge 1 ] && ok "qpoll-default: with the floor at 1, HEAVY_RUN_QPOLL unset naps 30 s (its default)" || bad "16 QPOLL default naps: $bad_naps"
 # the queue dir is checked once, at entry: a group- or world-writable one is made this user's alone (0700)
 rm -rf "$T/lock.queue"; mkdir -m 777 "$T/lock.queue"; chmod 777 "$T/lock.queue"
