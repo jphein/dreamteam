@@ -79,5 +79,18 @@ second_user_hold "$U" '5; id'; rc=$?
 host no deny 0 deny 0; second_user_pick; : > "$T/sudo.log"
 second_user_hold "$U" 25; r1=$?; second_user_release "$U"; r2=$?; second_user_chown "$T/f"; r3=$?
 [ "$r1$r2$r3" = 111 ] && [ ! -s "$T/sudo.log" ] && ok "no route: hold, release and chown run nothing (1)" || bad "no route: $r1$r2$r3 $(calls)"
+# --- second_user_dir: the root tool takes only files in the caller's runtime dir (dreamteam#769 r3), so a file given away
+# sits in a fresh private dir there; no runtime dir, and the case is skipped with the reason
+mkdir -m 700 "$T/rt"
+d=$(XDG_RUNTIME_DIR="$T/rt" second_user_dir); rc=$?
+[ "$rc" = 0 ] && [ "${d%/*}" = "$T/rt" ] && [ -d "$d" ] && [ "$(stat -c '%u %a' "$d")" = "$(id -u) 700" ] \
+  && ok "second_user_dir: a fresh 0700 dir of this user's in XDG_RUNTIME_DIR" || bad "second_user_dir: rc=$rc d=$d"
+d2=$(XDG_RUNTIME_DIR="$T/rt" second_user_dir); [ -n "$d2" ] && [ "$d2" != "$d" ] && ok "second_user_dir: a new dir each call" || bad "second_user_dir twice: $d $d2"
+out=$(XDG_RUNTIME_DIR="$T/none" second_user_dir 2>&1); rc=$?
+[ "$rc" = 1 ] && [ ! -e "$T/none" ] && grep -q "no runtime dir $T/none" <<<"$out" && ok "second_user_dir: a missing runtime dir is no dir (1), with the reason, and it is not made" || bad "second_user_dir missing: rc=$rc $out"
+chmod 750 "$T/rt"; out=$(XDG_RUNTIME_DIR="$T/rt" second_user_dir 2>&1); rc=$?; chmod 700 "$T/rt"
+[ "$rc" = 1 ] && grep -q "not this user's private" <<<"$out" && ok "second_user_dir: a runtime dir others can enter is no dir (1)" || bad "second_user_dir 750: rc=$rc $out"
+grep -qE '^[^#]*second_user_chown "\$[A-Za-z_]+/lead\.session"' "$W" && grep -q 'second_user_dir' "$W" \
+  && ok "the watchdog suite gives away a file in a dir from second_user_dir" || bad "the watchdog suite does not use second_user_dir"
 echo "second-user: $pass passed, $fail failed"
 [ "$fail" = 0 ]
