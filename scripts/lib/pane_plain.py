@@ -189,6 +189,10 @@ INTERRUPT = re.compile(r"esc to interrupt", re.I)
 # (JP 12-26 "why unread?", realmwatch e059705e). The default footer ("? for shortcuts") was not measured: not a sign.
 MODE_LINE = re.compile(r"^\s*(?:⏵⏵ .*\bon\b|⏸ plan mode on\b)")
 ESC_TO = re.compile(r"\besc to\b", re.I)
+# a usage wall under the frame (hearth_collect's FOOT_WALL phrases): its text need not say "esc to" ("⚠ Usage limit
+# reached · limit resets 8:30pm", or the older "Claude usage limit reached. Your limit will reset at 8pm"), and a walled
+# pane is never idle for sweep-remote-compact (oracle dt766 r1 #1)
+FOOT_WALL = re.compile(r"usage limit|limit reached|Continuing automatically", re.I)
 SPIN_ACTIVE = re.compile(r"^\s*[·✢✳✶✻✽*●]\s+[A-Za-z][A-Za-z'’-]*…(\s*\(.*)?\s*$")
 # a completion is a PAST-TENSE word, then "for <digit>": "✻ Worked for 3m 2s", "✻ Sautéed for 1m" (xreview 501 r1 #3:
 # "● Searching for 3 matches" is transcript text, and reading it as done hid the live spinner above it)
@@ -210,7 +214,7 @@ def busy(text):
     if any(INTERRUPT.search(w) for w in wholes[bottom + 1:]):
         return "busy"
     foot = wholes[bottom + 1:]           # a wall's "esc to cancel" under the frame is no idle either
-    mode_idle = any(MODE_LINE.match(w) for w in foot) and not any(ESC_TO.search(w) for w in foot)
+    mode_idle = any(MODE_LINE.match(w) for w in foot) and not any(ESC_TO.search(w) or FOOT_WALL.search(w) for w in foot)
     seen = 0
     for w in reversed(wholes[:top]):
         if not w.strip():
