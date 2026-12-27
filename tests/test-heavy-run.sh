@@ -33,6 +33,7 @@
 # HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log), a give-up (75) too, once for a capped run, nothing for
 # --probe; control characters cleaned; a symlinked or unwritable log is said and never changes the status.
 set -uo pipefail
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }

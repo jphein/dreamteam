@@ -3,6 +3,7 @@
 # names tests/run.sh is held 7200 s by default, not 3600; a HEAVY_RUN_MAX_HOLD that is set is kept. What is checked is
 # the limit actually wired: a `timeout` shim records every call.
 set -u
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }

@@ -7,6 +7,7 @@
 # and the lane cap named; a stale holder file (dead pid) is not a running unit; the waiting submit holds no slot and is not counted.
 # LANE_CAP_SCRIPT runs these cases against another copy of the script (tests/perturb-heavy-run-lane-cap.sh).
 set -uo pipefail
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="${LANE_CAP_SCRIPT:-$R/scripts/heavy-run.sh}"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }

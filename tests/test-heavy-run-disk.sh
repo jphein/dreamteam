@@ -7,6 +7,7 @@
 # Both classes; df is asked about the job's working directory; --probe answers 5 ("low on disk") so --host auto skips
 # the host; a bad value is 22. df is a stub (HEAVY_RUN_DF) printing `df -Pk` output.
 set -uo pipefail
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }

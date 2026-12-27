@@ -8,6 +8,7 @@
 # there are (named, on request, by --failed LOG). No counts: "no counts" and the run's last heavy-run line or log line.
 # The exit status is the run's own. --failed LOG prints the failing lines of the LAST --summary run in LOG.
 set -uo pipefail
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
