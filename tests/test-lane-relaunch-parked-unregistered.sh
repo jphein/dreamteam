@@ -5,6 +5,7 @@
 # with a record only "parked". Hermetic: a temp registry, parked-lanes file, log and a host name of its own; --dry-run,
 # so no tmux is started. The last line is "lane-relaunch-parked-unregistered: N passed, M failed"; exit 1 on any FAIL.
 set -u
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 R=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/lrpu.XXXXXX") || exit 2
 trap 'rm -rf -- "${T:?}"' EXIT

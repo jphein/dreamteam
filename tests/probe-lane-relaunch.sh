@@ -6,6 +6,7 @@
 # What it cannot show: Claude Code's own input box (the stand-in reads lines), so the faint-suggestion reader and
 # the typed-not-sent quirk are only in the hermetic suite.
 set -u
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 R=${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}; SOCK="probe336-$$"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/lane-live.XXXXXX") || exit 2
 trap 'tmux -L "$SOCK" kill-server 2>/dev/null; rm -rf -- "${T:?}"' EXIT

@@ -6,6 +6,7 @@
 # Usage: perturb-lane-session-key.sh [N …]   (only the mutants numbered N; all when none is given)
 # PERTURB_ANCHORS_ONLY=1: apply each mutant and report it, run no test (a cheap check that every anchor is found once).
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 R=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/var/tmp}/perturb-lsk.XXXXXX"); trap 'rm -rf -- "${W:?}"' EXIT
 L=scripts/lib/lane-launch-lib.sh; bad=0; n=0; WANT=" $* "
 copy() { rm -rf "$W/c"; mkdir -p "$W/c/scripts/lib"; cp "$R/$L" "$W/c/$L"; }

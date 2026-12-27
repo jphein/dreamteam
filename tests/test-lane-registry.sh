@@ -4,6 +4,7 @@
 # checks dir are in a temp dir; tmux and ps are stubs on PATH. The tmux stub keeps a tiny model of sessions and of
 # an input box (what is typed, whether Enter takes it), logs every call with its time, and never starts anything.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REG="$ROOT/scripts/lane-registry.sh"; REL="$ROOT/scripts/lane-relaunch.sh"; LAU="$ROOT/scripts/lane-launch.sh"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/test-lane-registry.XXXXXX") || exit 2
