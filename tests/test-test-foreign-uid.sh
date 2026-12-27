@@ -252,6 +252,18 @@ for v in hl0 hlx; do
   [ "$rc" = 2 ] && grep -q 'fs.protected_hardlinks is not 1' <<<"$out" && [ "$(stat -c %u "$T/d/f")" = "$ME" ] \
     && ok "chown-test refuses when fs.protected_hardlinks reads $( [ $v = hl0 ] && echo 0 || echo nothing)" || bad "protected_hardlinks $v: rc=$rc $out"
 done
+# r3: chown-test.py makes that check again itself (its docstring: every check is made again there); called directly,
+# with the file the tool passes it, it refuses unless that file reads 1
+printf '1\n' > "$T/hl1"
+for v in hl0 hl-none hl1; do
+  out=$(python3 -I -S "$T/lib/chown-test.py" "$ME" /run/user "$T/$v" 65534 - "$T/d/f" 2>&1); rc=$?
+  if [ "$v" = hl1 ]; then
+    [ "$rc" = 1 ] && grep -q 'chown-test failed: Operation not permitted' <<<"$out" && ok "chown-test.py itself: protected_hardlinks reading 1 passes (it reaches fchown)" || bad "chown-test.py with 1: rc=$rc $out"
+  else
+    [ "$rc" = 2 ] && grep -q 'fs.protected_hardlinks is not 1' <<<"$out" && [ "$(stat -c %u "$T/d/f")" = "$ME" ] \
+      && ok "chown-test.py itself refuses when fs.protected_hardlinks reads $( [ $v = hl0 ] && echo 0 || echo nothing)" || bad "chown-test.py protected_hardlinks $v: rc=$rc $out"
+  fi
+done
 # --- probe
 reset; out=$("$TOOL" probe nobody 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$out" = "$ME" ] && [ "$(cat "$T/setpriv.log")" = "--reuid=65534 --regid=65534 --clear-groups --no-new-privs -- /usr/bin/id -u" ] \
@@ -305,7 +317,7 @@ exec -c "$NODE" "$LIB/$job.cjs" "$@"
 exec -c "${DROP[@]}" "$NODE" "$LIB/$job.cjs" "$@"
 exec -c "${DROP[@]}" "$SETSID" "$BASHBIN" "$LIB/hold.sh" lw-other "--resume=$2" "$3"
 exec -c "$PKILL" -u "$NOBODY" -f -- "lw-other --resume=$2"
-exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$RUNTIME" "$target" "$mode" "$2"
+exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$RUNTIME" "$HARDLINKS" "$target" "$mode" "$2"
 EOF
 diff "$T/exec.want" "$T/exec.now" > "$T/exec.diff" && ok "the tool's 7 exec lines run constants only; the caller's words reach them as a checked port, UUID or SECONDS, or chown-test's PATH as data" || bad "exec lines changed: $(tr '\n' ' ' < "$T/exec.diff")"
 grep -n '"\$@"' "$TOOL_SRC" | grep -v 'exec -c' > "$T/at"; n_at=$(grep -c 'exec -c.*"\$@"' "$TOOL_SRC")
