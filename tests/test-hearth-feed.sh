@@ -42,6 +42,7 @@ EOF
 cat > "$T/bin/raven" <<EOF
 #!/bin/bash
 echo "\$*" >> "$T/raven.calls"
+[ -e "$T/flights.sleep" ] && sleep "\$(cat "$T/flights.sleep")"
 [ -e "$T/flights.ans" ] && { cat "$T/flights.ans"; exit "\$(cat "$T/flights.rc" 2>/dev/null || echo 0)"; }
 echo '{"code":22,"error":"unknown command \"flights\" (raven help)","ok":false}'; echo 'raven: unknown command "flights" (raven help)' >&2; exit 22
 EOF
@@ -242,6 +243,26 @@ is "flights: a gate-only host does not ask raven" "$([ -e "$T/raven.calls" ] && 
 is "flights: a gate-only host has an empty list" "$(q 'd.get("messages")')" "[]"
 OUT=$(HEARTH_RAVEN="$T/bin/no-such-raven" collect) || bad "collect (no raven) exits 0"
 is "flights: no raven binary is an empty list and an error" "$(q '(d.get("messages"), d.get("messages_error"))')" "([], 'flights: FileNotFoundError')"
+# (787 r1 M1) odd raven output never costs the host's doc: the collector still prints its lanes
+sed 's/"partial": false, "unreadable": \[\]/"partial": true, "unreadable": 3/' "$T/fl.good" > "$T/fl.intu"
+fl "$T/fl.intu"; OUT=$(collect) || bad "collect (int unreadable) exits 0"
+is "flights: an int unreadable keeps the doc and the messages" "$(q '(len(d["lanes"]) > 0, len(d.get("messages") or []), d.get("messages_error"))')" "(True, 2, 'flights: partial (some mailboxes unreadable)')"
+python3 -I -c 'print("[" * 200000 + "]" * 200000)' > "$T/fl.deep"; fl "$T/fl.deep"; OUT=$(collect) || bad "collect (deep answer) exits 0"
+is "flights: an answer past the parser's depth is an error, the doc stays" "$(q '(len(d["lanes"]) > 0, d.get("messages"), d.get("messages_error"))')" "(True, [], 'flights: RecursionError')"
+# (787 r1 M2) a hung raven costs at most 1 s and says so: never the familiar doc's 4 s bound
+fl "$T/fl.good"; echo 5 > "$T/flights.sleep"; t0=$SECONDS; OUT=$(collect) || bad "collect (hung raven) exits 0"; rm -f "$T/flights.sleep"
+is "flights: a hung raven is an empty list and TimeoutExpired" "$(q '(d.get("messages"), d.get("messages_error"))')" "([], 'flights: TimeoutExpired')"
+is "flights: a hung raven costs under 3 s of the collector" "$([ $((SECONDS - t0)) -lt 3 ] && echo yes || echo "no ($((SECONDS - t0)) s)")" "yes"
+# (787 r1 L1) the shapes are whole and ASCII: a trailing newline or a non-ASCII digit is not a raven in flight
+cat > "$T/fl.shape" <<EOF
+{"ok": true, "partial": false, "unreadable": [], "messages": [
+  {"id": "$I1\n", "at": "2026-12-27T03:09:30-08:00", "from": "ha@familiar", "to": "sen@familiar"},
+  {"id": "$I2", "at": "2026-12-27T03:09:30-08:00", "from": "ha@familiar\n", "to": "sen@familiar"},
+  {"id": "$I3", "at": "٢٠٢٦-12-27T03:09:30-08:00", "from": "ha@familiar", "to": "sen@familiar"},
+  {"id": "$I3", "at": "2026-12-27T03:09:31-08:00", "from": "ha@familiar", "to": "sen@familiar"}]}
+EOF
+fl "$T/fl.shape"; OUT=$(collect) || bad "collect (shapes) exits 0"
+is "flights: a trailing newline or a non-ASCII digit is dropped" "$(q '[(m["id"][-1], m["at"][-14:-6]) for m in d.get("messages", [])]')" "[('3', '03:09:31')]"
 
 # the feed: two lane hosts, one message seen by both (the same id and receiver), out of order; a key outside the four
 # (an older or odd collector) never reaches fleet.json; a host's messages_error is named in the feed's
@@ -269,6 +290,19 @@ is "feed: each message carries the four keys only" "$(fq 'sorted({k for m in d.g
 case "$(cat "$F")" in *MAILBODY-4b2a*) bad "a collector's body key reached fleet.json" ;; *) ok ;; esac
 is "feed: a host's messages_error is named" "$(fq 'd.get("messages_error")')" "serialhub: flights: partial (1 mailbox unreadable)"
 is "feed: an older collector (no messages) is an empty list, no error" "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("messages"), "messages_error" in d))' "$T/state/old.json")" "([], False)"
+# (787 r1 M1 feed side, Info) an odd collector doc: messages not a list, an error that is not the collector's own
+# vocabulary. The tick still writes fleet.json, with an empty list and a fixed error line.
+cat > "$T/bin/oddcollect" <<'EOF4'
+#!/bin/bash
+echo '{"host": "familiar", "sampled_at": "2026-12-27T03:10:00-08:00", "gate": [], "errors": [], "redactions": 0, "lanes": [], "messages": 5, "messages_error": "MAILBODY-e81f: <b>hi</b>"}'
+EOF4
+chmod +x "$T/bin/oddcollect"
+HEARTH_HOSTS=familiar HEARTH_COLLECT="$T/bin/oddcollect" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/odd.json" || bad "feed --once (odd collector) exits 0"
+is "feed: an int messages is an empty list; an odd error is a fixed line" \
+   "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("messages"), d.get("messages_error")))' "$T/state/odd.json" 2>&1)" \
+   "([], 'familiar: flights: unreadable error')"
+case "$(cat "$T/state/odd.json" 2>/dev/null)" in *MAILBODY-e81f*) bad "an odd messages_error reached fleet.json" ;; *) ok ;; esac
 
 # the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else
 U="$ROOT/systemd/hearth-feed.service"
