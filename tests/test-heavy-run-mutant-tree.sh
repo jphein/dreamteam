@@ -199,6 +199,27 @@ else
 fi
 rm -rf -- "$TH"; reset
 
+# 5d. a read-only tool path this user can write is not read-only (768 r2 row 3: an /opt/<dir> was the user's on a gate host,
+# and `test -w` on its binary was admitted). No host has such a path for every run, so a copy of the script takes one more
+# read-only root, $T/ro (the /opt/* pattern widened, nothing else changed), with a read-only and a writable tool under it
+mkdir -p "$T/ro/ro" "$T/ro/w/bin" "$T/rs/scripts"; echo t > "$T/ro/ro/tool"; echo t > "$T/ro/w/bin/tool"
+chmod 444 "$T/ro/ro/tool"; chmod 555 "$T/ro/ro" "$T/ro"
+cp -r "$(dirname "$S")/lib" "$(dirname "$S")/lane-tmp-run.sh" "$T/rs/scripts/"
+sed "s#|/opt/\*)#|/opt/*|$T/ro/*)#" "$S" > "$T/rs/scripts/heavy-run.sh"
+grep -qF "|$T/ro/*)" "$T/rs/scripts/heavy-run.sh" || bad "the test could not add its read-only root to the copy (the /opt/* pattern moved)"
+rorun() {   # rorun <label> <want: admit|refuse> <job text after the first line>
+  printf '# a mutant run\necho mutant > ran\n%s\n' "$3" > job-ro.sh
+  bash "$T/rs/scripts/heavy-run.sh" --wait 20 --who lane1 --mutant-tree mt -- bash job-ro.sh 2> e.ro; local rc=$?
+  if [ "$2" = admit ]; then [ "$rc" = 0 ] && [ -e ran ] && ok "admitted: $1" || bad "not admitted: $1 (rc $rc: $(tr '\n' '|' < e.ro))"
+  else [ "$rc" = 22 ] && [ ! -e ran ] && grep -q 'read-only tool path this user can write' e.ro && ok "refused: $1" || bad "not refused as writable: $1 (rc $rc: $(tr '\n' '|' < e.ro))"; fi
+  rm -f ran
+}
+rorun "a read-only tool under a read-only root (the copy's \$T/ro/ro/tool)" admit "cat $T/ro/ro/tool > /dev/null"
+rorun "a tool file this user can write, under a read-only root" refuse "test -w $T/ro/w/bin/tool && echo WRITABLE > ran.w"
+rorun "a new name in a directory this user can write, under a read-only root" refuse "echo x > $T/ro/w/bin/new"
+[ ! -e "$T/ro/w/bin/new" ] && [ ! -e ran.w ] && ok "...and neither refused job ran" || bad "a refused writable-tool job ran"
+chmod 755 "$T/ro" "$T/ro/ro"; rm -rf -- "$T/ro" "$T/rs" ran.w job-ro.sh e.ro; reset
+
 # 6. one ticket per tree: a second ticket naming the tree the first holds is refused
 printf '# a mutant run\necho mutant > ran\nwhile [ ! -e rel ]; do sleep 0.1; done\n' > job-hold.sh
 rm -f rel; H --mutant-tree mt -- bash job-hold.sh 2> e.6a & BGS+=($!)
