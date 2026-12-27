@@ -5,6 +5,7 @@
 # dropped) sat 1-5 h with an order at the prompt on 12-27. On captured pane text (tests/fixtures/idle-after-turn-pane.txt
 # and variants of it), a private state dir and a fixed clock:
 #   --pane: IDLE with an empty box; IDLE with typed text (a 12-hex hash, never the text); a FAINT suggestion is not typed;
+#   text in the box with the queued hint under it on an idle lane is held text too (pane_plain says queued, not typed);
 #   BUSY when the footer says esc to interrupt; NOCLAUDE for a plain shell; the context percent is kept.
 #   --mark: the same typed text at 599 s is IDLE, at 600 s DEAF (held 10m); new text starts the clock again; a BUSY pane
 #   clears it; an empty box is never DEAF; the threshold is a setting; the typed text never reaches the output.
@@ -33,6 +34,7 @@ BOX=$'\e[39m\xe2\x9d\xaf\xc2\xa0\n'
 variant "$T/typed.txt"  "$BOX" "${BOX%$'\n'}carry on with item 1, send the gate line when green"$'\n'
 variant "$T/typed2.txt" "$BOX" "${BOX%$'\n'}carry on with item 2"$'\n'
 variant "$T/ghost.txt"  "$BOX" "${BOX%$'\n'}"$'\e[2m'"try the next suggestion"$'\e[22m\n'
+variant "$T/queued.txt" "$BOX" "${BOX%$'\n'}carry on with item 3"$'\n'"  Press up to edit queued messages"$'\n'
 IDLE="$T/typed.txt" variant "$T/busy.txt" "bypass permissions on" "bypass permissions on · esc to interrupt"
 IDLE="$HERE/tests/fixtures/idle-after-turn-pane.txt"
 printf 'jp@gpu0:~$ ls\nREADME.md\njp@gpu0:~$ \n' > "$T/shell.txt"
@@ -53,6 +55,11 @@ read -r h s st ctx hash < <(pane lane-a "$T/typed2.txt")
 [ "$hash" != "$HT" ] && ok "pane typed: other text, other hash" || bad "pane typed: other text, other hash"
 read -r h s st ctx hash < <(pane lane-a "$T/ghost.txt")
 chk "pane ghost: a faint suggestion is not typed" "$st $hash" "IDLE -"
+chk "pane: the queued fixture really reads queued" "$(python3 -I "$HERE/scripts/lib/pane_plain.py" --state < "$T/queued.txt")" queued
+read -r h s st ctx hash < <(pane lane-a "$T/queued.txt")
+chk "pane queued: IDLE" "$st" IDLE
+[[ "$hash" =~ ^[0-9a-f]{12}$ ]] && ok "pane queued: box text held on an idle lane is hashed" || bad "pane queued: box text held on an idle lane is hashed (got '$hash')"
+hasnt "pane queued: the text is not printed" "$(pane lane-a "$T/queued.txt")" "carry on"
 read -r h s st ctx hash < <(pane lane-a "$T/busy.txt")
 chk "pane busy: BUSY" "$st" BUSY
 read -r h s st ctx hash < <(pane shell-1 "$T/shell.txt")
