@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# tests/run.sh RUN_SHARD=<range> (Flow 7ce588ae): a full-suite gate is cut into tickets of at most 90 minutes, one per
+# range of first letters after "test-". With RUN_SHARD set, run.sh runs only the suites scripts/split-suites.sh keeps
+# for that range (tests/test-[RANGE]*.sh) plus every suite those name, down the chain (carried); it deletes nothing; it
+# keeps the summary line self-audit.sh parses; and it says on stderr "run.sh: shard RANGE: kept N, carried M, skipped K".
+# A bad RANGE exits 1 with no suite run. RUN_SHARD unset runs every suite, as before.
+# Every run here is of the REAL tests/run.sh and scripts/split-suites.sh, copied into a fixture tree of stub suites that
+# only print "RAN <name>" (so no real suite runs): first a small tree with a chain of callers, then a tree with one stub
+# per REAL suite carrying the names that suite's text holds, which proves the six gate ranges a-g h-k l-m n-r s-s t-z
+# keep every suite exactly once.
+set -uo pipefail
+R="$(cd "$(dirname "$0")/.." && pwd)"
+pass=0; fail=0
+ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
+bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+T=$(mktemp -d "${TMPDIR:-/tmp}/test-run-shard.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
+trap 'rm -rf -- "$T"' EXIT
+
+mk() { # mk <dir>: an empty fixture tree with this tree's run.sh and split-suites.sh
+  rm -rf -- "$1"; mkdir -p "$1/tests" "$1/scripts" || exit 1
+  cp "$R/tests/run.sh" "$1/tests/run.sh" && cp "$R/scripts/split-suites.sh" "$1/scripts/split-suites.sh" || exit 1
+}
+stub() { # stub <dir> <suite> <exit> [text naming other suites]: a suite that prints RAN <its name> and exits <exit>
+  local d=$1 n=$2 x=$3; shift 3
+  { echo '#!/usr/bin/env bash'; [ "$#" -gt 0 ] && printf '%s\n' "$@"; echo 'echo "RAN ${0##*/}"'; echo "exit $x"; } > "$d/tests/$n.sh"
+}
+run() { # run <dir> <out-prefix> [RUN_SHARD value | -]: run.sh in the tree; stdout, stderr, rc to <prefix>.{out,err,rc}
+  local d=$1 p=$2
+  if [ "${3:--}" = - ]; then (cd "$d" && env -u RUN_SHARD bash tests/run.sh) >"$p.out" 2>"$p.err"; echo $? >"$p.rc"
+  else (cd "$d" && RUN_SHARD="$3" bash tests/run.sh) >"$p.out" 2>"$p.err"; echo $? >"$p.rc"; fi
+}
+ran()  { grep -aoE '^RAN test-[a-z0-9-]+\.sh$' "$1.out" | sed 's/^RAN //' | LC_ALL=C sort | tr '\n' ' '; }
+last() { awk 'NF {l=$0} END {print l}' "$1.out"; }
+
+# ── 1. a small tree: alpha → klife → zeta (with .sh), beta → mu (a list, no .sh) → omega, delta, quux ──────────────
+S="$T/s"
+small() {
+  mk "$S"
+  stub "$S" test-alpha 0 'bash "$(dirname "$0")/test-klife.sh" >/dev/null'
+  stub "$S" test-beta 0 'ALL="test-mu test-nosuch"   # names test-mu without .sh, as test-compact-guard-hermetic.sh does'
+  stub "$S" test-delta 0
+  stub "$S" test-klife 0 '# then tests/test-zeta.sh'
+  stub "$S" test-mu 0 ': test-omega.sh'
+  stub "$S" test-omega 0
+  stub "$S" test-quux 0
+  stub "$S" test-zeta 0
+}
+small
+run "$S" "$T/unset" -
+[ "$(cat "$T/unset.rc")" = 0 ] && ok "unset: rc 0" || bad "unset: rc $(cat "$T/unset.rc")"
+got=$(ran "$T/unset")
+[ "$got" = "test-alpha.sh test-beta.sh test-delta.sh test-klife.sh test-mu.sh test-omega.sh test-quux.sh test-zeta.sh " ] \
+  && ok "unset: every suite runs" || bad "unset: ran '$got'"
+[ "$(last "$T/unset")" = "ALL SUITES PASS (8/8)" ] && ok "unset: summary ALL SUITES PASS (8/8)" || bad "unset: summary '$(last "$T/unset")'"
+grep -q 'shard' "$T/unset.err" && bad "unset: a shard line on stderr: $(cat "$T/unset.err")" || ok "unset: no shard line"
+
+run "$S" "$T/q" q
+[ "$(cat "$T/q.rc")" = 0 ] && ok "q: rc 0" || bad "q: rc $(cat "$T/q.rc")"
+got=$(ran "$T/q")
+[ "$got" = "test-quux.sh " ] && ok "q: only test-quux.sh runs" || bad "q: ran '$got' (want test-quux.sh only)"
+[ "$(last "$T/q")" = "ALL SUITES PASS (1/1)" ] && ok "q: summary ALL SUITES PASS (1/1)" || bad "q: summary '$(last "$T/q")'"
+grep -qxF 'run.sh: shard q: kept 1, carried 0, skipped 7' "$T/q.err" && ok "q: shard line kept 1, carried 0, skipped 7" \
+  || bad "q: shard line missing or wrong: '$(head -c 300 "$T/q.err")'"
+
+run "$S" "$T/ag" a-g
+[ "$(cat "$T/ag.rc")" = 0 ] && ok "a-g: rc 0" || bad "a-g: rc $(cat "$T/ag.rc")"
+got=$(ran "$T/ag")
+[ "$got" = "test-alpha.sh test-beta.sh test-delta.sh test-klife.sh test-mu.sh test-omega.sh test-zeta.sh " ] \
+  && ok "a-g: kept alpha beta delta, carried klife zeta (with .sh, down the chain) and mu omega (no .sh, in a list)" \
+  || bad "a-g: ran '$got'"
+grep -qxF 'run.sh: shard a-g: kept 3, carried 4, skipped 1' "$T/ag.err" && ok "a-g: shard line kept 3, carried 4, skipped 1" \
+  || bad "a-g: shard line missing or wrong: '$(head -c 300 "$T/ag.err")'"
+[ "$(ls "$S/tests" | grep -c '^test-.*\.sh$')" = 8 ] && ok "a shard run deletes no suite" || bad "a shard run deleted a suite: $(ls "$S/tests" | tr '\n' ' ')"
+
+# a failing suite in a shard: the FAILED line self-audit.sh parses, counted over the shard's suites only
+stub "$S" test-quux 3
+run "$S" "$T/qf" q
+[ "$(cat "$T/qf.rc")" = 1 ] && ok "q failing: rc 1" || bad "q failing: rc $(cat "$T/qf.rc")"
+[ "$(last "$T/qf")" = "FAILED: 1/1 suites — test-quux.sh" ] && ok "q failing: summary FAILED: 1/1 suites — test-quux.sh" \
+  || bad "q failing: summary '$(last "$T/qf")'"
+
+# ── 2. a bad range exits 1 and runs no suite ─────────────────────────────────────────────────────────────────────
+small
+for r in '' A a- -a ab a-gz 'a-g]' '*' 'a g' 'g-a'; do
+  run "$S" "$T/bad" "$r"
+  rc=$(cat "$T/bad.rc"); got=$(ran "$T/bad")
+  if [ "$rc" = 1 ] && [ -z "$got" ] && ! grep -q '━━━' "$T/bad.out"; then ok "bad range '$r': rc 1, no suite run"
+  else bad "bad range '$r': rc $rc, ran '$got'"; fi
+done
+
+# ── 3. the six gate ranges over the REAL suites: each suite kept by exactly one range; carried ones may repeat ──────
+F="$T/f"; mk "$F"; all=""; n=0
+for t in "$R"/tests/test-*.sh; do
+  b=$(basename "$t" .sh); all="$all$b.sh "; n=$((n + 1))
+  # the stub holds every name the real suite's text holds, as split-suites.sh reads it
+  stub "$F" "$b" 0 "$(grep -ohE 'test-[a-z0-9-]*[a-z0-9]' -- "$t" | sort -u | sed 's/^/# /')"
+done
+all=$(printf '%s\n' $all | LC_ALL=C sort | tr '\n' ' ')
+[ "$n" -gt 100 ] && ok "control: $n real suites stubbed" || bad "control: only $n real suites found under $R/tests"
+union=""; sumk=0; counts=""
+for r in a-g h-k l-m n-r s-s t-z; do
+  run "$F" "$T/r" "$r"
+  rc=$(cat "$T/r.rc"); got=$(ran "$T/r")
+  want=$(bash "$R/scripts/split-suites.sh" "$R" "$r" 2>/dev/null | sed 's#.*/##' | LC_ALL=C sort | tr '\n' ' ')
+  [ "$rc" = 0 ] && [ -n "$got" ] && [ "$got" = "$want" ] && ok "range $r: rc 0, runs exactly what split-suites.sh lists for the real tree" \
+    || bad "range $r: rc $rc; ran and split-suites.sh differ: $(diff <(tr ' ' '\n' <<<"$got") <(tr ' ' '\n' <<<"$want") | grep '^[<>]' | head -5 | tr '\n' ' ')"
+  k=""; c=""; nk=0; nc=0
+  for s in $got; do
+    b=${s#test-}
+    # shellcheck disable=SC2254  # the range is a bracket pattern: quoted, its "-" would be a literal
+    case "${b:0:1}" in [$r]) k="$k$s "; nk=$((nk + 1)) ;; *) c="$c$s "; nc=$((nc + 1)) ;; esac
+  done
+  ns=$((nk + nc))
+  grep -qxF "run.sh: shard $r: kept $nk, carried $nc, skipped $((n - ns))" "$T/r.err" \
+    && ok "range $r: shard line kept $nk, carried $nc, skipped $((n - ns))" \
+    || bad "range $r: shard line missing or wrong (want kept $nk, carried $nc, skipped $((n - ns))): '$(head -c 300 "$T/r.err")'"
+  [ "$(last "$T/r")" = "ALL SUITES PASS ($ns/$ns)" ] && ok "range $r: summary ALL SUITES PASS ($ns/$ns)" || bad "range $r: summary '$(last "$T/r")'"
+  # a suite kept here and already kept by an earlier range is kept twice
+  dup=""; for s in $k; do case " $union " in *" $s "*) dup="$dup $s" ;; esac; done
+  [ -z "$dup" ] && ok "range $r: keeps no suite an earlier range kept" || bad "range $r: kept again:$dup"
+  union="$union$k"; sumk=$((sumk + nk)); counts="$counts $r:$nk+$nc"
+done
+union=$(printf '%s\n' $union | LC_ALL=C sort -u | tr '\n' ' ')
+[ "$union" = "$all" ] && [ "$sumk" = "$n" ] && ok "the six ranges keep all $n suites, each once (kept+carried:$counts)" \
+  || bad "the six ranges keep $sumk (union $(wc -w <<<"$union")) of $n suites; missing: $(comm -13 <(tr ' ' '\n' <<<"$union") <(tr ' ' '\n' <<<"$all") | tr '\n' ' ')"
+
+echo "test-run-shard: $pass passed, $fail failed"
+[ "$fail" = 0 ]
