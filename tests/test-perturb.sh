@@ -133,6 +133,10 @@ for _ in $(seq 200); do [ -s "$TMP/child" ] && break; sleep 0.05; done
 [ -s "$TMP/child" ] && pass "KILL: (the mutated run was under way)" || fail "KILL: the mutated run never started: this case tests nothing"
 kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 clean "KILL of the whole group mid-run"
+# the test runs in its own process group, so it lives on as an orphan: its leftover is kept while it runs (r3 row 4b)
+p "$W" rule.sh 's/yes/no/' -- sh test.sh
+is "KILL: while the orphaned test runs, the next run keeps its worktree" "$(git -C "$W" worktree list --porcelain | grep -c '^worktree ')" 2
+kill -KILL -- "-$(cat "$TMP/child")" 2>/dev/null; sleep 0.2
 p "$W" rule.sh 's/yes/no/' -- sh test.sh
 is "KILL: the next run is not refused and catches the mutation" "$rc" 0
 # Oracle #771 r2 row 2: the KILLed run's throwaway worktree (holding the mutation) is gone after the next run
@@ -180,6 +184,54 @@ fresh; ln -sfn "$W" "$TMP/wl"; p "$TMP/wl" rule.sh 's/yes/no/' -- sh "$TMP/wl/te
 is "the worktree named through a symlink is refused under that spelling too" "$rc" 22; rm -f "$TMP/wl"
 mkdir -p "$TMP/w-other"; fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "ls '$TMP/w-other' >/dev/null; sh test.sh"
 is "CONTROL: a sibling dir whose name starts like the worktree is not refused" "$rc" 0
+
+# --- Oracle #771 r3 row 1: a RELATIVE worktree spelling is not a path to refuse ('.' or a dir named like the repo)
+fresh; out=$(cd "$W" && timeout 60 bash "$S" . rule.sh 's/yes/no/' -- sh ./test.sh 2>&1); rc=$?
+is "worktree '.' with a test './test.sh': a red, not refused" "$rc" 0
+fresh; out=$(cd "$TMP" && timeout 60 bash "$S" w rule.sh 's/yes/no/' -- sh -c 'ls w/ 2>/dev/null; sh test.sh' 2>&1); rc=$?
+is "worktree 'w' and a test naming a w/ dir inside it: a red, not refused" "$rc" 0
+fresh; out=$(cd "$TMP" && timeout 60 bash "$S" "$TMP/w" rule.sh 's/yes/no/' -- sh -c 'ls w/ 2>/dev/null; sh test.sh' 2>&1); rc=$?
+is "CONTROL: the same test with an absolute worktree is a red too" "$rc" 0
+
+# --- Oracle #771 r3 row 3: writes through a SYMLINKED ignored path are named too, and a long list says how many it left out
+fresh; mkdir -p "$TMP/venv-real"; ln -s "$TMP/venv-real" "$W/.venv"; printf '.venv\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh -c 'sh rule.sh > .venv/m; sh test.sh'
+is "a test that writes through a symlinked .venv: still a red" "$rc" 0
+has "and a NOTE names what it wrote there" "$out" ".venv/m"
+rm -rf -- "$TMP/venv-real"
+fresh; mkdir -p "$W/out"; printf 'out/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh -c 'for i in 1 2 3 4 5 6 7 8; do sh rule.sh > out/r$i; done; sh test.sh'
+has "eight ignored writes: the NOTE says how many it did not list" "$out" "and 2 more"
+
+# --- Oracle #771 r3 row 2: an editable install in a linked ignored path imports the REAL tree; say so before the runs
+fresh; RW=$(cd "$W" && pwd -P); mkdir -p "$W/.venv/lib"; printf '%s\n' "$RW" > "$W/.venv/lib/_e.pth"
+printf '.venv/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh -c 'd=$(cat .venv/lib/_e.pth); [ "$(sh "$d/rule.sh")" = yes ]'
+is "a test that reaches the real tree through a .pth: green (the case the NOTE is for)" "$rc" 1
+has "and a NOTE names the editable install" "$out" "_e.pth"
+has "and says the green may be false" "$out" "may be false"
+fresh; mkdir -p "$W/.venv/lib"; printf '/usr/lib/elsewhere\n' > "$W/.venv/lib/_e.pth"
+printf '.venv/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh test.sh
+[[ "$out" == *editable* ]] && fail "an editable NOTE for a .pth naming another tree" || pass "CONTROL: no editable NOTE for a .pth elsewhere"
+
+# --- Oracle #771 r3 row 4: a leftover is taken only when its owner AND its test are surely gone
+leftover() {   # $1 = what goes in the pid file, $2 = the child pid or empty; makes a registered leftover in the cache
+  local d="$TMP/cache/perturb.zzzzzz"; mkdir -p "$d"; git -C "$W" worktree add -q --detach "$d/wt" HEAD 2>/dev/null
+  printf '%s\n' "$1" > "$d/pid"; [ -z "$2" ] || printf '%s\n' "$2" > "$d/child"
+}
+kept() { [ -d "$TMP/cache/perturb.zzzzzz/wt" ] && pass "$1" || fail "$1 (taken)"; git -C "$W" worktree remove --force "$TMP/cache/perturb.zzzzzz/wt" 2>/dev/null; rm -rf -- "$TMP/cache/perturb.zzzzzz"; }
+sh -c 'exit 0' & dead=$!; wait "$dead"
+fresh; leftover abc ""; p "$W" rule.sh 's/yes/no/' -- sh test.sh; kept "a pid file that is not a number: kept"
+if [ "$(id -u)" != 0 ]; then
+  fresh; leftover 1 ""; p "$W" rule.sh 's/yes/no/' -- sh test.sh; kept "an owner pid this uid may not signal (EPERM) is alive: kept"
+fi
+sleep 300 & live=$!
+fresh; leftover "$dead" "$live"; p "$W" rule.sh 's/yes/no/' -- sh test.sh; kept "owner gone but its test still running: kept"
+kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
+fresh; leftover "$dead" "$dead"; p "$W" rule.sh 's/yes/no/' -- sh test.sh
+[ -d "$TMP/cache/perturb.zzzzzz" ] && fail "owner and test both gone: still kept" || pass "CONTROL: owner and test both gone: taken"
+rm -rf -- "$TMP/cache/perturb.zzzzzz"
 
 # --- stale bytecode (friction row 2026-12-14 22:50)
 fresh; p "$W" rule.sh 's/yes/no/' -- sh -c 'echo "$PYTHONDONTWRITEBYTECODE $PYTHONPYCACHEPREFIX" > "'"$TMP"'/env"; sh test.sh'
