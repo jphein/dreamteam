@@ -104,10 +104,24 @@ refuse "a CMD word naming a path outside the ticket dir" "names a path outside t
 [ ! -e mt ] && ok "no refused case left a tree behind" || bad "a refused case left mt"
 reset
 
+# 4b. /proc: /proc/self/root is /, /proc/self/cwd the job's own directory, so no /proc path is a name the check can trust
+mkdir -p "$T/outside"
+printf '# a mutant run\necho mutant > ran\necho esc > /proc/self/root%s/outside/p1\n' "$T" > job-proc.sh
+refuse "a job writing through /proc/self/root (/ by another name)" 'names /proc' --mutant-tree mt -- bash job-proc.sh
+[ ! -e "$T/outside/p1" ] && ok "...and nothing was written outside the ticket dir" || bad "/proc/self/root wrote outside the ticket dir"
+printf '# a mutant run\necho mutant > ran\ncd / && echo esc > /proc/self/cwd/p2\n' > job-cwd.sh
+refuse "a job writing through /proc/self/cwd" 'names /proc' --mutant-tree mt -- bash job-cwd.sh
+printf '# a mutant run\necho mutant > ran\ncat /proc/1/root/etc/hostname\n' > job-proc1.sh
+refuse "a job naming another process's /proc entry" 'names /proc' --mutant-tree mt -- bash job-proc1.sh
+printf '# a mutant run\necho mutant > ran\nexec 5<%s; echo esc > /dev/fd/5/p3\n' "$T/tk" > job-fddir.sh
+refuse "a job writing under a directory descriptor (/dev/fd/N/...)" 'outside the ticket dir: /dev/fd/5/p3' --mutant-tree mt -- bash job-fddir.sh
+[ ! -e mt ] && ok "no /proc refusal left a tree behind" || bad "a /proc refusal left mt"
+reset
+
 # 5. read-only tool paths are allowed
-printf '# a mutant run\n/usr/bin/env true > /dev/null\necho mutant > ran\n' > job-tool.sh
+printf '# a mutant run\n/usr/bin/env true > /dev/null 2>/dev/fd/2\necho mutant > ran\n' > job-tool.sh
 H --mutant-tree mt -- bash job-tool.sh 2> e.5; rc=$?
-[ "$rc" = 0 ] && [ -e ran ] && ok "a job script naming /usr/bin/env and /dev/null is admitted" || bad "tool paths: rc $rc $(tr '\n' '|' < e.5)"
+[ "$rc" = 0 ] && [ -e ran ] && ok "a job script naming /usr/bin/env, /dev/null and /dev/fd/2 is admitted" || bad "tool paths: rc $rc $(tr '\n' '|' < e.5)"
 reset
 
 # 6. one ticket per tree: a second ticket naming the tree the first holds is refused
