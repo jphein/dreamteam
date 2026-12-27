@@ -35,6 +35,7 @@ ID=/usr/bin/id
 BASHBIN=/usr/bin/bash
 OWNER_UID=0
 NEED_ROOT=1
+HARDLINKS=/proc/sys/fs/protected_hardlinks
 # END CONSTANTS
 PATH=/usr/bin:/usr/sbin; export PATH
 umask 022
@@ -107,6 +108,9 @@ case $verb in
     home=$(getent passwd "$SUDO_UID" | cut -d: -f6) || home=""
     [[ $home == /?* ]] || no "uid $SUDO_UID has no home directory"
     [[ $2 == /* ]] || no "PATH must be absolute"
+    # no one else can link a file given away with no group or other write only while fs.protected_hardlinks is 1
+    hl=""; { read -r hl < "$HARDLINKS"; } 2>/dev/null || hl=""
+    [ "$hl" = 1 ] || no "fs.protected_hardlinks is not 1 here: the guarantee that no one else can link the given-away file rests on it"
     trusted "$PYTHON"; trusted "$LIB/chown-test.py"
     exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$home" "$target" "$mode" "$2" ;;
   *) no "no verb '$(clean "$verb")' (probe, node, hold, release, chown-test)" ;;
