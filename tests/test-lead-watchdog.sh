@@ -49,6 +49,7 @@ PY
 LW="lwtest-$$"
 trap 'tmux -L $LW kill-server 2>/dev/null; reap_stubs; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/state" "$T/checks" "$T/leadcwd"
+chmod go-w "$T/state"   # second_user_chown hands lead.session to nobody: the tool route needs its directory private (umask 002 leaves 775)
 # The stub writes claude.args FIRST and claude.starts LAST, with a fixed 0.3 s gap after claude.args (Flow dbac72ef): a
 # check that waits on claude.args and then reads any other claude.* file fails every run, not only on a loaded host.
 # Wait on claude.starts (started) before reading the others; the 12-25 head-3 red read claude.mailfrom too early.
