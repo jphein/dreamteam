@@ -28,6 +28,7 @@ for n in os.listdir("/proc"):
 PY
 }
 trap 'tmux -L $SK kill-server 2>/dev/null; reap; rm -rf "$T"' EXIT
+export LANE_TYPE_LOG="$T/lane-type.log"   # never the real use log (row a842ef11)
 cp "$ROOT/tests/fixtures/exit-dialog-pane.txt" "$T/dialog.txt"; printf "%s" "$SID" > "$T/sid"; mkfifo "$T/fifo"
 sed 's/1\. Exit and stop tasks/1. Move to background and exit/' "$T/dialog.txt" > "$T/dialog-unknown.txt"
 cat > "$T/bin/claude" <<'EOF'
@@ -93,6 +94,8 @@ alive() { [ -s "$T/out/$1.pid" ] && kill -0 "$(cat "$T/out/$1.pid")" 2>/dev/null
 start plain; run
 [ "$(rc)" = 0 ] && grep -q "exited: session $S8 ended (pid $(cat "$T/out/claude.pid")); no process carries its id" "$T/stdout" && ! alive claude \
   && ok "no background work: /exit ends the Claude, and nothing carries its session" || bad "plain: rc=$(rc) $(cat "$T/stdout" "$T/stderr")"
+[ "$(tail -n 1 "$LANE_TYPE_LOG" | cut -f4)" = exit ] && [ "$(tail -n 1 "$LANE_TYPE_LOG" | cut -f5)" = 0 ] \
+  && ok "--exit logs op exit (Oracle dreamteam#745 r1 L2, D12)" || bad "--exit use log: $(tail -n 1 "$LANE_TYPE_LOG" 2>&1)"
 start bg; run
 [ "$(rc)" = 0 ] && [ "$(cat "$T/out/answer" 2>/dev/null)" = 1 ] && grep -q 'the exit dialog answered 1 (Exit and stop tasks); no process carries' "$T/stdout" \
   && ok "the background-work dialog (captured from 2.1.355) is answered 1, once; the end is proven" || bad "bg: rc=$(rc) answer=$(cat "$T/out/answer" 2>&1) $(cat "$T/stdout" "$T/stderr")"
