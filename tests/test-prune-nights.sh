@@ -689,7 +689,14 @@ if [ "$(id -u)" != 0 ]; then
   jq -e --arg r "$W/.pruning-ro-0123456789ab.home" '[.records_kept[] | select(.record == $r and (.why | length > 0))] | length == 1' "$T/out/res.json" >/dev/null && ok \
     || bad "#589: the record that stayed is not under records_kept with a reason: $(jq -c '.records_kept' "$T/out/res.json")"
   rm -f "$(cw .pruning-ro-0123456789ab.home)"; rmdir "$B/$W"
+else
+  echo "  SKIP: #589 read-only night (running as root: directory modes do not bind root)"
 fi
+# dreamteam#599 Oracle row: a record that is already gone when drop_record looks (a race) is not "kept": nothing stays
+out=$(python3 -I -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import prune_nights as p
+d = os.open(sys.argv[2], os.O_RDONLY); why = []
+print(p.drop_record(d, ".pruning-vanished-0123456789ab.home", why), why)' "$ROOT/scripts/lib" "$T" 2>&1)
+[ "$out" = "True []" ] && ok || bad "#599 row: a record already gone is reported as not removed: $out"
 
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -415,6 +415,8 @@ def drop_record(night_fd, rec, why=None):
             return False
         os.unlink(rec, dir_fd=night_fd)
         return True
+    except FileNotFoundError:
+        return True          # gone before the stat or the unlink (a race): nothing stays, so it is not "kept"
     except OSError as e:
         if why is not None:
             why.append(e.strerror or str(e))
