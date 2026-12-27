@@ -203,7 +203,9 @@
 #   their inner run, so a detached log ends exit 69) checks two things; --probe and --queue ask neither. (1) ~/srv/tmp
 #   (HEAVY_RUN_SRV_TMP; empty turns it off) exists, is a directory (a link to one counts), is this user's, and its mode
 #   ends in 700. (2) When the job's working directory holds a go.mod and a go is on the job's PATH plus the toolchain
-#   dirs, `go mod download` with GOPROXY=off GOFLAGS=-mod=mod succeeds there (120 s); no go there is not asked (the
+#   dirs, `go mod download` with GOPROXY=off GOFLAGS=-mod=readonly GOWORK=off on a COPY of go.mod/go.sum (-modfile, so
+#   the job's tree is never written; go writes go.sum even under readonly) succeeds there (120 s); a vendored module
+#   (vendor/modules.txt, or GOFLAGS -mod=vendor) is not asked, since it builds from vendor/; no go there is not asked (the
 #   compiler preflight refuses a job that runs go). Either missing: 69 with one line naming the host and the piece (the
 #   path and its mode, or the first module path go could not find); a ~/srv/tmp miss also names the fix as a command
 #   with the real path ("fix: chmod 700 /home/u/srv/tmp", "fix: mkdir -p -m 700 ..."); CMD never runs, no ticket. A run sent
@@ -754,13 +756,25 @@ if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ]; then
       echo "heavy-run: not started: host setup on ${MYID:-this host}: $why; fix: $fix (HEAVY_RUN_SRV_TMP names the path); CMD not run" >&2; exit 69
     fi
   fi
-  # the job's go.mod resolves from this host's module cache alone (GOPROXY=off), with the go the job would find
-  if [ -f go.mod ] && gocmd=$(type -P go 2>/dev/null); then
-    if ! gerr=$(GOPROXY=off GOFLAGS=-mod=mod timeout -k 5 120 "$gocmd" mod download 2>&1 >/dev/null); then
-      gmod=$(grep -oE '[A-Za-z0-9][A-Za-z0-9._~/+-]*@v[0-9][^:[:space:]]*' <<<"$gerr" | head -n 1)
-      if [ -n "$gmod" ]; then why="the job's go.mod needs $(clean "$gmod" 160), not in the Go module cache"
-      else why="the job's go.mod does not resolve offline: $(clean "$(grep -m 1 . <<<"$gerr")" 200)"; fi
-      echo "heavy-run: not started: host setup on ${MYID:-this host}: $why (go mod download with GOPROXY=off in $(clean "$PWD" 160)); CMD not run" >&2; exit 69
+  # the job's go.mod resolves from this host's module cache alone (GOPROXY=off), with the go the job would find. A
+  # vendored module (vendor/modules.txt, or GOFLAGS -mod=vendor) builds from vendor/, which go mod download never
+  # reads: not asked. go mod download writes go.sum even under -mod=readonly (go 1.26.12, measured 2026-12-27), so it
+  # runs on a COPY of go.mod and go.sum (-modfile; go then reads and writes the .sum beside it) and the job's tree is
+  # never written: a go.sum missing lines stays missing them, for the job itself to report. Relative replace paths
+  # still resolve against the job's directory (the module root). GOWORK=off: -modfile and a workspace do not mix.
+  if [ -f go.mod ] && [ ! -f vendor/modules.txt ] && [[ "${GOFLAGS-}" != *-mod=vendor* ]] && gocmd=$(type -P go 2>/dev/null); then
+    if ! gtd=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/heavy-run-gomod.XXXXXX" 2>/dev/null) \
+       || ! cp -- go.mod "$gtd/pre.mod" || { [ -f go.sum ] && ! cp -- go.sum "$gtd/pre.sum"; }; then
+      echo "heavy-run: host setup on ${MYID:-this host}: no scratch copy of go.mod for the Go module check; not checked" >&2
+    else
+      gerr=$(GOPROXY=off GOFLAGS=-mod=readonly GOWORK=off timeout -k 5 120 "$gocmd" mod download -modfile="$gtd/pre.mod" 2>&1 >/dev/null); grc=$?
+      rm -rf -- "$gtd"
+      if [ "$grc" != 0 ]; then
+        gmod=$(grep -oE '[A-Za-z0-9][A-Za-z0-9._~/+-]*@v[0-9][^:[:space:]]*' <<<"$gerr" | head -n 1)
+        if [ -n "$gmod" ]; then why="the job's go.mod needs $(clean "$gmod" 160), not in the Go module cache"
+        else why="the job's go.mod does not resolve offline: $(clean "$(grep -m 1 . <<<"$gerr")" 200)"; fi
+        echo "heavy-run: not started: host setup on ${MYID:-this host}: $why (go mod download with GOPROXY=off on a copy of go.mod in $(clean "$PWD" 160)); CMD not run" >&2; exit 69
+      fi
     fi
   fi
 fi

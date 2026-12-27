@@ -43,3 +43,28 @@ A go.mod in a parent of the job's cwd, and go.work, are not looked at. A ~/srv/t
 hermetic suite). A `go mod download` that hangs is cut at 120 s and reported by its first line, untested. When no go is found the module
 check is skipped (the run goes ahead as before). serialhub's own ~/srv/tmp was 0775 on 2026-12-27 14:0x: this check refuses every run
 there until it is 0700.
+
+## Follow-up: two HIGH Oracle findings on df8b9125 (order 15:31)
+
+realmwatch's Oracle (go 1.26.12, private GOMODCACHE; probe `dt813_goprobe3.sh`, rerun here as a positive control with the same
+output): (1) a vendored module with an empty cache builds and tests rc 0, but the preflight's `go mod download` (which never reads
+vendor/) was rc 1, so heavy-run refused a job that would run; (2) GOFLAGS=-mod=mod let the preflight write go.sum: none became 2 lines,
+a zip-hash-only go.sum became 3 and the job's own build, rc 1 before, passed after.
+
+Measured on serialhub, go 1.26.12: `-mod=readonly` alone is NOT enough: go mod download still writes go.sum (no go.sum: one made;
+zip-hash only: 3 lines). `-modfile=<copy of go.mod>` holds: go reads and writes the copy's .sum, the tree (file list, go.mod, go.sum
+hashes) is byte-identical in every case, a missing module still fails ("module lookup disabled by GOPROXY=off"), a relative
+`replace => ./lib` resolves against the job's directory (its error names job/lib/go.mod when lib is gone), and the job's own build
+then reports the zip-hash-only go.sum ("missing go.sum entry for go.mod file").
+
+Fix: skip the check when vendor/modules.txt exists or GOFLAGS has -mod=vendor; run `go mod download -modfile=<copy>` with
+GOPROXY=off GOFLAGS=-mod=readonly GOWORK=off (`-modfile` refuses workspace mode, from the go docs, not measured) on a copy in a
+mktemp dir under XDG_RUNTIME_DIR (else TMPDIR, else /tmp), removed after; no copy possible: one line, not checked.
+
+Suite: the fake go now acts as measured (writes the sum beside -modfile, else ./go.sum, readonly or not; build uses vendor/ when
+vendor/modules.txt or -mod=vendor, else needs each go.mod-hash line in ./go.sum). New rows: vendored with the module not cached;
+GOFLAGS=-mod=vendor; tree byte-identical with no go.sum, zip-hash only (the job's build is rc 1 with the missing-entry line, not 69)
+and full; the same three findings with the REAL go (the binary under `go env GOROOT`, not the mise shim) and a private GOMODCACHE
+seeded from this host's cache (yaml.v3 v3.0.1, check.v1), GOPROXY=off, GOSUMDB=off, GOTOOLCHAIN=local; skipped with a SKIP line when
+no real go or no seed modules. Red at 3208cfa2 (suite vs c2237b3e's heavy-run, serialhub): 8 failed. Green after: 25 passed.
+Not covered: a go.work in a parent dir (GOWORK=off ignores it); on a host without go or the seed modules the real-go rows skip.
