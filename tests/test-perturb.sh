@@ -66,9 +66,10 @@ for code in 124 126 127 137; do
   fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "grep -q yes rule.sh || exit $code"
   is "a mutated run ending in $code is not a red" "$rc" 6; clean "inconclusive $code"
 done
-fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "echo junk >> '$W/other.txt'"
+# the real tree reached through a path the arguments do not spell (an env var): caught by the tree checks
+fresh; REAL=$W p "$W" rule.sh 's/yes/no/' -- sh -c 'echo junk >> "$REAL/other.txt"'
 is "a test that writes the REAL tree by its path is refused before the mutation" "$rc" 22; git -C "$W" checkout -q -- other.txt
-fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "grep -q yes rule.sh || { git -C '$W' commit -q --allow-empty -m oops; exit 1; }"
+fresh; REAL=$W p "$W" rule.sh 's/yes/no/' -- sh -c 'grep -q yes rule.sh || { git -C "$REAL" commit -q --allow-empty -m oops; exit 1; }'
 is "a test that moves the REAL tree's HEAD by its path is rc 5" "$rc" 5; has "and says so" "$out" "HEAD moved"
 fresh; p "$W" rule.sh 's/yes/no/' -- sh -c 'echo junk >> other.txt'
 is "a test that dirties the tree by itself is refused before the mutation" "$rc" 22
@@ -134,6 +135,19 @@ kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 clean "KILL of the whole group mid-run"
 p "$W" rule.sh 's/yes/no/' -- sh test.sh
 is "KILL: the next run is not refused and catches the mutation" "$rc" 0
+# Oracle #771 r2 row 2: the KILLed run's throwaway worktree (holding the mutation) is gone after the next run
+is "KILL: the next run removes the killed run's worktree entry" "$(git -C "$W" worktree list --porcelain | grep -c '^worktree ')" 1
+is "KILL: and its scratch dir" "$(find "$TMP/cache" -maxdepth 1 -name 'perturb.*' | wc -l)" 0
+# a live run's scratch is never taken: a dir whose owner pid is alive stays
+fresh; rm -f "$TMP/child"
+setsid bash "$S" "$W" rule.sh 's/yes/no/' -- sh -c "grep -q yes rule.sh || { echo \$\$ > '$TMP/child'; sleep 300; }" > "$TMP/live.out" 2>&1 &
+pid=$!
+for _ in $(seq 200); do [ -s "$TMP/child" ] && break; sleep 0.05; done
+p "$W" rule.sh 's/yes/no/' -- sh test.sh
+is "a second run beside a live one still catches its mutation" "$rc" 0
+is "and the live run's worktree is still there" "$(git -C "$W" worktree list --porcelain | grep -c '^worktree ')" 2
+kill -TERM -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+is "the live run cleans up after itself" "$(find "$TMP/cache" -maxdepth 1 -name 'perturb.*' | wc -l)" 0
 
 # --- Oracle #771 row 4: an errexit inherited through SHELLOPTS must not turn a red into rc 1 (STILL GREEN)
 fresh; out=$(env SHELLOPTS=errexit timeout 60 bash "$S" "$W" rule.sh 's/yes/no/' -- sh test.sh 2>&1); rc=$?
@@ -143,6 +157,29 @@ is "SHELLOPTS=errexit: a caught mutation is still rc 0" "$rc" 0; has "and says R
 fresh; printf 'cfg\n' > "$W/local.cfg"; printf 'local.cfg\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
 p "$W" rule.sh 's/yes/no/' -- sh -c '[ -f local.cfg ] && sh test.sh'
 is "an ignored input the test reads is there: a red, not a baseline failure" "$rc" 0; is "and it is still there" "$(cat "$W/local.cfg")" cfg
+
+# --- Oracle #771 r2 row 1: an ignored path is LINKED, so the mutated run's writes there reach the real copy; say so
+fresh; mkdir -p "$W/out"; printf 'out/\n' > "$W/.gitignore"; git -C "$W" add .gitignore; git -C "$W" commit -qm ignore
+p "$W" rule.sh 's/yes/no/' -- sh -c 'sh rule.sh > out/r; sh test.sh'
+is "a test that writes an ignored dir: still a red" "$rc" 0
+has "and a NOTE names the real path it wrote" "$out" "out/r"
+has "and says it was not undone" "$out" "not undone"
+[[ "$out" == *"never written"* ]] && fail "the RED line still claims 'never written'" || pass "no 'never written' claim"
+fresh; p "$W" rule.sh 's/yes/no/' -- sh test.sh
+[[ "$out" == *NOTE* ]] && fail "a NOTE with no ignored write" || pass "CONTROL: no NOTE when nothing ignored was written"
+
+# --- Oracle #771 r2 row 3: a test argument that names the real tree by its absolute path would test the unmutated tree
+fresh; p "$W" rule.sh 's/yes/no/' -- sh "$W/test.sh"
+is "an absolute path into the real tree is refused, never a false STILL GREEN" "$rc" 22; has "and says why" "$out" "absolute path"
+is "and the test never ran" "$(runs)" 0
+fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "cd '$W' && sh test.sh"
+is "the real tree named inside a word is refused too" "$rc" 22
+fresh; p "$W/" rule.sh 's/yes/no/' -- sh "$W/test.sh"
+is "a trailing slash on the worktree does not hide it" "$rc" 22
+fresh; ln -sfn "$W" "$TMP/wl"; p "$TMP/wl" rule.sh 's/yes/no/' -- sh "$TMP/wl/test.sh"
+is "the worktree named through a symlink is refused under that spelling too" "$rc" 22; rm -f "$TMP/wl"
+mkdir -p "$TMP/w-other"; fresh; p "$W" rule.sh 's/yes/no/' -- sh -c "ls '$TMP/w-other' >/dev/null; sh test.sh"
+is "CONTROL: a sibling dir whose name starts like the worktree is not refused" "$rc" 0
 
 # --- stale bytecode (friction row 2026-12-14 22:50)
 fresh; p "$W" rule.sh 's/yes/no/' -- sh -c 'echo "$PYTHONDONTWRITEBYTECODE $PYTHONPYCACHEPREFIX" > "'"$TMP"'/env"; sh test.sh'

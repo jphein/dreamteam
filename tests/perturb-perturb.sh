@@ -58,6 +58,18 @@ m 'any directory accepted'          '= "$W" ] || refuse "$W is not the top' '= "
 m 'caller GIT_DIR used'             'unset $(git rev-parse --local-env-vars)' ':'
 m 'bytecode cache on'               'export PYTHONDONTWRITEBYTECODE=1' 'export PYTHONDONTWRITEBYTECODE=0'
 m 'separator not needed'            '[ "$4" = -- ] ||' 'true ||'
+# Oracle #771 r2: an absolute path into the real tree, a KILLed run's leftover, the NOTE for linked ignored writes
+m 'absolute path not refused'       'names_tree "$a" "$sp" && refuse' 'names_tree "$a" "$sp" && true'
+m 'only the resolved spelling'      'for sp in "$W" "$R2"; do' 'for sp in "$W"; do'
+m 'path end only at the end'        '[[ -z $c || ! $c =~ [A-Za-z0-9._-] ]] && return 0' '[[ -z $c ]] && return 0'
+m 'sibling prefix refused'          '[[ -z $c || ! $c =~ [A-Za-z0-9._-] ]] && return 0' 'return 0'
+m 'killed leftover kept'            'git worktree remove --force -- "$d/wt" >/dev/null 2>&1 && rm -rf -- "$d"' ':'
+m 'live run scratch taken'          'kill -0 "$o" 2>/dev/null && continue' ':'
+m 'owner pid not written'           'echo "$$" > "$T/pid" ||' 'true ||'
+m 'linked writes not named'         '-newer "$T/mark" -print' '-newer "$T/mark" -false'
+m 'mark after the mutated run'      ': > "$T/mark"
+run "$@"; rc=$?' 'run "$@"; rc=$?
+: > "$T/mark"'
 wait
 cat "$T"/*/verdict | sort
 red=$(cat "$T"/*/verdict | grep -c '^red: ')
