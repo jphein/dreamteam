@@ -1,0 +1,65 @@
+"""test-foreign-uid chown-test: gives the caller's own regular file to nobody, or to root with mode 0666.
+Run only by the tool, as root: python3 -I -S chown-test.py CALLER_UID CALLER_HOME TARGET_UID MODE PATH, where MODE is
+'-' (TARGET_UID 65534) or '666' (TARGET_UID 0). Every check is made again here. PATH is walked one part at a time from /
+and no part is followed through a symbolic link, so the file changed is the one the string names."""
+import os
+import re
+import stat
+import sys
+
+
+def no(msg):
+    sys.stderr.write(f"test-foreign-uid: refused: {msg}\n")
+    sys.exit(2)
+
+
+def main(argv):
+    if len(argv) != 5:
+        no("chown-test: wrong arguments")
+    caller, home, target, mode, path = argv
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", caller):
+        no("chown-test: bad caller uid")
+    caller = int(caller)
+    if (target, mode) not in (("65534", "-"), ("0", "666")):
+        no("chown-test: the target is nobody, or root with mode 666")
+    target = int(target)
+    if not home.startswith("/") or "\0" in home or "\0" in path:
+        no("chown-test: bad home or PATH")
+    if not path.startswith("/"):
+        no("PATH must be absolute")
+    parts = path.split("/")[1:]
+    if any(p in ("", ".", "..") for p in parts):
+        no("PATH has an empty, . or .. part")
+    roots = ["/var/tmp/", f"/run/user/{caller}/", home.rstrip("/") + "/.cache/"]
+    if not any(path.startswith(r) and len(path) > len(r) for r in roots):
+        no("PATH is not under /var/tmp/, /run/user/<caller uid>/ or <caller home>/.cache/")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for p in parts[:-1]:
+            nfd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=fd)
+    except OSError as e:
+        no(f"PATH cannot be opened without following a link: {e.strerror}")
+    finally:
+        os.close(fd)
+    st = os.fstat(f)
+    if not stat.S_ISREG(st.st_mode):
+        no("PATH is not a regular file")
+    if st.st_uid != caller:
+        no("PATH is not the caller's own file")
+    if st.st_nlink != 1:
+        no("PATH has more than one link")
+    try:
+        os.fchown(f, target, -1)
+        if mode == "666":
+            os.fchmod(f, 0o666)
+    except OSError as e:
+        sys.stderr.write(f"test-foreign-uid: chown-test failed: {e.strerror}\n")
+        sys.exit(1)
+    print(target)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

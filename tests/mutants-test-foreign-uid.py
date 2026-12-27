@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Mutation table for scripts/test-foreign-uid (tests/perturb-test-foreign-uid.sh).
+Each row: name, the file it changes (tool = test-foreign-uid, py = chown-test.py), old text, new text.
+usage: mutants-test-foreign-uid.py list | file IDX | apply IDX SRC DST   (apply exits 3 when the old text is not found exactly once)"""
+import sys
+
+UUID_RE = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+M = [
+    ("F1-no-root-check", "tool", '[ "$NEED_ROOT" = 0 ] || [ "$EUID" = 0 ] || no', 'true || no'),
+    ("F2-any-account", "tool", 'case $1 in nobody|root) ;; *) no', 'case $1 in *) ;; nobody|root) no'),
+    ("F3-low-port", "tool", '10#$1 >= 1024', '10#$1 >= 1'),
+    ("F4-leading-zero-port", "tool", '[[ $1 =~ ^[1-9][0-9]{3,4}$ ]] && (( 10#$1', '[[ $1 =~ ^[0-9]{4,5}$ ]] && (( 10#$1'),
+    ("F5-upper-case-uuid", "tool", UUID_RE, UUID_RE.replace("a-f", "a-fA-F")),
+    ("F6-long-hold", "tool", '(( $1 <= 60 ))', '(( $1 <= 99 ))'),
+    ("F7-new-privs", "tool", ' --clear-groups --no-new-privs --)', ' --clear-groups --)'),
+    ("F8-keeps-groups", "tool", ' --clear-groups --no-new-privs --)', ' --no-new-privs --)'),
+    ("F9-keeps-env", "tool", 'trusted "$SETPRIV"; exec -c "${DROP[@]}" "$ID" -u', 'trusted "$SETPRIV"; exec "${DROP[@]}" "$ID" -u'),
+    ("F10-trust-mode-off", "tool", '(( (8#$a & 8#022) == 0 ))', 'true'),
+    ("F11-trust-owner-off", "tool", '[ "$u" = 0 ] || [ "$u" = "$OWNER_UID" ] ||', 'true ||'),
+    ("F12-trust-resolved-only", "tool", 'for d in "$p" "$r"; do', 'for d in "$r"; do'),
+    ("F13-send-exit-as-root", "tool", '[ "$acct" = nobody ] || no "send-exit', 'true || no "send-exit'),
+    ("F14-listen-as-root", "tool", '[ "$acct" = nobody ] || no "listen', 'true || no "listen'),
+    ("F15-hold-as-root", "tool", '[ "$1" = nobody ] || no "hold runs', 'true || no "hold runs'),
+    ("F16-release-any-user", "tool", '"$PKILL" -u "$NOBODY" -f', '"$PKILL" -f'),
+    ("F17-chown-root-no-mode", "tool", '[ "$1" = nobody ] || { account "$1"; no "chown-test root takes --mode 666"; }; target=$NOBODY',
+     'account "$1"; target=$NOBODY'),
+    ("F18-caller-root", "tool", '^[1-9][0-9]{0,9}$ ]] || no "chown-test needs', '^[0-9]{1,10}$ ]] || no "chown-test needs'),
+    ("F19-any-node-job", "tool", '*) no "no node job', '*) : "no node job'),
+    ("P1-second-link-ok", "py", "if st.st_nlink != 1:", "if False:"),
+    ("P2-any-owner", "py", "if st.st_uid != caller:", "if False:"),
+    ("P3-not-regular-ok", "py", "if not stat.S_ISREG(st.st_mode):", "if False:"),
+    ("P4-dirs-followed", "py", "os.O_DIRECTORY | os.O_NOFOLLOW |", "os.O_DIRECTORY |"),
+    ("P5-file-followed", "py", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
+    ("P6-dot-parts-ok", "py", 'if any(p in ("", ".", "..") for p in parts):', "if False:"),
+    ("P7-any-root", "py", 'roots = ["/var/tmp/",', 'roots = ["/",'),
+]
+if __name__ == "__main__":
+    if sys.argv[1] == "list":
+        for n, _, _, _ in M:
+            print(n)
+        sys.exit(0)
+    if sys.argv[1] == "file":
+        print(M[int(sys.argv[2])][1])
+        sys.exit(0)
+    i, src, dst = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+    n, _, old, new = M[i]
+    s = open(src).read()
+    if s.count(old) != 1:
+        print(f"{n}: old text found {s.count(old)} times")
+        sys.exit(3)
+    open(dst, "w").write(s.replace(old, new))

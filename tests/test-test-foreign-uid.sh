@@ -11,9 +11,9 @@
 #   only nobody's tagged processes;
 # - chown-test refuses every PATH it must not touch, and reaches fchown (EPERM for a non-root caller) for one it may;
 # - install.sh: a dry run changes nothing, --commit refuses without root, and --check reports a missing install.
-# FOREIGN_UID_TOOL runs these cases against another copy of the tool (the perturbation run).
+# FOREIGN_UID_TOOL and FOREIGN_UID_LIB run these cases against another copy of the tool or its scripts (tests/perturb-test-foreign-uid.sh).
 set -uo pipefail
-R="$(cd "$(dirname "$0")/.." && pwd)"; SRC="$R/scripts/test-foreign-uid"; TOOL_SRC="${FOREIGN_UID_TOOL:-$SRC/test-foreign-uid}"
+R="$(cd "$(dirname "$0")/.." && pwd)"; SRC="$R/scripts/test-foreign-uid"; TOOL_SRC="${FOREIGN_UID_TOOL:-$SRC/test-foreign-uid}"; LIBSRC="${FOREIGN_UID_LIB:-$SRC}"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
@@ -30,7 +30,7 @@ trap cleanup EXIT
 mkdir -p "$T/lib" "$T/bin" "$T/d"
 chmod 755 "$T/lib" "$T/bin"
 if [ ! -f "$TOOL_SRC" ]; then echo "FAIL: no tool at $TOOL_SRC"; exit 1; fi
-for f in post.cjs send-exit.cjs listen.cjs hold.sh chown-test.py; do cp "$SRC/$f" "$T/lib/$f" 2>/dev/null && chmod 644 "$T/lib/$f"; done
+for f in post.cjs send-exit.cjs listen.cjs hold.sh chown-test.py; do cp "$LIBSRC/$f" "$T/lib/$f" 2>/dev/null && chmod 644 "$T/lib/$f"; done
 cat > "$T/bin/setpriv" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> $T/setpriv.log
@@ -171,6 +171,9 @@ reset; out=$("$T/tool2" node root post "$P" 2>&1); rc=$?
 sed -e 's|^OWNER_UID=.*|OWNER_UID=0|' "$TOOL" > "$T/tool3"; chmod 755 "$T/tool3"
 reset; out=$("$T/tool3" node nobody post "$P" 2>&1); rc=$?
 [ "$rc" = 3 ] && grep -q "is owned by uid $ME, not root" <<<"$out" && ran_nothing && ok "trust: a file not owned by root is refused (3)" || bad "trust owner: rc=$rc $out"
+mkdir "$T/open"; chmod 777 "$T/open"; ln -s "$T/lib" "$T/open/lib"; sed -e "s|^LIB=.*|LIB=$T/open/lib|" "$TOOL" > "$T/tool5"; chmod 755 "$T/tool5"
+reset; out=$("$T/tool5" node nobody post "$P" 2>&1); rc=$?
+[ "$rc" = 3 ] && grep -q "not trusted: $T/open is writable by group or others" <<<"$out" && ran_nothing && ok "trust: a lib reached through a directory others can write is refused, though its target is trusted" || bad "trust named path: rc=$rc $out"
 # --- not root
 sed -e 's|^NEED_ROOT=.*|NEED_ROOT=1|' "$TOOL" > "$T/tool4"; chmod 755 "$T/tool4"
 reset; out=$("$T/tool4" probe nobody 2>&1); rc=$?
