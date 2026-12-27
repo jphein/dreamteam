@@ -220,6 +220,14 @@ def note(why):
     sys.exit(0)
 d = os.path.dirname(f)
 os.makedirs(d, mode=0o700, exist_ok=True)
+if not os.path.lexists(f):   # the suffix is computed by Claude Code; a later version may name the store otherwise
+    base = os.path.basename(f)
+    others = sorted(n for n in os.listdir(d) if n.startswith("cc-plugin-diff_builtin-") and n.endswith(".json") and n != base)
+    if len(others) == 1:
+        print("lane-launch-lib: diff panel store %s is missing; the one other store %s is used" % (f, others[0]), file=sys.stderr)
+        f = os.path.join(d, others[0])
+    elif others:
+        print("lane-launch-lib: diff panel store %s is missing and %d other stores exist (%s); the named one is created" % (f, len(others), ", ".join(others)), file=sys.stderr)
 data = {}
 try:
     st = os.lstat(f)

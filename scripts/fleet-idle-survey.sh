@@ -44,7 +44,7 @@ pane_line() {
 survey_local() {
   local s
   for s in $(tmux list-sessions -F '#S' 2>/dev/null); do
-    tmux capture-pane -p -e -t "$s" 2>/dev/null | pane_line "$1" "$s"
+    tmux capture-pane -p -e -t "=$s:" 2>/dev/null | pane_line "$1" "$s"   # =NAME: is the exact session, never a window
   done
 }
 

@@ -3,8 +3,9 @@
 # lane starts, the host's store of Claude Code's builtin diff plugin says {"open": false}, so the plugin never opens its
 # side panel by itself (openOnFirstEdit: stored preference not false, fullscreen, 144+ columns). While that panel was
 # open a lane pane read every key and dropped it (gpu0, gpu1, exchange, 12-27). Cases: a missing store is created; open
-# true becomes false and other keys stay; open false is left untouched (same bytes, same mtime); a symlink, a file of
-# someone else's mode or a malformed file is never written (one stderr note) and never the launch's result; launch()
+# true becomes false and other keys stay; open false is left untouched (same bytes, same mtime); a symlink or a malformed
+# file is never written (one stderr note) and never the launch's result (a file owned by another uid is refused too,
+# but making one needs root, so no case here pins that clause: Oracle L1 on dreamteam 801); launch()
 # calls it before the tmux session starts, so lane-relaunch gets it too.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
