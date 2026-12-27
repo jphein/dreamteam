@@ -21,6 +21,9 @@ Redaction (contract "Redaction"): every pane line goes through gitleaks 8.30.1's
 read, no line is judged: every line is dropped and `redaction_error` says why.
 
 Usage: hearth_collect.py [--host NAME] [--no-lanes] [--map SESSION=ID:MAILBOX ...]
+Which gitleaks (Flow 4e34f033): gitleaks_cmd(), shared with tests/test-hearth-feed.sh. mise on PATH, else ~/.local/bin/mise
+(each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on PATH whose `version` prints 8.30.1; else no pass
+runs and `redaction_error` names why (a source build that prints no version is not taken for 8.30.1).
 Seams for the tests (never set in production): HEARTH_TMUX, HEARTH_SYSTEMCTL, HEARTH_GITLEAKS (a command line),
 HEARTH_MAILDIR, HEARTH_CACHE (heavy-run lock dir), HEARTH_PROC, HEARTH_RAVEN (a command line).
 """
@@ -28,6 +31,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -61,6 +65,37 @@ def run(cmd, timeout=4, data=None):
 
 def tool(env, default):
     return shlex.split(os.environ.get(env, default))
+
+
+GITLEAKS_VERSION = "8.30.1"
+
+
+def gitleaks_cmd(home=None, path=None):
+    """-> (argv, None) for gitleaks 8.30.1, or (None, why). The ONE resolver: the collector and its test both use it.
+    HEARTH_GITLEAKS (a seam), else mise on `path`, else <home>/.local/bin/mise, each as `mise exec gitleaks@8.30.1 --
+    gitleaks`; else a gitleaks on `path` whose `version` prints 8.30.1 (a leading v allowed)."""
+    if os.environ.get("HEARTH_GITLEAKS"):
+        return shlex.split(os.environ["HEARTH_GITLEAKS"]), None
+    home = os.path.expanduser("~") if home is None else home
+    path = os.environ.get("PATH", "") if path is None else path
+    pin = ["exec", f"gitleaks@{GITLEAKS_VERSION}", "--", "gitleaks"]
+    mise = shutil.which("mise", path=path)
+    if mise:
+        return [mise] + pin, None
+    local = os.path.join(home, ".local/bin/mise")
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return [local] + pin, None
+    gl = shutil.which("gitleaks", path=path)
+    if not gl:
+        return None, f"no mise on PATH or at {local}, and no gitleaks on PATH"
+    try:
+        rc, out, _ = run([gl, "version"], timeout=4)
+        said = out.strip().splitlines()[0].strip() if out.strip() else ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"no mise on PATH or at {local}; {gl} version failed ({type(e).__name__})"
+    if rc == 0 and said.lstrip("v") == GITLEAKS_VERSION:
+        return [gl], None
+    return None, f"no mise on PATH or at {local}; {gl} version says '{said[:60]}', not {GITLEAKS_VERSION}"
 
 
 def iso(ts: str):
@@ -152,7 +187,10 @@ def redact(texts):
     if not texts:
         return [], 0, None
     clean = [t.replace("\n", " ") for t in texts]
-    cmd = tool("HEARTH_GITLEAKS", os.path.expanduser("~/.local/bin/mise") + " exec gitleaks@8.30.1 -- gitleaks") + [
+    gl, why = gitleaks_cmd()
+    if gl is None:
+        return [None] * len(texts), 0, f"redaction pass failed (no gitleaks {GITLEAKS_VERSION}: {why}); lines dropped"
+    cmd = gl + [
         "stdin", "--no-banner", "--log-level", "error", "--report-format", "json", "--report-path", "/dev/stdout",
         "--exit-code", "0"]
     try:

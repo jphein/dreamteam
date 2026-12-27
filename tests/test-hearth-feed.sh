@@ -15,7 +15,14 @@ is() { [ "$2" = "$3" ] && ok || bad "$1: got '$2', want '$3'"; }
 T=$(mktemp -d -p "${TMPDIR:-/tmp}" hearth.XXXXXX) || { echo "FAIL: no temp dir"; exit 1; }
 trap 'rm -rf -- "$T"' EXIT
 REALHOME=${DREAMTEAM_REAL_HOME:-$HOME}
-GL="$REALHOME/.local/bin/mise exec gitleaks@8.30.1 -- gitleaks"
+# the pinned gitleaks through the collector's own resolver (hearth_collect.gitleaks_cmd), from the REAL home: run.sh points
+# HOME at a private dir. None here is a FAIL with its reason; the redaction rows below then fail with it (lines dropped).
+GLWHY=$(env -u HEARTH_GITLEAKS python3 -I -c 'import shlex, sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+c, why = h.gitleaks_cmd(home=sys.argv[2]); print(shlex.join(c) if c else "NONE: " + why)' "$ROOT/scripts/hearth" "$REALHOME" 2>&1 | tail -n 1)
+case "$GLWHY" in
+  NONE:*|'') GL=false; bad "no gitleaks 8.30.1 on $(hostname -s): ${GLWHY#NONE: } (install mise, or gitleaks 8.30.1 on PATH)" ;;
+  *) GL=$GLWHY ;;
+esac
 E=$'\033'
 TOKEN="ghp_""aB3dEfGh1JkLmN0pQrStUvWxYz0123456789"     # a fake token in gitleaks' github-pat shape
 
