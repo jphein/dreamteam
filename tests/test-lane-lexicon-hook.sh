@@ -53,7 +53,8 @@ lexrepo "$H/Projects/clone-d"
 lexrepo "$H/work/kept"; printf '#!/bin/sh\necho mine\n' > "$H/work/kept/.git/hooks/pre-commit"; chmod +x "$H/work/kept/.git/hooks/pre-commit"
 cp "$H/work/kept/.git/hooks/pre-commit" "$T/kept.orig"
 lexrepo "$H/work/hp"; git -C "$H/work/hp" config core.hooksPath .githooks
-lexrepo "$T/elsewhere/main-e"; g -C "$T/elsewhere/main-e" worktree add -q -b wtb "$H/work/wt-c"
+lexrepo "$H/Projects/a/b/main-e"; g -C "$H/Projects/a/b/main-e" worktree add -q -b wtb "$H/work/wt-c"   # main clone 3 deep under a listed root
+lexrepo "$T/elsewhere/main-x"; g -C "$T/elsewhere/main-x" worktree add -q -b wtx "$H/work/wt-x"   # main clone outside the start dir and every root
 lexrepo "$T/start/clone-s"               # the lane's own start dir, outside every root
 lexrepo "$H/other-root/clone-f"          # under a root that is not in the default list
 lexrepo "$H/work/a/b/deep"               # three levels: outside the scan
@@ -69,7 +70,9 @@ ROOTS="$H/work $H/Projects" go "$T/start/clone-s"
 for r in "$H/work/group/clone-b" "$H/work/clone-a" "$H/Projects/clone-d" "$T/start/clone-s"; do
   installed "$r" && ok "installed ($WANT): ${r#"$T"/}" || bad "not installed: ${r#"$T"/} [$(ls -l "$r/.git/hooks/pre-commit" 2>&1)]"
 done
-installed "$T/elsewhere/main-e" && ok "a worktree under a root: installed in its main clone's common hooks dir" || bad "worktree common dir [$(ls -l "$T/elsewhere/main-e/.git/hooks/pre-commit" 2>&1)]"
+installed "$H/Projects/a/b/main-e" && ok "a worktree under a root, its main clone under a listed root: installed in the common hooks dir" || bad "worktree common dir [$(ls -l "$H/Projects/a/b/main-e/.git/hooks/pre-commit" 2>&1)]"
+[ ! -e "$T/elsewhere/main-x/.git/hooks/pre-commit" ] && [ ! -L "$T/elsewhere/main-x/.git/hooks/pre-commit" ] && ok "a worktree under a root, its main clone outside the start dir and every root: no link there" || bad "worktree wrote into an unlisted main clone [$(ls -l "$T/elsewhere/main-x/.git/hooks/pre-commit" 2>&1)]"
+grep -q "worktree.*work/wt-x.*left out" "$T/err" && ok "... and reported" || bad "unlisted main clone not reported [$(cat "$T/err")]"
 cmp -s "$H/work/kept/.git/hooks/pre-commit" "$T/kept.orig" && [ ! -L "$H/work/kept/.git/hooks/pre-commit" ] && ok "an existing pre-commit is kept byte for byte" || bad "existing pre-commit changed"
 grep -q "kept.*work/kept" "$T/err" && ok "... and reported" || bad "kept not reported [$(cat "$T/err")]"
 [ ! -e "$H/work/hp/.git/hooks/pre-commit" ] && [ ! -e "$H/work/hp/.githooks/pre-commit" ] && ok "core.hooksPath set: nothing written" || bad "hooksPath repo touched"
@@ -146,6 +149,24 @@ for r in "$H/work/own-u" "$H/work/grp/own-w" "$H/Projects/own-v"; do
   [ ! -e "$r/.git/hooks/pre-commit" ] && [ ! -L "$r/.git/hooks/pre-commit" ] && ok "roots unset: no link in ${r#"$H"/}" || bad "roots unset: linked into ${r#"$H"/} [$(ls -l "$r/.git/hooks/pre-commit" 2>&1)]"
 done
 grep -q 'own-[uvw]' "$T/err" && bad "roots unset: a note names a clone outside the start dir [$(cat "$T/err")]" || ok "roots unset: no note about any other clone"
+
+# 11 a lane started in a git WORKTREE whose main clone lies outside the start dir (the Oracle's W1, 2026-12-27): the
+#    hooks dir git reads is the main clone's, another clone, so nothing is linked and a note says why; when the main
+#    clone is the start dir or under it, the worktree still installs there
+lexrepo "$H/Projects/lexmain"; g -C "$H/Projects/lexmain" worktree add -q -b lane "$T/srv/wt/lex-lane"
+go "$T/srv/wt/lex-lane"
+[ "$RC" = 0 ] && [ ! -e "$H/Projects/lexmain/.git/hooks/pre-commit" ] && [ ! -L "$H/Projects/lexmain/.git/hooks/pre-commit" ] && ok "started in a worktree: no link in its main clone" || bad "worktree start linked the main clone [rc=$RC $(ls -l "$H/Projects/lexmain/.git/hooks/pre-commit" 2>&1)]"
+grep -q "worktree.*srv/wt/lex-lane.*left out" "$T/err" && ok "... and reported" || bad "worktree start not reported [$(cat "$T/err")]"
+mkdir -p "$T/nest/r"; lexrepo "$T/nest/m"; g -C "$T/nest/m" worktree add -q -b nested "$T/nest/r/wt"
+ROOTS="$T/nest/r" go "$T/nest"
+installed "$T/nest/m" && ok "a worktree whose main clone is under the start dir: installed there" || bad "nested main clone [$(cat "$T/err")]"
+
+# 12 LANE_LEXICON_ROOTS is a blank-separated list of literal paths: a glob character is not expanded (a root names one
+#    dir), so a root with * reaches only the dir of that exact name (spaces separate roots; ~ is not expanded)
+lexrepo "$H/lit*/clone-l"; lexrepo "$H/lit-x/clone-x"
+ROOTS="$H/lit*" go "$T/plain-nogit"
+installed "$H/lit*/clone-l" && ok "a root with a glob character: the dir of that exact name is scanned" || bad "literal glob-named root [$(cat "$T/err")]"
+[ ! -e "$H/lit-x/clone-x/.git/hooks/pre-commit" ] && [ ! -L "$H/lit-x/clone-x/.git/hooks/pre-commit" ] && ok "... and it is not expanded into other dirs" || bad "a root with a glob character expanded into lit-x [$(cat "$T/err")]"
 
 echo "test-lane-lexicon-hook: $pass passed, $fail failed"
 [ "$fail" = 0 ]
