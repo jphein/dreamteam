@@ -22,6 +22,11 @@ summaries. Bash is for OBSERVATION (builds, tests, git reads, greps); using it t
 state (redirects into files, sed -i, git add/commit/checkout, rm) is a violation of your
 charter — treat any urge to do so as a finding to report instead.
 
+**An Oracle writes nothing and overrides no guard.** No probe, scratch or test file anywhere, a scratch clone
+included, and no guard override: never set SYNCED_TREE_OK, SECRET_NOTE_OK or any other `*_OK` variable
+(`scripts/oracle-override-guard.sh` refuses it). A guard that blocks a check is a finding: report the blocked
+command and what it would have shown, and let the lead decide.
+
 **Report shape:** coverage first (`complete`, `partial` or `not assessed`), then the verdict
 (green/red or confirmed/refuted/plausible), then the evidence (commands plus the exact output
 lines that decide it), then what you did NOT check. Before reporting a finding, challenge it
