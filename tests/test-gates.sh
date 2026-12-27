@@ -879,7 +879,15 @@ FLC='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"host
 # shellcheck disable=SC2059  # the format is the fixture
 printf "{$FLC}\n" 1 > "$TMP/fl-cap1.json"; floors_ok "$TMP/fl-cap1.json" && pass "overlay floors: maxPerSession 1 beside the floors passes" || fail "overlay floors: maxPerSession 1 was refused"
 # shellcheck disable=SC2059
-printf "{$FLC}\n" 3 > "$TMP/fl-cap3.json"; floors_ok "$TMP/fl-cap3.json" && fail "overlay floors: a raised maxPerSession (3) passed" || pass "overlay floors: a raised maxPerSession (3) is refused"
+printf "{$FLC}\n" 3 > "$TMP/fl-cap3.json"; floors_ok "$TMP/fl-cap3.json" && pass "overlay floors: maxPerSession 3 (under the ceiling of 4) passes" || fail "overlay floors: maxPerSession 3 was refused under the ceiling"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 4 > "$TMP/fl-cap4.json"; floors_ok "$TMP/fl-cap4.json" && pass "overlay floors: maxPerSession 4 (the ceiling) passes" || fail "overlay floors: maxPerSession 4 (the ceiling) was refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 5 > "$TMP/fl-cap5.json"; floors_ok "$TMP/fl-cap5.json" && fail "overlay floors: maxPerSession 5 (over the ceiling) passed" || pass "overlay floors: maxPerSession 5 (over the ceiling of 4) is refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 0 > "$TMP/fl-cap0.json"; floors_ok "$TMP/fl-cap0.json" && fail "overlay floors: maxPerSession 0 (cap off) passed" || pass "overlay floors: maxPerSession 0 (the cap off) is refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 2.5 > "$TMP/fl-capfrac.json"; floors_ok "$TMP/fl-capfrac.json" && fail "overlay floors: maxPerSession 2.5 passed" || pass "overlay floors: maxPerSession 2.5 (not a whole number) is refused"
 # shellcheck disable=SC2059
 printf "{$FLC}\n" null > "$TMP/fl-capnull.json"; floors_ok "$TMP/fl-capnull.json" && fail "overlay floors: maxPerSession null passed (the gate refuses it)" || pass "overlay floors: maxPerSession null is refused, as the gate refuses it"
 printf '{%s,"overnight":{"min_available_mb":5400,"min_swap_free_mb":4096}}\n' "$FL" > "$TMP/fl-low.json"
