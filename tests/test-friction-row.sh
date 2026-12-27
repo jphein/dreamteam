@@ -96,7 +96,7 @@ base; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -n 1 "$T/fx/file")" = "$ROW" ] && ok "three arguments: one dated row is the file's last line" || bad "row: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
 head -n 5 "$T/fx/file" | cmp -s - "$T/fx/base" && [ "$(wc -l < "$T/fx/file")" = 6 ] && ok "main's content is kept byte for byte, one line added" || bad "base changed: $(wc -l < "$T/fx/file") lines"
 [ "$(puts)" = 1 ] && [ "$(cat "$T/fx/branch")" = main ] && ok "exactly one PUT, on main" || bad "puts=$(puts) branch=$(cat "$T/fx/branch" 2>/dev/null)"
-[ "$(cat "$T/fx/message")" = "docs(friction): one row from example-lane (the tool)" ] && ok "the commit message names the lane and the tool" || bad "message: [$(cat "$T/fx/message")]"
+[ "$(cat "$T/fx/message")" = "docs(friction): one row (the tool)" ] && ok "the commit message names the tool and no lane" || bad "message: [$(cat "$T/fx/message")]"
 grep -q 'as 1234567 ' "$T/out" && grep -q 'never append to the synced copy' "$T/out" && ok "the answer names the commit and says where rows never go" || bad "out: [$(cat "$T/out")]"
 [ -z "$(ls -A "$T/run")" ] && ok "the scratch directory is gone afterwards" || bad "left in the runtime dir: $(ls -A "$T/run")"
 
@@ -129,7 +129,7 @@ base; run "the tool" "it blocked a read" "open"; run "the tool" "it blocked a re
 base; printf '%s\n\n%s\n' '| 2026-12-01 | tool one | first | open |' '| 2026-12-01 | tool two | second | fixed |' > "$T/rows.md"
 run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 0 ] && [ "$(tail -n 2 "$T/fx/file" | head -1)" = '| 2026-12-01 | tool one | first | open |' ] && [ "$(tail -n 1 "$T/fx/file")" = '| 2026-12-01 | tool two | second | fixed |' ] && [ "$(wc -l < "$T/fx/file")" = 7 ] && ok "a row file: its rows in order, blank lines dropped" || bad "row file: rc=$rc $(tail -n 3 "$T/fx/file")"
-[ "$(cat "$T/fx/message")" = "docs(friction): 2 rows from example-lane (from a row file)" ] && ok "…and the message counts them" || bad "message: [$(cat "$T/fx/message")]"
+[ "$(cat "$T/fx/message")" = "docs(friction): 2 rows (from a row file)" ] && ok "…and the message counts them" || bad "message: [$(cat "$T/fx/message")]"
 base; printf '%s\nnot a row\n' '| 2026-12-01 | tool | what | open |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?
 [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'line 2' "$T/err" && ok "a line that is not a whole table row: refused (22) naming the line, nothing sent" || bad "bad row file: rc=$rc err=[$(cat "$T/err")]"
 base; printf '%s\n' '| 2026-12-01 | tool | only three cells |' > "$T/rows.md"; run --row-file "$T/rows.md"; rc=$?; [ "$rc" = 22 ] && ok "a row with fewer than four cells is refused" || bad "three cells: rc=$rc"
@@ -180,7 +180,7 @@ base; STUB_PUT=500 run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 3 ] && [ "$(puts)" = 1 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q '(HTTP 500)' "$T/err" && ! grep -q 'Server Error' "$T/err" && ok "a write refused for another reason: 3 at once (no retry), the HTTP status kept and nothing else of gh's text" || bad "put 500: rc=$rc puts=$(puts)"
 
 # 10. who
-base; WHO="" ASKWHO="ask-lane" run "the tool" "it blocked a read" "open"; [ "$(cat "$T/fx/message")" = "docs(friction): one row from ask-lane (the tool)" ] && ok "with no explicit name the lane is \$ASK_WHO" || bad "who: [$(cat "$T/fx/message" 2>/dev/null)]"
+base; WHO="" ASKWHO="ask-lane" run "the tool" "it blocked a read" "open"; [ "$(cat "$T/fx/message")" = "docs(friction): one row (the tool)" ] && ok "with no explicit name (\$ASK_WHO) the commit message still names no lane" || bad "who: [$(cat "$T/fx/message" 2>/dev/null)]"
 # the commit message names the filer by the lane's own rule (one helper): no WHO is fleet, never the tmux session or
 # the hostname (the git log of this public repository is public too); a WHO that is not a lane name is refused (22).
 # Main's earlier rule reduced any name to plain characters ('ev il$(x)|name' -> evilxname); that is gone on purpose.
@@ -188,9 +188,9 @@ base; WHO='ev il$(x)|name' run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && grep -q 'not a lane name' "$T/err" && ok "a WHO that is not a lane name is refused for the commit name too (22, nothing sent; no reduction)" || bad "bad who message: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
 mkdir -p "$T/hn"; printf '#!/usr/bin/env bash\necho leaky-host.example.lan\n' > "$T/hn/hostname"; chmod +x "$T/hn/hostname"
 base; rm -f "$T/fx/message"; WHO="" ASKWHO="" XPATH="$T/hn" run "the tool" "it blocked a read" "open"; rc=$?
-[ "$rc" = 0 ] && [ "$(cat "$T/fx/message" 2>/dev/null)" = "docs(friction): one row from fleet (the tool)" ] && ok "no WHO: the commit message says fleet, never the host's name" || bad "message from host: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+[ "$rc" = 0 ] && [ "$(cat "$T/fx/message" 2>/dev/null)" = "docs(friction): one row (the tool)" ] && ok "no WHO: the commit message names no lane and never the host's name" || bad "message from host: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
 base; rm -f "$T/fx/message"; WHO="" ASKWHO="" XPATH="$T/hn" run --closed "it misfired" "by design"; rc=$?
-[ "$rc" = 0 ] && [ "$(cat "$T/fx/message" 2>/dev/null)" = "docs(friction): closed one row from fleet" ] && ok "…and so does a mark's commit (--closed)" || bad "closed message from host: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+[ "$rc" = 0 ] && [ "$(cat "$T/fx/message" 2>/dev/null)" = "docs(friction): closed one row" ] && ok "…and so does a mark's commit (--closed)" || bad "closed message from host: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
 base; WHO="Some.Host" run --closed "it misfired" "by design"; rc=$?
 [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && cmp -s "$T/fx/file" "$T/fx/base" && ok "a mark with a WHO that is not a lane name: 22, nothing sent" || bad "closed bad who: rc=$rc"
 
@@ -209,7 +209,7 @@ commit_json() { jq -n --arg f "${2:-docs/TOOLING-FRICTION.md}" --arg p "$1" '{sh
 sbase; run --shipped "it blocked a read" abc1234; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$SDONE" ] && ok "--shipped by key: the row's fix cell gains 'fixed: <sha> <date>'" || bad "shipped key: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
 { sed 6d "$T/fx/file"; } | cmp -s - <(sed 6d "$T/fx/base") && [ "$(wc -l < "$T/fx/file")" = "$(wc -l < "$T/fx/base")" ] && ok "…every other line kept byte for byte" || bad "shipped changed other lines"
-[ "$(puts)" = 1 ] && [ "$(cat "$T/fx/message")" = "docs(friction): shipped abc1234 for one row from example-lane" ] && grep -q 'as 1234567 ' "$T/out" && ok "…one PUT, the message names the fix and the lane" || bad "shipped put/msg: puts=$(puts) msg=[$(cat "$T/fx/message" 2>/dev/null)] out=[$(cat "$T/out")]"
+[ "$(puts)" = 1 ] && [ "$(cat "$T/fx/message")" = "docs(friction): shipped abc1234 for one row" ] && grep -q 'as 1234567 ' "$T/out" && ok "…one PUT, the message names the fix and no lane" || bad "shipped put/msg: puts=$(puts) msg=[$(cat "$T/fx/message" 2>/dev/null)] out=[$(cat "$T/out")]"
 sbase; commit_json $'@@ -6,0 +7 @@\n+| 2026-12-02 | the tool | it blocked a read | open |'; run --shipped 685f6b1 jphein/claude-config@deadbeef1; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; fixed: jphein/claude-config@deadbeef1 2026-12-01 |' ] && grep -q 'commits/685f6b1' "$T/fx/calls" && ok "--shipped by the commit that added the row, a fix in another repo (owner/repo@sha)" || bad "shipped sha: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
 sbase; commit_json $'@@ -6,0 +7,2 @@\n+| 2026-12-02 | a | b | open |\n+| 2026-12-02 | c | d | open |'; run --shipped 685f6b1 abc1234; rc=$?
@@ -265,7 +265,7 @@ DONE6='| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-20 lane-
 sbase; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$DONE6" ] && ok "--dated by key: the row's fix cell gains 'due: <date> <owner>'" || bad "dated key: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
 { sed 6d "$T/fx/file"; } | cmp -s - <(sed 6d "$T/fx/base") && [ "$(wc -l < "$T/fx/file")" = "$(wc -l < "$T/fx/base")" ] && ok "…every other line kept byte for byte" || bad "dated changed other lines"
-[ "$(puts)" = 1 ] && [ "$(cat "$T/fx/message")" = "docs(friction): due 2026-12-20 lane-a for one row from example-lane" ] && grep -q 'the due mark on main' "$T/out" && ok "…one PUT, the message names the date, the owner and the lane" || bad "dated put/msg: puts=$(puts) msg=[$(cat "$T/fx/message" 2>/dev/null)] out=[$(cat "$T/out")]"
+[ "$(puts)" = 1 ] && [ "$(cat "$T/fx/message")" = "docs(friction): due 2026-12-20 for one row" ] && grep -q 'the due mark on main' "$T/out" && ok "…one PUT, the message names the date and no lane (neither the owner nor the filer)" || bad "dated put/msg: puts=$(puts) msg=[$(cat "$T/fx/message" 2>/dev/null)] out=[$(cat "$T/out")]"
 sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-24 lane-b; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-24 lane-b |' ] && ok "re-dating REPLACES the due mark (one mark, the new date and owner)" || bad "redate: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
 sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?
@@ -312,7 +312,7 @@ sbase; run --dated "" 2026-12-20 lane-a; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/
 CDONE='| 2026-12-02 | the tool | it blocked a read | open; closed: by design, no change 2026-12-01 |'
 sbase; run --closed "it blocked a read" 'by design, no change'; rc=$?
 [ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$CDONE" ] && [ "$(puts)" = 1 ] && ok "--closed: the fix cell gains 'closed: <reason> <today>'" || bad "closed: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
-{ sed 6d "$T/fx/file"; } | cmp -s - <(sed 6d "$T/fx/base") && [ "$(cat "$T/fx/message")" = "docs(friction): closed one row from example-lane" ] && ok "…every other line kept, the message names the lane" || bad "closed msg: [$(cat "$T/fx/message" 2>/dev/null)]"
+{ sed 6d "$T/fx/file"; } | cmp -s - <(sed 6d "$T/fx/base") && [ "$(cat "$T/fx/message")" = "docs(friction): closed one row" ] && ok "…every other line kept, the message names no lane" || bad "closed msg: [$(cat "$T/fx/message" 2>/dev/null)]"
 sbase; run --closed "it blocked a read" '  by design  '; [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; closed: by design 2026-12-01 |' ] && ok "the reason is trimmed" || bad "closed trim: row=[$(sed -n 6p "$T/fx/file")]"
 sbase; run --closed "it blocked a read" 'by design'; run --closed "it blocked a read" 'again'; rc=$?
 [ "$rc" = 4 ] && [ "$(puts)" = 1 ] && [ "$(grep -c 'closed:' "$T/fx/file")" = 1 ] && ok "a row already closed: refused (4), one mark" || bad "double close: rc=$rc puts=$(puts)"
@@ -920,5 +920,17 @@ base; SCRUB="$T/none" run "the tool" "it misfired again" "open"; rc=$?
 base; run --closed "it misfired" "the quillhost lane fixed it"; rc=$?
 { [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'deny-list#4' "$T/err"; } && ok "19 a --closed reason with a deny-list hit: 22 before any call" || bad "19 closed: rc=$rc err=[$(cat "$T/err")]"
 base; run --lane-names-ok "why" --closed "it misfired" "the quillhost lane fixed it"; rc=$?; [ "$rc" = 22 ] && ok "19 --lane-names-ok with --closed: 22" || bad "19 ok+closed: rc=$rc"
+# the commit message (Sen 12-27 08:1x): it names no lane in any mode, and it goes through scrub-check too
+base; rm -f "$T/fx/scrub.saw"; run "the tool" "it misfired once" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(cat "$T/fx/scrub.saw" 2>/dev/null)" = "docs(friction): one row (the tool)" ]; } && ok "19 the commit message goes through scrub-check (the last text it saw)" || bad "19 msg scrub: rc=$rc saw=[$(cat "$T/fx/scrub.saw" 2>/dev/null)]"
+sbase; run --shipped "it blocked a read" "jphein/quillhost@deadbeef1"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'the commit message' "$T/err" && grep -q 'deny-list#4' "$T/err" && ! grep -qi quillhost "$T/err"; } && ok "19 a --shipped fix naming a deny-listed name: the commit message is refused (22), nothing sent" || bad "19 shipped msg: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+sbase; run --dated "it blocked a read" 2026-12-20 quillhost; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ! grep -qi quillhost "$T/fx/message"; } && ok "19 --dated: the owner (a lane) stays on the row, out of the commit message" || bad "19 dated owner: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)] err=[$(cat "$T/err")]"
+for m in "one row" "closed"; do
+  sbase; rm -f "$T/fx/message"
+  if [ "$m" = closed ]; then WHO=quillhost run --closed "it blocked a read" "by design"; else WHO=quillhost run "the tool" "it misfired twice" "open"; fi; rc=$?
+  { [ "$rc" = 0 ] && [ -s "$T/fx/message" ] && ! grep -qi quillhost "$T/fx/message"; } && ok "19 a filer's lane name never reaches the commit message ($m)" || bad "19 filer in msg ($m): rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
+done
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
