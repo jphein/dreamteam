@@ -82,7 +82,8 @@ is gone, left by a run that died between writing it and the rename aside, is rem
 What this keeps on purpose: a clone whose fix branch was squash-merged and deleted on the remote (its commits are
 not on the remote any more); a clone whose history was amended or rebased (the reflog holds the old commits).
 Ignored files (build output) in the clone's own tree are not looked at: these are the nightly's own fresh clones.
-In a linked worktree any ignored file keeps the clone (5b).
+In a linked worktree any ignored file keeps the clone (5b), except one under a tool-cache directory (REGENERABLE:
+__pycache__, .pytest_cache, .ruff_cache, .mypy_cache, .hypothesis, .venv, node_modules), which the next run rebuilds.
 A limit of rule 5b, stated plainly: it judges the worktrees as they are during the second judgment. Between that
 judgment and the rename into the quarantine nothing is locked (nothing in the fleet locks a clone or its worktrees),
 so a file a short-lived writer creates in an internal worktree there, or a `git worktree add` that links a new
@@ -465,6 +466,17 @@ def open_below(clone_fd, rel):
             os.close(cur)
 
 
+# Ignored entries that are only ever tool caches, rebuilt by the next run (#250 C): a linked worktree whose ignored
+# files all sit under one of these directory names does not keep its clone. Matched as a WHOLE path component, so
+# `pycache-notes/` is not one; an entry below such a directory (`.venv/bin/x`) is.
+REGENERABLE = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis", ".venv",
+                         "node_modules"})
+
+
+def regenerable(entry):
+    return any(part in REGENERABLE for part in entry.rstrip("/").split("/"))
+
+
 def tree_clean(path, *pre, ignored=False):
     """Rule 5's tree checks for one work tree, None or why not. `pre`: git options naming a linked worktree.
     `ignored`: an ignored file counts too (a linked worktree, rule 5b)."""
@@ -484,7 +496,7 @@ def tree_clean(path, *pre, ignored=False):
     entries = [e for e in out.split("\0") if e]
     if any(not e.startswith("!! ") for e in entries):
         return "uncommitted or untracked files"
-    if entries:
+    if any(not regenerable(e[3:]) for e in entries):
         return "ignored files (in a worktree they may be the only copy of its work)"
     rc, out = git(path, *pre, "ls-files", "-v", "-z")
     if rc != 0:
