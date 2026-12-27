@@ -11,6 +11,8 @@
 # that cannot source this file writes the same rule inline and names HEAVY_RUN_SHARD, which heavy-run looks for.
 HEAVY_RUN_SHARD_K=0
 heavy_run_shard_take() {
+  [ -z "${HEAVY_RUN_SHARD:-}" ] || [ "${BASH_SUBSHELL:-0}" = 0 ] || {   # a subshell's count is lost (#793 Oracle r1 note)
+    echo "heavy_run_shard_take: called in a subshell (BASH_SUBSHELL=$BASH_SUBSHELL); its count would be lost; the whole job stops" >&2; kill -TERM "$$" 2>/dev/null; exit 22; }
   HEAVY_RUN_SHARD_K=$((HEAVY_RUN_SHARD_K + 1))
   [ -n "${HEAVY_RUN_SHARD:-}" ] || return 0
   local re='^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$'

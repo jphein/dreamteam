@@ -112,5 +112,58 @@ out=$(HEAVY_RUN_SSH="$T/sb/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog" hr --
   && ok "--host passes --shard 2/5 over ssh; the far run takes M02 and M07" \
   || bad "host rc $rc out [$out] err [$(head -c 300 "$T/err")] ssh [$(tail -1 "$T/sshlog" 2>/dev/null | head -c 300)]"
 
+# 8. every record names the shard (#793 Oracle r1, comment 8129669618): the set is green only when each of 1/N .. N/N
+#    has its own exit 0, and a ticket that ended 75 or never ran must be visible in the records
+for i in 1 2 3; do
+  n=$(grep -c "^end=[^ ]* host=[^ ]* who=t-shard class=small shard=$i/3 queue=" "$T/jobs.log" 2>/dev/null)
+  [ "${n:-0}" -ge 1 ] && ok "the job record of shard $i/3 says shard=$i/3" || bad "no record names shard $i/3 [$(grep -c . "$T/jobs.log" 2>/dev/null) lines]"
+done
+grep -E '^end=' "$T/jobs.log" | grep -v ' shard=' | grep -q ' exit=0 cmd=bash .*perturb-fake' \
+  && ok "a run without --shard records no shard=" || bad "unsharded record [$(grep -v ' shard=' "$T/jobs.log" | tail -1 | head -c 200)]"
+cat > "$T/perturb-holder.sh" <<EOF
+. "$LIB"
+heavy_run_shard_take || true
+head -n 1 "\$HEAVY_RUN_SMALL_LOCK.holder"
+EOF
+out=$(hr --small --shard 2/3 -- bash "$T/perturb-holder.sh" 2>/dev/null)
+printf '%s\n' "$out" | grep -q '^who=t-shard host=[^ ]* class=small shard=2/3 ' && ok "the holder line of shard 2/3 says shard=2/3" \
+  || bad "holder [$(printf '%s' "$out" | head -c 300)]"
+# a stub systemd-run that runs the unit's command with its output appended to the log, as the real one would
+cat > "$T/sdrun-run" <<'EOF'
+#!/usr/bin/env bash
+log=""; while [ $# -gt 0 ] && [ "$1" != -- ]; do case $1 in StandardOutput=append:*) log=${1#StandardOutput=append:} ;; esac; shift; done
+shift; "$@" >> "$log" 2>&1 < /dev/null
+EOF
+chmod +x "$T/sdrun-run"
+for spec in 2/5 3/5; do
+  rc_want=0; job="$T/perturb-fake.sh"
+  if [ "$spec" = 3/5 ]; then printf '. "%s"\nm() { heavy_run_shard_take || return 0; exit 4; }\nfor i in 1 2 3; do m; done\n' "$LIB" > "$T/perturb-red.sh"; job="$T/perturb-red.sh"; rc_want=4; fi
+  dl="$T/det-${spec%/*}.log"; : > "$dl"
+  HEAVY_RUN_SYSTEMD_RUN="$T/sdrun-run" hr --small --shard "$spec" --detach "$dl" -- bash "$job" 2>"$T/err"; rc=$?
+  if [ $rc = 0 ] && head -n 1 "$dl" | grep -q "^heavy-run: unit heavy-run-t-shard-[0-9]*-[0-9]*\.service, class small, shard $spec, started 20" \
+     && [ "$(tail -n 2 "$dl" | head -n 1)" = "heavy-run: shard $spec exit $rc_want" ] && tail -n 1 "$dl" | grep -q "^heavy-run: exit $rc_want at 20" \
+     && grep -q "class small shard=$spec;" "$T/err"; then
+    ok "a detached shard $spec names itself on its start line, a shard exit line ($rc_want) and the detach line; the last line is still the exit"
+  else
+    bad "detached $spec rc $rc [$(head -n 1 "$dl" | head -c 160)] [$(tail -n 2 "$dl" | tr '\n' '|' | head -c 200)] [$(head -c 200 "$T/err")]"
+  fi
+done
+out=$(HEAVY_RUN_SYSTEMD_RUN="$T/sdrun-run" hr --small --detach "$T/det-plain.log" -- bash "$T/perturb-fake.sh" 2>/dev/null)
+head -n 1 "$T/det-plain.log" | grep -q '^heavy-run: unit heavy-run-t-shard-[0-9]*-[0-9]*\.service, class small, started 20' && ! grep -q 'shard ' "$T/det-plain.log" \
+  && ok "a detached run without --shard keeps its old start line and no shard exit line" || bad "plain detach [$(head -c 300 "$T/det-plain.log")]"
+
+# 9. heavy_run_shard_take in a subshell would lose its count (shard 1/3 then runs all, 2/3 and 3/3 none): the job stops
+cat > "$T/perturb-sub.sh" <<EOF
+. "$LIB"
+m() { heavy_run_shard_take || return 0; echo "ran \$1"; }
+for i in 1 2 3; do x=\$(m "M\$i"); echo "\$x"; done
+echo "reached the end"
+EOF
+out=$(hr --small --shard 2/3 -- bash "$T/perturb-sub.sh" 2>"$T/err"); rc=$?
+[ $rc != 0 ] && grep -q 'subshell' "$T/err" && ! printf '%s\n' "$out" | grep -q 'reached the end' \
+  && ok "a take in a subshell stops the job, nonzero ($rc), named" || bad "subshell rc $rc out [$out] err [$(head -c 200 "$T/err")]"
+out=$(bash -c ". '$LIB'; x=\$(heavy_run_shard_take; echo k); echo \"\$x\"" 2>&1); rc=$?
+[ $rc = 0 ] && [ "$out" = k ] && ok "without a shard, a take in a subshell is harmless (every mutant)" || bad "no-shard subshell rc $rc [$out]"
+
 echo "heavy-run-shard: $pass passed, $fail failed"
 [ "$fail" = 0 ]

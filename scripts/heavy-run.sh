@@ -113,6 +113,13 @@
 #   heavy_run_shard_take; a job that ignored it would run every mutant in each ticket. A bad spec, a second --shard,
 #   or --shard with --probe, --queue or --failed: 22, CMD not run. HEAVY_RUN_SHARD is never taken from the caller's
 #   environment. --detach, --host and the attached cap pass --shard on; the PERTURB BAR still applies.
+#   RECORDS (#793 Oracle r1, comment 8129669618): a sharded run names its shard in every record it writes: the job
+#   record and the queue ticket (` shard=I/N` after class=), the holder line (the same), the --detach line, and a
+#   detached unit's start line (`class C, shard I/N, started`) and a `heavy-run: shard I/N exit R` line just before its
+#   last line, which stays `heavy-run: exit R at <time>`. A SET IS GREEN only when each of 1/N .. N/N has its own exit
+#   0 at one head: no tool joins the tickets, so a ticket that ended 75 (never got a slot) or was never submitted is a
+#   missing shard, not a green one; count the shard exit lines. Size --wait for the queue: tickets submitted together
+#   run one at a time in the small slot (up to 900 s each), so the last of N waits up to about N x 900 s.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
 #   when a CMD word's last path part names perturb or mutant, or the job script CMD runs (its program, or an
@@ -260,7 +267,7 @@ ARGV0=("$@")   # as given: a --summary run runs this script again with these, le
 WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
-SHARD=""; SHARDSET=0; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
+SHARD=""; SHARDSET=0; SHW=""; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
 while [ $# -gt 0 ]; do
   case "$1" in
     --expect-artifact) [ $# -ge 2 ] && [ -n "$2" ] || usage; ARTS+=("$2"); shift 2 ;;
@@ -564,7 +571,7 @@ if [ "$SHARDSET" = 1 ]; then   # the mutant path only (see SHARD in the header)
   fi
   perturbish "$@" || { echo "heavy-run: --shard is for a perturbation or mutant run (a CMD word or its job script names perturb or mutant); CMD not run" >&2; exit 22; }
   readsshard "$@" || { echo "heavy-run: --shard $(clean "$SHARD" 40): the job never reads HEAVY_RUN_SHARD (nor calls heavy_run_shard_take, scripts/lib/heavy-run-shard.sh), so each ticket would run every mutant; CMD not run" >&2; exit 22; }
-  export HEAVY_RUN_SHARD="$SHARD"
+  export HEAVY_RUN_SHARD="$SHARD"; SHW=" shard=$SHARD"   # every record names the shard (see SHARD)
 fi
 
 # --summary (see SUMMARY in the header): this same run again, its every line captured to a file of its own, then that
@@ -642,11 +649,11 @@ if [ -n "$DETACH" ]; then
   envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
   "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
     -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
-    bash -c 'echo "heavy-run: unit $1, class $2, started $(date +%Y-%m-%dT%H:%M:%S%z)"; shift 2; bash "$@"; echo "heavy-run: exit $? at $(date +%Y-%m-%dT%H:%M:%S%z)"' \
-    heavy-run "$unit.service" "$CLASS" "$(readlink -f -- "$0")" "${AGAIN[@]}" -- "$@" < /dev/null
+    bash -c 'echo "heavy-run: unit $1, class $2${3:+, shard $3}, started $(date +%Y-%m-%dT%H:%M:%S%z)"; s=$3; shift 3; bash "$@"; r=$?; [ -z "$s" ] || echo "heavy-run: shard $s exit $r"; echo "heavy-run: exit $r at $(date +%Y-%m-%dT%H:%M:%S%z)"' \
+    heavy-run "$unit.service" "$CLASS" "$SHARD" "$(readlink -f -- "$0")" "${AGAIN[@]}" -- "$@" < /dev/null
   r=$?
   [ "$r" = 0 ] || { echo "heavy-run: systemd-run could not start the job (rc $r); CMD not run" >&2; exit 75; }
-  echo "heavy-run: detached as $unit.service, class $CLASS; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
+  echo "heavy-run: detached as $unit.service, class $CLASS${SHW}; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
   exit 0
 fi
 if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
@@ -990,7 +997,7 @@ fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
-TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$(date +%Y-%m-%dT%H:%M:%S%z)"
+TLINE="who=$(clean "$WHO" 64) class=$CLASS${SHW} since=$(date +%Y-%m-%dT%H:%M:%S%z)"
 printf '%s\n' "$TLINE" > "$QDIR/$ME" \
   || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
 QPOLL=${HEAVY_RUN_QPOLL:-30}
@@ -1008,7 +1015,7 @@ holder_who() {   # the who= of the first slot holder whose pid still runs, else 
 }
 jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never changes the exit status
   local ln d e=$1 w=$2 r=$3; shift 3; d=$(dirname -- "$JOBLOG")
-  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
+  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS${SHW} queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
   if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ] && [ ! -f "$JOBLOG" ]; }; then
     echo "heavy-run: $(clean "$JOBLOG" 160) is not a regular file; job not recorded" >&2; return 0; fi
   { mkdir -p -- "$d" && printf '%s\n' "$ln" >> "$JOBLOG"; } 2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2
@@ -1132,7 +1139,7 @@ if [ "$SWARN" != 0 ] && ! { [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSI
 fi
 [ "$SWARN" = 0 ] || capw=" long-after=$(date -d "+$SWARN seconds" +%H:%M)"
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
-line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
+line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS${SHW} $tok slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
 trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched

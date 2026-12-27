@@ -5,7 +5,7 @@ Each entry names its file: "hr" is scripts/heavy-run.sh, "lib" is scripts/lib/he
 import sys
 
 M = [
-    ("S1-env-not-dropped", "hr", 'SHARD=""; SHARDSET=0; unset HEAVY_RUN_SHARD', 'SHARD=""; SHARDSET=0'),
+    ("S1-env-not-dropped", "hr", 'SHARD=""; SHARDSET=0; SHW=""; unset HEAVY_RUN_SHARD', 'SHARD=""; SHARDSET=0; SHW=""'),
     ("S2-range-not-checked", "hr",
      ' || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then\n    echo "heavy-run: --shard takes',
      '; then\n    echo "heavy-run: --shard takes'),
@@ -15,8 +15,15 @@ M = [
     ("S6-detach-drops-shard", "hr", '  [ "$SHARDSET" = 0 ] || AGAIN+=(--shard "$SHARD")\n', ''),
     ("S7-ssh-drops-shard", "hr", '  [ "$SHARDSET" = 0 ] || run="$run --shard $(q "$SHARD")"', '  :'),
     ("S8-twice-ok", "hr", '[ "$SHARDSET" = 0 ] || { echo "heavy-run: --shard given twice', 'true || { echo "heavy-run: --shard given twice'),
-    ("S9-not-exported", "hr", '  export HEAVY_RUN_SHARD="$SHARD"\n', ''),
+    ("S9-not-exported", "hr", '  export HEAVY_RUN_SHARD="$SHARD"; SHW=', '  SHW='),
     ("S10-mode-conflict-ok", "hr", 'if [ "$SHARDSET" = 1 ] && { [ "$PROBE" = 1 ]', 'if false && { [ "$PROBE" = 1 ]'),
+    # #793 Oracle r1 (comment 8129669618): every record names the shard
+    ("R1-record-no-shard", "hr", 'class=$CLASS${SHW} queue=${q_in:-0}', 'class=$CLASS queue=${q_in:-0}'),
+    ("R2-holder-no-shard", "hr", 'class=$CLASS${SHW} $tok', 'class=$CLASS $tok'),
+    ("R3-unit-start-no-shard", "hr", 'class $2${3:+, shard $3}, started', 'class $2, started'),
+    ("R4-unit-shard-exit-line-lost", "hr", '[ -z "$s" ] || echo "heavy-run: shard $s exit $r"; ', ''),
+    ("R5-shard-not-recorded", "hr", 'SHW=" shard=$SHARD"   #', 'SHW=""   #'),
+    ("L4-subshell-allowed", "lib", '[ "${BASH_SUBSHELL:-0}" = 0 ] || {', 'true || {'),
     ("L1-round-robin-off-by-one", "lib", '% BASH_REMATCH[2] + 1 )) = ', '% BASH_REMATCH[2] )) = '),
     ("L2-count-not-advanced", "lib", 'HEAVY_RUN_SHARD_K=$((HEAVY_RUN_SHARD_K + 1))', ':'),
     ("L3-no-shard-takes-none", "lib", '[ -n "${HEAVY_RUN_SHARD:-}" ] || return 0', '[ -n "${HEAVY_RUN_SHARD:-}" ] || return 1'),

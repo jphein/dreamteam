@@ -43,3 +43,11 @@ advanced · no shard takes none.
 - A real sharded ticket run through systemd. The unit side is checked through the stub only.
 - The push-target-guard harness (claude-config) does not call heavy_run_shard_take yet. That is a follow-up there: it
   sources this library or writes the same rule inline.
+
+## Round 2: shard named in every record (#793 Oracle r1 CHANGES, comment 8129669618; money-e9, Sun 2026-12-27 12:3x, familiar)
+
+- **Blocker (Q2):** nothing joined the tickets and no record named its shard, so a ticket that ended 75 or was never submitted could not be told from the records.
+- **Fix:** ` shard=I/N` after `class=` in the job record, the queue ticket and the holder line; the --detach line names it; a detached unit's start line reads `class C, shard I/N, started` and a `heavy-run: shard I/N exit R` line comes just before the last line, which stays `heavy-run: exit R at <time>` (serial-submit.sh and the toolchain suite read that last line). The header now says a set is green only when each of 1/N .. N/N has its own exit 0 at one head, and that --wait must be sized for the queue (about N x 900 s).
+- **Oracle note taken:** `heavy_run_shard_take` refuses a subshell (`BASH_SUBSHELL` > 0, only when a shard is set): it says so and stops the whole job, so shard 1/N can no longer run every mutant while the others run none.
+- **Checked:** tests/test-heavy-run-shard.sh 44 passed, 0 failed (34 before, 10 new). tests/perturb-heavy-run-shard.sh 19 mutants (13 + R1-R5 + L4; S1 and S9 re-anchored), 19 killed. tests/test-heavy-run.sh 383/0, test-serial-submit.sh 27/0, test-heavy-run-toolchain.sh 29/0.
+- **Not done (follow-up if wanted):** a reader that checks a set from the job log; a "shard I/N: 0 of M mutants" line for a ticket that took none; other harnesses that inherit HEAVY_RUN_SHARD.
