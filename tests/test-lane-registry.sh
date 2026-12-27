@@ -71,6 +71,28 @@ if [ -e "$TMUX_STUB/ps-self" ]; then a=$PPID; for i in 1 2 3 4; do [ "$a" -gt 1 
 exit 0
 EOP
 chmod +x "$T/bin/tmux" "$T/bin/ps"
+cat > "$T/bin/raven" <<'EOR'
+#!/usr/bin/env bash
+# stub raven: `raven where [--json] <agent>` exits 0 for a name listed in $TMUX_STUB/../raven.known and 22 otherwise, with
+# raven's --json envelope ({"code":22,"error":"<agent> is not a raven agent","ok":false}). $TMUX_STUB/../raven.rc forces
+# another exit, printing raven.out on stdout (none: empty, as when raven's config or registry fails to load before its
+# CLI answers) and raven.err on stderr. Every call is logged.
+echo "$*" >> "$TMUX_STUB/../raven.log"
+[ "${1:-}" = where ] || exit 2
+shift; j=""; [ "${1:-}" = --json ] && { j=1; shift; }
+if [ -s "$TMUX_STUB/../raven.rc" ]; then
+  [ -f "$TMUX_STUB/../raven.out" ] && cat "$TMUX_STUB/../raven.out"
+  [ -f "$TMUX_STUB/../raven.err" ] && cat "$TMUX_STUB/../raven.err" >&2
+  exit "$(cat "$TMUX_STUB/../raven.rc")"
+fi
+if grep -qx -- "${1:-}" "$TMUX_STUB/../raven.known" 2>/dev/null; then
+  if [ -n "$j" ]; then printf '{"agent":"%s","host":"hosta","mailbox":"%s","ok":true}\n' "$1" "$1"; else echo "$1 hosta mailbox"; fi
+  exit 0
+fi
+if [ -n "$j" ]; then printf '{"code":22,"error":"%s is not a raven agent","ok":false}\n' "${1:-}"; else echo "raven: ${1:-} is not a raven agent" >&2; fi
+exit 22
+EOR
+chmod +x "$T/bin/raven"; printf 'money\nfresh1\n' > "$T/raven.known"
 
 proj() { printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g'; }   # Claude Code's project dir name for a directory
 fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SID4 was made somewhere else
@@ -774,6 +796,48 @@ fresh; printf 'fresh1:0.0' > "$T/st/display"; lau fresh1 --cwd "$T/work/b"; rc=$
   && ok "lane-launch without --sid starts a NEW session (no --resume), types nothing without --brief, and records the lane without a session id" || bad "new session: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session') $(cat "$T/out")"
 proctable; ( cd "$T/work/b" && printf '{"session_id":"%s","model":"opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT="$T/proc" bash "$REG" record --hook ); reg get fresh1
 grep -qx "sid=$SID8" "$T/out" && ok "the new lane's own SessionStart hook then writes its session id into that record: a lane started this way can be brought back" || bad "hook after launch: $(cat "$T/out")"
+#    friction 207c3ea (2026-12-26): every lane got AGENT_MAIL_FROM=<its name>, and raven refuses a sender that is no raven
+#    agent (worker lanes such as <lane>-w1), so those workers unset it on every send. The name is exported only when raven
+#    does not answer "not a raven agent" (exit 22); a missing or broken raven keeps the name (Flow e57241c9: no from=agent)
+#    #758 r1 (DO-NOT-MERGE, comment 8106969367): raven exits 22 too when its config.yaml or registry fails to load (a newer
+#    config key read by an older binary), with nothing on stdout. Only exit 22 WITH raven where --json's own "<name> is not
+#    a raven agent" envelope drops the name; any other 22 keeps it and says raven's first stderr line.
+fresh; printf 'w4x:0.0' > "$T/st/display"; : > "$T/raven.log"; lau w4x --cwd "$T/work/b"; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -s w4x .* bash -lc '. /etc/lane-env.sh; claude --permission-mode bypassPermissions'$" \
+  && ok "a lane whose name raven does not know is started WITHOUT AGENT_MAIL_FROM" || bad "unknown name: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+grep -qx 'where --json w4x' "$T/raven.log" && grep -q 'w4x is no raven agent' "$T/err" && grep -q 'AGENT_MAIL_FROM' "$T/err" && ok "…raven was asked (raven where --json w4x), and one stderr line says the variable was left unset" || bad "raven not asked or not said: log=[$(cat "$T/raven.log")] err=[$(cat "$T/err")]"
+fresh; reg record w4x --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'; rel; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep '^new-session' | grep -q "bash -lc '. /etc/lane-env.sh; claude --resume $SID1 " \
+  && ok "the relaunch of a registered lane raven does not know starts it without AGENT_MAIL_FROM too" || bad "relaunch unknown: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 3 > "$T/raven.rc"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "control: raven failing another way (exit 3) keeps AGENT_MAIL_FROM=<lane> (only a definite unknown drops it)" || bad "raven exit 3: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'w4x:0.0' > "$T/st/display"; "${E[@]}" LANE_RAVEN="$T/no-such-raven" bash "$LAU" w4x --cwd "$T/work/b" > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "control: no raven on the host (LANE_RAVEN not found) keeps AGENT_MAIL_FROM=<lane>" || bad "no raven: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'fresh1:0.0' > "$T/st/display"; : > "$T/raven.log"; lau fresh1 --cwd "$T/work/b"; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "export AGENT_MAIL_FROM=fresh1; claude" && grep -qx 'where --json fresh1' "$T/raven.log" && ! grep -q 'AGENT_MAIL_FROM' "$T/err" \
+  && ok "control: a name raven knows is exported, raven was asked, and nothing is said" || bad "known name: rc=$rc log=[$(cat "$T/raven.log")] err=[$(cat "$T/err")]"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; rm -f "$T/raven.out"; echo 'raven: config: yaml: unmarshal errors: field newkey not found' > "$T/raven.err"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.err"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "#758 r1: raven exit 22 with nothing on stdout (its config failed to load) KEEPS AGENT_MAIL_FROM=<lane>" || bad "22 empty stdout: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+grep -q 'raven: config: yaml' "$T/err" && grep -q 'AGENT_MAIL_FROM=w4x kept' "$T/err" && ! grep -q 'no raven agent' "$T/err" \
+  && ok "…and its stderr line names raven's own cause, not \"no raven agent\"" || bad "22 empty stdout said: err=[$(cat "$T/err")]"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; printf '{"code":22,"error":"usage: raven where <agent>","ok":false}\n' > "$T/raven.out"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "#758 r1: raven exit 22 with another --json error (a usage error) keeps AGENT_MAIL_FROM=<lane>" || bad "22 other error: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; printf 'w4x is not a raven agent\n' > "$T/raven.out"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "#758 r1: exit 22 with the words but no --json envelope (an older raven) keeps AGENT_MAIL_FROM=<lane>" || bad "22 plain text: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; printf '{"code":22,"error":"other-lane is not a raven agent","ok":false}\n' > "$T/raven.out"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "#758 r1: an envelope naming ANOTHER agent is not this lane's answer: AGENT_MAIL_FROM=<lane> kept" || bad "22 other name: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+#    raven is giving a config or registry that fails to load its own exit, 78, with a JSON error naming the config: the
+#    name is kept and the cause is said, as for a bare 22
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 78 > "$T/raven.rc"; printf '{"code":78,"error":"config: yaml: field newkey not found","ok":false}\n' > "$T/raven.out"; echo 'raven: config: yaml: field newkey not found' > "$T/raven.err"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out" "$T/raven.err"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && grep -q 'raven: config: yaml' "$T/err" && grep -q 'exit 78' "$T/err" && grep -q 'AGENT_MAIL_FROM=w4x kept' "$T/err" \
+  && ok "raven exit 78 (its config failed to load) keeps AGENT_MAIL_FROM=<lane> and says raven's cause" || bad "exit 78: rc=$rc err=[$(cat "$T/err")] $(cut -f2- "$T/st/log" | grep '^new-session')"
 #    refused, nothing started, nothing recorded
 fresh; n=0; printf 'x:0.0' > "$T/st/display"
 echo 4242 > "$T/st/sess/shell"; lau shell --cwd "$T/work/a"; [ "$?" = 1 ] && [ ! -e "$T/lanes/shell.lane" ] && n=$((n + 1))

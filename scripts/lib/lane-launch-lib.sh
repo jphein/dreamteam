@@ -207,7 +207,23 @@ launch() {
   # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
   # 2273 of sen.md's mails read from=agent, and a lane's reply could not be told from any other's). The lane name is the
   # tmux session name and already matches RX_NAME (letters, digits . _ -), so it is safe inside the single quotes.
-  local cmd="bash -lc '. $ENVF; export AGENT_MAIL_FROM=$1; claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
+  # Only for a name raven does not refuse (friction 207c3ea): raven rejects a sender that is no raven agent, so a worker
+  # lane (<lane>-w1) given its own name could not send at all. `raven where --json` reads the local registry (no
+  # network). Only its own answer for THIS name drops the export: exit 22 with the envelope
+  # {"code":22,"error":"<name> is not a raven agent","ok":false} on stdout. raven exits 22 too when its config.yaml or
+  # registry fails to load (#758 r1: a config key a newer raven wrote, read by an older binary's strict decoder), with
+  # nothing on stdout: that 22, any other 22, no raven (LANE_RAVEN, default raven, not found) and any other failure keep
+  # the name, so a registered lane never falls back to from=agent; a kept 22 says raven's first stderr line. So does exit
+  # 78, which raven is giving a config or registry that fails to load (with a JSON error naming the config).
+  local mf="export AGENT_MAIL_FROM=$1; " r=${LANE_RAVEN:-raven} wrc=0 wout=""
+  if command -v "$r" >/dev/null 2>&1; then wout=$(timeout -k 2 10 "$r" where --json "$1" 2>/dev/null 9>&-) || wrc=$?; fi
+  if [ "$wrc" = 22 ] && [[ $wout == "{"*"\"error\":\"$1 is not a raven agent\""*"}" ]]; then
+    mf=""
+    echo "lane-launch-lib: lane $1 is no raven agent: AGENT_MAIL_FROM left unset (send with raven --as <a registered agent>)" >&2
+  elif [ "$wrc" = 22 ] || [ "$wrc" = 78 ]; then
+    echo "lane-launch-lib: raven where $1 failed (exit $wrc: $(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)): AGENT_MAIL_FROM=$1 kept" >&2
+  fi
+  local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
