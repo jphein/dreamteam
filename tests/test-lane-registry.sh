@@ -832,6 +832,12 @@ fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; printf 'w4x 
 fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; printf '{"code":22,"error":"other-lane is not a raven agent","ok":false}\n' > "$T/raven.out"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out"
 [ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
   && ok "#758 r1: an envelope naming ANOTHER agent is not this lane's answer: AGENT_MAIL_FROM=<lane> kept" || bad "22 other name: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+#    raven is giving a config or registry that fails to load its own exit, 78, with a JSON error naming the config: the
+#    name is kept and the cause is said, as for a bare 22
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 78 > "$T/raven.rc"; printf '{"code":78,"error":"config: yaml: field newkey not found","ok":false}\n' > "$T/raven.out"; echo 'raven: config: yaml: field newkey not found' > "$T/raven.err"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out" "$T/raven.err"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && grep -q 'raven: config: yaml' "$T/err" && grep -q 'exit 78' "$T/err" && grep -q 'AGENT_MAIL_FROM=w4x kept' "$T/err" \
+  && ok "raven exit 78 (its config failed to load) keeps AGENT_MAIL_FROM=<lane> and says raven's cause" || bad "exit 78: rc=$rc err=[$(cat "$T/err")] $(cut -f2- "$T/st/log" | grep '^new-session')"
 #    refused, nothing started, nothing recorded
 fresh; n=0; printf 'x:0.0' > "$T/st/display"
 echo 4242 > "$T/st/sess/shell"; lau shell --cwd "$T/work/a"; [ "$?" = 1 ] && [ ! -e "$T/lanes/shell.lane" ] && n=$((n + 1))
