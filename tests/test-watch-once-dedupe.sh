@@ -367,5 +367,12 @@ run "$S50" "$XA"; first=$(out)
 run "$S50" "$XB"
 [ "$first" = "$XA" ] && [ "$(out)" = "$XB" ] && ok "50: another source's duration is not folded" || bad "50: another source's duration is not folded" "$first / $(out)"
 
+# 51. a number glued inside a word is no duration (#531 r1 row): "ab3h" and "ab5h" are two tokens, not one duration
+GA='[check-fail] CHECK job-stuck warn · job ab3h stuck on lane-a'; GB='[check-fail] CHECK job-stuck warn · job ab5h stuck on lane-a'
+S51="$T/s51"; mkdir -p "$S51"
+run "$S51" "$GA"; first=$(out)
+run "$S51" "$GB"
+[ "$first" = "$GA" ] && [ "$(out)" = "$GB" ] && ok "51: digits inside a word (ab3h, ab5h) are not a duration" || bad "51: digits inside a word (ab3h, ab5h) are not a duration" "$first / $(out)"
+
 echo "watch-once dedupe: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
