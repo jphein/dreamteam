@@ -160,6 +160,17 @@ reset; lanes ha=Sonnet; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
 reset; lanes ha=claude-SONNET-5-5 money=claude-Haiku-5-5; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
 [[ "$out" == *"CHECK model-default fail · lane ha claude-SONNET-5-5; lane money claude-Haiku-5-5;"* && "$out" != *"above the default"* ]] \
   && ok "lanes: 'claude-SONNET-5-5' and 'claude-Haiku-5-5': fail, neither a step up" || bad "lanes SONNET/Haiku" "$out"
+#    aliases (r1 row 2): opusplan (Sonnet outside plan mode) and default (not pinned) fail; opus and a dated default id
+#    are the default unpinned: their own warn, never "above the default"
+reset; lanes ha=opusplan; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default fail · lane ha opusplan (Sonnet outside plan mode);"* ]] && ok "lanes: opusplan: fail" || bad "lanes opusplan" "$out"
+reset; lanes ha=default; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default fail · lane ha default (not pinned: the CLI's own default);"* ]] && ok "lanes: default: fail" || bad "lanes default" "$out"
+reset; lanes ha=opus; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default warn · lane ha opus (an alias of the default, not pinned);"* ]] && ok "lanes: opus: the alias warn" || bad "lanes opus" "$out"
+reset; lanes ha=claude-opus-5-5-20261201; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default warn · lane ha claude-opus-5-5-20261201 (an alias of the default, not pinned);"* ]] \
+  && ok "lanes: a dated default id: the alias warn" || bad "lanes dated opus" "$out"
 
 # 10 the constant and its source; the default ssh command
 grep -qx 'EXPECTED_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"' "$S" && ok "one constant, claude-opus-5-5, citing MODEL-POLICY.md" || bad "constant"
