@@ -5,6 +5,10 @@
 #   second_user_hold UUID SECONDS    a nobody process tagged "lw-other --resume=UUID" that sleeps SECONDS (run it with &)
 #   second_user_release UUID         ends nobody's processes with that tag
 #   second_user_chown PATH           gives this user's own file PATH to nobody
+#   second_user_dir                  prints a fresh 0700 dir of this user's in ${XDG_RUNTIME_DIR:-/run/user/<uid>}; else 1
+#                                    and the reason on stderr. A file for second_user_chown sits in one: the tool takes
+#                                    only files in the caller's runtime dir, on its own filesystem (a link or rename the
+#                                    caller makes for the given-away file then stays there)
 #
 # The routes, in order:
 #   tool  the root tool test-foreign-uid (scripts/test-foreign-uid/, installed at /usr/local/sbin), run by `sudo -n`. It is
@@ -56,4 +60,11 @@ second_user_chown() {
     sudo) sudo -n chown nobody "$1" ;;
     *) return 1 ;;
   esac
+}
+
+second_user_dir() {
+  local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  [ -d "$rt" ] && [ ! -L "$rt" ] || { echo "no runtime dir $rt (the tool takes files only there)" >&2; return 1; }
+  [ -O "$rt" ] && [ "$(stat -c %a -- "$rt")" = 700 ] || { echo "the runtime dir $rt is not this user's private (0700) dir" >&2; return 1; }
+  mktemp -d "$rt/second-user.XXXXXX" || { echo "no dir made in $rt" >&2; return 1; }
 }
