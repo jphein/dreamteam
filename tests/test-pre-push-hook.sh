@@ -14,8 +14,9 @@ ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-pre-push-hook.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 trap 'rm -rf -- "$T"' EXIT
-# The installed pass is found BEFORE HOME moves to the fixture (override: PD_PREPUSH_UNDER_TEST).
-REAL_PP=${PD_PREPUSH_UNDER_TEST:-$HOME/.claude/scripts/pd-prepush}
+# The installed pass is found BEFORE HOME moves to the fixture (override: PD_PREPUSH_UNDER_TEST). tests/run.sh gives each suite a
+# private HOME and keeps the real one in DREAMTEAM_REAL_HOME, so the default comes from there when it is set; the pass is only read.
+REAL_PP=${PD_PREPUSH_UNDER_TEST:-${DREAMTEAM_REAL_HOME:-$HOME}/.claude/scripts/pd-prepush}
 export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 unset PD_PREPUSH PD_SCAN PD_SCAN_CONTACTS PD_SCAN_ALLOW PD_PREPUSH_MODE_FILE
 mkdir -p "$HOME"

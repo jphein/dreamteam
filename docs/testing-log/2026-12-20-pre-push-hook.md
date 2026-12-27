@@ -37,6 +37,8 @@ itself, not the first `exit 1` in the file. Part B stays a hard fail where the p
 
 Round 3: `HOME` set but empty refuses too (row), M12 (the HOME check tests for unset only) is killed by it; the HOME message is the hook's own, one line, no doubled prefix; M10 now targets that check.
 
+Round 4: under `tests/run.sh` (a private `HOME`, the real one in `DREAMTEAM_REAL_HOME`) part B looked for the installed pass in the private home and failed on a host that has it (1 of 154 suites on the full run). The default now comes from `${DREAMTEAM_REAL_HOME:-$HOME}` (read only; `PD_PREPUSH_UNDER_TEST` still overrides). `tests/test-pre-push-hook-runsh-env.sh` runs the suite in that environment shape: red before, green after. A missing pass still fails part B (never a skip).
+
 Not covered: the opt-in itself (`git config core.hooksPath .githooks` is per clone and per host; nothing here checks that
 a clone has it set); the pass's own detectors (its suite lives with it); GitHub visibility
 lookups (the fixture remote is a local path, which the pass treats as public).
