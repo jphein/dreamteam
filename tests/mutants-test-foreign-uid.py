@@ -36,6 +36,10 @@ M = [
     ("P8-whole-home", "chown-test.py", 'home.rstrip("/") + "/.cache/"]', 'home.rstrip("/") + "/"]'),
     ("P9-tmp-look-alike", "chown-test.py", 'roots = ["/tmp/", "/var/tmp/", f"/run', 'roots = ["/tmp", "/var/tmp/", f"/run'),
     ("P10-run-user-look-alike", "chown-test.py", 'f"/run/user/{caller}/",', 'f"/run/user/{caller}",'),
+    # r1 row 1: the file's directory is the caller's own and private
+    ("P11-dir-any-owner", "chown-test.py", "if dst.st_uid != caller or dst.st_mode & 0o022:", "if dst.st_mode & 0o022:"),
+    ("P12-dir-others-write", "chown-test.py", "if dst.st_uid != caller or dst.st_mode & 0o022:", "if dst.st_uid != caller:"),
+    ("P13-dir-group-write", "chown-test.py", "dst.st_mode & 0o022:", "dst.st_mode & 0o002:"),
     ("J1-post-host-from-argv", "post.cjs", "host: '127.0.0.1'", "host: process.argv[3] || '127.0.0.1'"),
     ("J2-post-port-unchecked", "post.cjs", "if (process.argv.length !== 3 || !/^[1-9][0-9]{3,4}$/.test(p) || +p > 65535)", "if (false)"),
     ("J3-send-exit-host-from-argv", "send-exit.cjs", "connect(+p, '127.0.0.1'", "connect(+p, process.argv[3] || '127.0.0.1'"),

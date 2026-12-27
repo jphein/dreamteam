@@ -1,7 +1,8 @@
 """test-foreign-uid chown-test: gives the caller's own regular file to nobody, or to root with mode 0666.
 Run only by the tool, as root: python3 -I -S chown-test.py CALLER_UID CALLER_HOME TARGET_UID MODE PATH, where MODE is
 '-' (TARGET_UID 65534) or '666' (TARGET_UID 0). Every check is made again here. PATH is walked one part at a time from /
-and no part is followed through a symbolic link, so the file changed is the one the string names."""
+and no part is followed through a symbolic link, so the file changed is the one the string names. The file's directory
+must be the caller's own and writable by no one else (so never /tmp or /var/tmp themselves)."""
 import os
 import re
 import stat
@@ -40,6 +41,7 @@ def main(argv):
             os.close(fd)
             fd = nfd
         f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=fd)
+        dst = os.fstat(fd)  # the directory that holds the file, by the descriptor the walk opened it with
     except OSError as e:
         no(f"PATH cannot be opened without following a link: {e.strerror}")
     finally:
@@ -51,6 +53,11 @@ def main(argv):
         no("PATH is not the caller's own file")
     if st.st_nlink != 1:
         no("PATH has more than one link")
+    # the file's directory is the caller's own and no one else can write it: a file given to root or nobody directly in
+    # /tmp or /var/tmp (root's sticky dirs) would pass fs.protected_regular for that owner's O_CREAT open of the name
+    if dst.st_uid != caller or dst.st_mode & 0o022:
+        no("PATH's directory is not the caller's own, or others can write it: the file must sit in a private directory "
+           "(never directly in /tmp or /var/tmp, where anyone can plant a name)")
     try:
         os.fchown(f, target, -1)
         if mode == "666":
