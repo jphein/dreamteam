@@ -10,7 +10,12 @@ TP="${TP:-$ROOT/scripts/transcripts-push.sh}"
 # The sockets live under a SHORT root (MUX_ROOT), so T may be as long as a per-job TMPDIR makes it (Flow 923f96dd: a
 # base under mktemp passed the lib's 80-char rule and no run got a master). MR holds only the suite's socket dirs;
 # it is /tmp because a short path is the point, and the trap removes it.
-T="$(mktemp -d "${TMPDIR:-/tmp}/pm.XXXXXX")"; MR="$(mktemp -d /tmp/dtm.XXXXXX)"
+# The base must also be one the library TRUSTS (Flow 4ea25294): a gate's TMPDIR, made with mkdir under umask 0002, is
+# 0775, and a base with a group-writable ancestor gets no mux at all (33/24 and 34 logins on the gate hosts). The
+# helper asks the library's own mux_trusted and falls back to /tmp with a NOTE line.
+. "$ROOT/tests/lib/trusted-tmp.sh"
+TPAR="$(trusted_tmp_parent "${TMPDIR:-/tmp}")" || { echo "FAIL: no temp parent ssh-mux trusts (TMPDIR and /tmp both refused)"; exit 1; }
+T="$(mktemp -d "$TPAR/pm.XXXXXX")"; MR="$(mktemp -d /tmp/dtm.XXXXXX)"
 # the /tmp fallback is shared with real runs of this user (xreview r1 and r2 of 569). fb_track records a namespace only
 # if it does not exist yet (one that does is never ours to remove), and the root only if it is absent at that look;
 # fb_clean removes the recorded namespaces and then the root, empty only. A run that makes the same root between the

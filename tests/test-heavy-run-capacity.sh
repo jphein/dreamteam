@@ -122,11 +122,39 @@ HEAVY_RUN_MAX_HOLD=0 bash "$S" --wait 10 -- bash -c 'sleep 2; exit 3'; rc=$?
 [ $rc -eq 3 ] && ok "HEAVY_RUN_MAX_HOLD=0: no cap, CMD's status" || bad "no cap: rc $rc"
 HEAVY_RUN_MAX_HOLD=1 bash "$S" --wait 10 --who q6 -- bash -c "cat '$L.holder' > '$T/h6'; exit 5"; rc=$?
 [ $rc -eq 5 ] && ok "a short job under the cap keeps its status" || bad "short under cap: rc $rc"
-gcap=$(sed -n 's/.*HEAVY_RUN_MAX_HOLD:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
+gcap=$(sed -n 's/^ *HOLDDEF=\([0-9]*\);.*/\1/p' "$S" | head -n 1)
 [ "$gcap" = 3600 ] && ok "default hold cap 3600 s" || bad "default cap: $gcap"
 HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_MAX_HOLD=1 bash "$S" --small --wait 10 -- bash -c "cat '$T/small.holder' > '$T/h6s'; sleep 2; exit 6" 2>/dev/null; rc=$?
 [ $rc -eq 6 ] && ok "a small job has no hold cap" || bad "small capped: rc $rc"
 grep -q 'slot=1/1 long-after=[0-2][0-9]:[0-5][0-9] cwd=' "$T/h6s" && ! grep -q ' until=' "$T/h6s" && ok "a small job: one slot, no until= (only the 15-min long-after mark)" || bad "small holder: $(cat "$T/h6s")"
+
+# 6s. the small slot's cap (Flow d573fa5a): a --small job is stopped at 900 s from inside the run, exit 76. A shim records
+# every timeout call (the real 900 is what gets wired); HEAVY_RUN_SMALL_CAP=2 scales the clock (it can only lower the
+# cap), so `sleep 10` stands for a 16-minute job. The shim also cuts the 30 s kill grace to 1 s.
+mkdir -p "$T/clock"; RT=$(command -v timeout)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/timeout.log"\nif [ "$1 $2" = "-k 30" ]; then shift 2; exec %s -k 1 "$@"; fi\nexec %s "$@"\n' "$T" "$RT" "$RT" > "$T/clock/timeout"
+chmod +x "$T/clock/timeout"
+capped() { : > "$T/timeout.log"; PATH="$T/clock:$PATH" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_LONG_LOCK="$T/long" bash "$S" "$@" 2> "$T/e6c"; }
+asked() { grep -c "^-k 30 $1 " "$T/timeout.log"; }
+line76='stopped at the --small cap (2s; the 15-min rule): resubmit without --small'
+t0=$SECONDS; HEAVY_RUN_SMALL_CAP=2 capped --small --wait 10 -- sleep 10; rc=$?
+[ $rc -eq 76 ] && [ $((SECONDS - t0)) -lt 9 ] && ok "small cap: a job past the cap is stopped, exit 76" || bad "small cap: rc $rc after $((SECONDS - t0))s"
+[ "$(grep -c "$line76" "$T/e6c")" = 1 ] && ok "small cap: one line says to resubmit without --small" || bad "small cap line: $(cat "$T/e6c")"
+HEAVY_RUN_SMALL_LOCK="$T/small" bash "$S" --small --wait 0 -- true 2>/dev/null && ok "small cap: the slot is free after" || bad "small cap: slot held after"
+capped --small --wait 10 -- true; rc=$?
+[ $rc -eq 0 ] && [ "$(asked 900)" = 1 ] && ok "small cap: the limit wired is timeout -k 30 900" || bad "small cap wiring: $(tr '\n' '|' < "$T/timeout.log" | cut -c1-200)"
+n=0; for v in 901 86400 0 '' x; do HEAVY_RUN_SMALL_CAP=$v HEAVY_RUN_MAX_HOLD=0 capped --small --wait 10 -- true; [ "$(asked 900)" = 1 ] && n=$((n + 1)); done
+[ "$n" = 5 ] && ok "small cap: no value lifts or raises it (HEAVY_RUN_SMALL_CAP, HEAVY_RUN_MAX_HOLD=0)" || bad "small cap lifted: $n of 5 wired 900"
+HEAVY_RUN_SMALL_CAP=2 capped --small --wait 10 -- bash -c "trap '' TERM; sleep 10"; rc=$?
+[ $rc -eq 76 ] && ok "small cap: a job that ignores TERM is killed: 76" || bad "small cap, TERM ignored: rc $rc"
+capped --small --wait 10 -- bash -c 'exit 124'; rc=$?
+[ $rc -eq 124 ] && ! grep -q 'small cap' "$T/e6c" && ok "small cap: a job's own 124 inside the cap stays 124" || bad "small own 124: rc $rc $(cat "$T/e6c")"
+capped --small --wait 10 -- bash -c 'exit 6'; rc=$?
+[ $rc -eq 6 ] && ok "small cap: a job inside the cap keeps its status" || bad "small inside cap: rc $rc"
+HEAVY_RUN_SMALL_CAP=2 capped --long --wait 10 -- sleep 3; rc=$?
+[ $rc -eq 0 ] && [ "$(asked 900)$(asked 2)" = 00 ] && ok "small cap: --long has none" || bad "long capped: rc $rc $(cat "$T/timeout.log")"
+HEAVY_RUN_SMALL_CAP=2 capped --wait 10 -- sleep 3; rc=$?
+[ $rc -eq 0 ] && [ "$(asked 3600)" = 1 ] && ok "small cap: a heavy job keeps its own 3600 s hold cap" || bad "heavy cap: rc $rc $(cat "$T/timeout.log")"
 
 # 7. TERM to the wrapper reaches the job's whole process group
 bash "$S" --wait 10 -- bash -c "sleep 30 & echo \$! > '$T/c7'; sleep 30" & wp=$!

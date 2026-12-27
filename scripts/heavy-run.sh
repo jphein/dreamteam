@@ -10,7 +10,8 @@
 # One flock on one path per host (HEAVY_RUN_LOCK, default ~/.cache/heavy-job.lock). Free: CMD runs at once. Held:
 # it says who holds it (lane, host, pid, start time, working dir, command), waits up to SECS (default 2700 = 45 min;
 # 0 = do not wait), and says again whenever the holder changes. Not acquired in time: exit 75, CMD never ran.
-# Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
+# A --small job stopped at its 900 s cap: exit 76 (see LONG CLASS AND THE 15-MIN RULE); the hold cap of a heavy job
+# leaves timeout's own 124 (137). Otherwise the exit status is CMD's own. Waiters are served first come, first served through a ticket queue
 # (LOCK.queue/, below): a run never takes the lock while an earlier live run is still waiting for it. A heavy-run
 # older than the queue still shares the lock (one job at a time holds) but does not wait its turn.
 #
@@ -35,8 +36,8 @@
 # process writes after the run has ended is not kept, and the line says so. --failed LOG prints the failing lines of the
 # last --summary run in LOG (22 when LOG is missing or holds no --summary run). --summary does not go with --detach
 # (whose LOG already holds the run), --probe, --queue or --failed.
-# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
-# checks while others are ahead, default 2).
+# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (the longest a queued waiter
+# sleeps between queue looks, default 30, jittered up to half again; see THE WAIT COSTS NO CPU).
 #
 #   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
 #   heavy-run.sh --detach LOG [any of the above] -- CMD [ARG...]
@@ -71,6 +72,7 @@
 # lh.site-a.example. and LH.Site-A.Example all name it; lh.site-b.example does not), is run here, without ssh; any other
 # host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
+# A set HEAVY_RUN_MAX_HOLD goes to the host with the job (the hold is enforced there); no other HEAVY_RUN_* does.
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
@@ -96,8 +98,10 @@
 #   1-8, else 22. The queue stays one line: the run with K live tickets ahead takes a free slot only while more than K
 #   are free, so arrival order holds. The taken slot's lock is moved to fd 9, which the job never gets. A small job has
 #   one slot always.
-# - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (default 3600; 0 = no cap; a small job has
-#   no cap). At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
+# - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (0 = no cap; this cap is
+#   for heavy jobs only). Unset, it is 3600, or 7200 for a FULL RUN (Flow 767715af: two green full runs were killed at 3600): a CMD
+#   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
+#   tests/run.sh. A set value is kept, above or below. By name only: `cd tests && bash run.sh` is not seen. At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
 #   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
@@ -113,10 +117,31 @@
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
 #   ~/.cache/heavy-long.lock), so a long job never takes the small slot and a small job never waits on it. --small and
-#   --long together are 22. A small job past HEAVY_RUN_SMALL_WARN seconds (default 900; 0 = no warn) is warned once in
-#   its own log, and its holder line carries `long-after=HH:MM`, so every waiting line says when it passes the mark. It
-#   is a warn, never a stop: the job runs on. The wrapper itself keeps the mark (one sleep it waits on beside the job;
-#   bash 5.1+ for wait -n -p, else the job runs with no mark, said).
+#   --long together are 22.
+#   THE CAP (Flow d573fa5a, 2026-12-25: long --small runs held the one slot until queued jobs ran out of --wait): a
+#   small job is stopped 900 s after it STARTS (the queue wait does not count), by the same `timeout -k 30` inside the
+#   run that bounds a heavy hold, attached or detached, never from outside. Exit 76 and one line: resubmit without
+#   --small. HEAVY_RUN_SMALL_CAP may only lower it (the tests); no variable lifts or raises it.
+#   THE MARK: the holder line carries `long-after=HH:MM` (HEAVY_RUN_SMALL_WARN seconds, default 900; 0 = no mark), so
+#   every waiting line says when it passes; a mark under 900 s is also warned once in the job's own log. The wrapper
+#   keeps the mark (one sleep it waits on beside the job; bash 5.1+ for wait -n -p, else no mark, said).
+# - THE WAIT COSTS NO CPU (Sen 2026-12-26 16:2x, friction 5f7e122: nyx measured 32 waiters on gpu0 and 23 on gpu1 forking 20-27 times a
+#   second each, 3.5-4 cores per gate host, about 45% of gpu0's load, slowing the very gates the queue held). A queued waiter used to wake
+#   every 2 s and rescan the queue (a python3 per live ticket, twice a look): O(n) forks a look, O(n squared) for n waiters. Now it BLOCKS on a
+#   slot lock (a shared flock, let go at once: the kernel wakes it when a holder ends, no process runs while it waits) for at most
+#   HEAVY_RUN_QPOLL seconds (default 30) plus a jitter of up to half of that, so a queue does not look in step; then it looks once. A release
+#   wakes the whole queue at once; the oldest ticket still alone takes the lock, in arrival order. With several slots it blocks on each in
+#   turn, 5 s a slice (one flock, no queue scan), so a slot that frees while it watches another is noticed within 5 s. A lock that is free but not ours to
+#   take (the oldest ticket has not taken it yet) is not a wake: it sleeps a second before looking again, so it cannot spin. The memory-floor
+#   and lane-cap waits (no lock to block on) look every HEAVY_RUN_QPOLL too. A probe (--probe, --host auto's check) can read busy for the
+#   instant a waiter holds the shared lock: it only picks another host.
+# - LANE CAP (Sen 2026-12-24 12:39, Flow row 61837b19: one lane ran SIX units at once on serialhub, load 72, and the plan's JP-facing gate
+#   waited two hours): a lane (the --who name) may have at most HEAVY_RUN_LANE_CAP units RUNNING on this host (default 2; 0 = no cap; 1-8;
+#   anything else is 22), counted across the heavy, small and long classes from the holder files (who= this lane, pid alive: a stale file
+#   is not a running unit). A submit above it waits like a job under the memory floor: no slot, its ticket marked so other lanes go first,
+#   said once ("lane cap: ...") and runs, in its own class, when one of the lane's units ends; the wait counts against --wait (75, CMD not
+#   run, when it runs out). A --detach unit waits inside its own unit, so the caller's session is never held. Waiting units are not running
+#   units: submitting more than the cap queues them, it does not break the cap.
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -442,12 +467,9 @@ if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-
     [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
   done
 fi
-perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
-  local a i=0 n=$# w script= hits
+jobscript() {   # the readable script CMD runs, printed; 1 when there is none
+  local i=0 n=$# w script=
   local -a v=("$@")
-  for a in "$@"; do
-    [[ "${a##*/}" =~ [Pp][Ee][Rr][Tt][Uu][Rr][Bb]|[Mm][Uu][Tt][Aa][Nn][Tt] ]] && return 0
-  done
   # the script in execution position (Flow 80c91003): past wrappers (env, timeout, nice …) with their options and
   # values and any VAR=val, CMD's program, or an interpreter's first operand after its options; an operand the script
   # reads as data is never read here
@@ -485,9 +507,25 @@ perturbish() {   # a CMD word whose last path part names perturb/mutant, or the 
     *) script=$w ;;
   esac
   [ -n "$script" ] && [ -f "$script" ] && [ -r "$script" ] || return 1
+  printf '%s\n' "$script"
+}
+perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
+  local a script hits
+  for a in "$@"; do
+    [[ "${a##*/}" =~ [Pp][Ee][Rr][Tt][Uu][Rr][Bb]|[Mm][Uu][Tt][Aa][Nn][Tt] ]] && return 0
+  done
+  script=$(jobscript "$@") || return 1
   # the whole file is read (Flow 6c4676a8): grep -c reads all its input, so the comment filter never dies of SIGPIPE
   # (141 under pipefail, which an early grep -q exit made read as "no match")
   hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -ciE 'perturb|mutant')
+  [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
+}
+FULLRE='(^|[^A-Za-z0-9_.-])tests/run\.sh($|[^A-Za-z0-9_.-])'
+fullrun() {   # a CMD word, or a line of the job script CMD runs that is not a comment, names tests/run.sh (see HOLD CAP)
+  local a script hits
+  for a in "$@"; do [[ $a =~ $FULLRE ]] && return 0; done
+  script=$(jobscript "$@") || return 1
+  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -cE -- "$FULLRE")
   [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
 }
 if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the header)
@@ -623,6 +661,9 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
+  # the hold cap is enforced where the job runs, and ssh carries no environment: a set one is written into the command
+  # (Flow 22592918; an unset one stays the far host's own default)
+  [ -z "${HEAVY_RUN_MAX_HOLD-}" ] || run="$run && export HEAVY_RUN_MAX_HOLD=$(q "$HEAVY_RUN_MAX_HOLD")"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
   run="$run --"
@@ -683,6 +724,9 @@ POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60
 
 FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}; [[ "$FLOOR" =~ ^[0-9]{1,7}$ ]] || FLOOR=6144; FLOOR=$((10#$FLOOR))
+# PER-LANE RUNNING CAP (Sen 2026-12-24 12:39, Flow row 61837b19: one lane ran six units at once, load 72): see the header.
+LANECAP=${HEAVY_RUN_LANE_CAP-2}
+[[ "$LANECAP" =~ ^[0-8]$ ]] || { echo "heavy-run: HEAVY_RUN_LANE_CAP must be 0-8 (0 = no cap; default 2): $(clean "$LANECAP" 20)" >&2; exit 22; }
 memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds the job (fail closed)
   local kb; kb=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]\{1,12\}\) kB$/\1/p' "${HEAVY_RUN_MEMINFO:-/proc/meminfo}" 2>/dev/null | head -n 1)
   printf '%s' "$(( ${kb:-0} / 1024 ))"
@@ -745,6 +789,18 @@ holder() {   # one line about the current holder(s), for people; a missing or ju
   printf '%s' "$out"
 }
 held() { local k; for ((k = 1; k <= SLOTS; k++)); do [ ! -s "$(slotlock "$k").holder" ] || return 0; done; return 1; }
+lane_running() {   # this lane's RUNNING units on this host, every class: holder files whose who= is this lane and whose pid still runs
+  local base f h p w me c=0; me=$(clean "$WHO" 64)
+  for base in "${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}" "${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}" "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do
+    for f in "$base.holder" "$base".{2..8}.holder; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      h=$(head -c 600 -- "$f" 2>/dev/null | head -n 1)
+      w=$(sed -n 's/^who=\([^ ]*\) .*/\1/p' <<<"$h"); p=$(sed -n 's/.*\bpid=\([0-9]\{1,9\}\)\b.*/\1/p' <<<"$h")
+      [ "$w" = "$me" ] && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && c=$((c + 1))
+    done
+  done
+  printf '%s' "$c"
+}
 
 # The queue: one ticket file per waiting run, named <20-digit ns arrival>.<pid>.<pid's start time in clock ticks>.
 # Only the run whose ticket is the oldest LIVE one may try the flock, so the lock goes to waiters in arrival order and
@@ -905,8 +961,8 @@ trap 'rm -f -- "$QDIR/$ME"' EXIT
 TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$(date +%Y-%m-%dT%H:%M:%S%z)"
 printf '%s\n' "$TLINE" > "$QDIR/$ME" \
   || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
-QPOLL=${HEAVY_RUN_QPOLL:-2}
-[[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
+QPOLL=${HEAVY_RUN_QPOLL:-30}
+[[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=30
 JOBLOG=${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}
 t_in=$SECONDS; q_in=""; h_in=-   # the entry: the clock, the live runs ahead, the live holder (its who=, else -)
 holder_who() {   # the who= of the first slot holder whose pid still runs, else -; for the record only, never a decision
@@ -940,7 +996,34 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
   [ "$l" -gt $((QPOLL * 1000000)) ] && l=$((QPOLL * 1000000))
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
 }
-dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1
+qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds plus a jitter of up to half of it (the header: THE WAIT COSTS NO CPU)
+  local l us end_us rem slice k fd t0 rc j=0 dead=0
+  l=$(left_us); [ "$l" -gt 0 ] || return 0
+  us=$(( QPOLL * 1000000 + ( (RANDOM * 32768 + RANDOM) % (QPOLL * 500000 + 1) ) ))
+  [ "$us" -gt "$l" ] && us=$l
+  end_us=$(( $(now_us) + us ))
+  while :; do
+    rem=$(( end_us - $(now_us) )); [ "$rem" -gt 0 ] || return 0
+    slice=$rem; [ "$SLOTS" -gt 1 ] && [ "$slice" -gt 5000000 ] && slice=5000000   # several slots: rotate, 5 s on each, so a slot we did not watch is noticed
+    k=$(( ($1 + j) % SLOTS + 1 )); j=$((j + 1))                                  # the first slot follows our place in line
+    if ! exec {fd}<>"$(slotlock "$k")"; then   # (Oracle r1 of 761, F3) a lock we cannot open is skipped, the others are still watched; all dead: nap
+      dead=$((dead + 1)); [ "$dead" -ge "$SLOTS" ] && { nap; return 0; }
+      continue
+    fi
+    dead=0   # only CONSECUTIVE unopenable slots mean "all dead": a rotation that meets the dead one again after a good slice is not
+    t0=$SECONDS
+    flock -s -w "$((slice / 1000000)).$(printf '%06d' $((slice % 1000000)))" "$fd"; rc=$?
+    if [ "$rc" = 0 ]; then
+      flock -u "$fd"; exec {fd}>&-
+      [ "$((SECONDS - t0))" -ge 1 ] || sleep 1   # the lock was free at once: not a wake (the oldest ticket has not taken it yet): do not spin
+      return 0
+    fi
+    exec {fd}>&-
+    [ "$rc" = 1 ] || { nap; return 0; }          # (F2) only 1 is "the slice ran out"; any other code is an error (flock -s on a lock it cannot share): nap, never spin
+    [ "$SLOTS" -gt 1 ] || return 0               # one slot: the whole interval was one blocking wait
+  done
+}
+dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1; capsaid=0
 underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
  while :; do
@@ -948,6 +1031,12 @@ while :; do
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$memsaid" = 1 ] || { echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$(memwaiters)" >&2; memsaid=1; }
     before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+    looked=1; nap; continue
+  fi
+  if [ "$LANECAP" != 0 ] && [ "$(lane_running)" -ge "$LANECAP" ]; then   # the lane is at its running cap: wait without a slot, marked, so other lanes go first
+    [ "$marked" = 1 ] || { mark 1; marked=1; }
+    [ "$capsaid" = 1 ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) has $(lane_running) units running on this host (cap $LANECAP, HEAVY_RUN_LANE_CAP); waiting for one to end, holding no slot" >&2; capsaid=1; }
+    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed at its cap of $LANECAP running units for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
@@ -976,11 +1065,12 @@ while :; do
   before_dl || break
   # (xreview r4 of 571, finding 1) a non-blocking try after the first look (under a second left: the step truncates to
   # 0) sleeps like a queued look, at most to the deadline; it used to try again at once, a busy poll to the deadline
-  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ] || [ "$nb" = 1 ]; then nap; fi
+  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ] || [ "$nb" = 1 ]; then qwait "$n"; fi
  done
  [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
  flock -u 9; have=0
  before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ [ "$marked" = 1 ] || { mark 1; marked=1; }   # (Oracle r1 of 761, F1) it naps up to QPOLL now: marked, so the queue behind it does not sit behind a FREE lock
  nap   # the retry waits its turn like any other look
 done
 # (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
@@ -998,10 +1088,13 @@ t_run=$SECONDS; w_in=$((t_run - t_in))
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours
 HOLDER="$(slotlock "$SLOT").holder"
 HOLDMAX=0
-if [ "$CLASS" = heavy ]; then HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=3600; HOLDMAX=$((10#$HOLDMAX)); fi
+if [ "$CLASS" = heavy ]; then
+  HOLDDEF=3600; ! fullrun "$@" || HOLDDEF=7200
+  HOLDMAX=${HEAVY_RUN_MAX_HOLD:-$HOLDDEF}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=$HOLDDEF; HOLDMAX=$((10#$HOLDMAX))
+fi
 capw=""; [ "$HOLDMAX" = 0 ] || capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"
-SWARN=0   # the 15-min rule for the small slot (see the header): a warn, never a stop
-if [ "$CLASS" = small ]; then SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
+SWARN=0; SCAP=0   # the 15-min rule for the small slot (see the header): the mark, and the cap
+if [ "$CLASS" = small ]; then SCAP=${HEAVY_RUN_SMALL_CAP:-900}; { [[ "$SCAP" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$SCAP" -le 900 ]; } || SCAP=900; SWARN=${HEAVY_RUN_SMALL_WARN:-900}; [[ "$SWARN" =~ ^[0-9]{1,6}$ ]] || SWARN=900; SWARN=$((10#$SWARN)); fi
 if [ "$SWARN" != 0 ] && ! { [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSINFO[0]}" = 5 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; }; then
   echo "heavy-run: bash $(clean "$BASH_VERSION" 32) has no wait -n -p (5.1+): no 15-min warn for this job" >&2; SWARN=0
 fi
@@ -1028,6 +1121,7 @@ if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
+[ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
 held_at=$SECONDS
 if env --default-signal=HUP,INT true 2>/dev/null; then
   env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &
@@ -1047,7 +1141,7 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
   if [ -n "$spid" ]; then wait -n -p dp "$jp" "$spid"; w=$?; else wait "$jp"; w=$?; fi
   if [ -n "$spid" ] && [ "${dp:-}" = "$spid" ]; then   # a signal leaves dp unset (bash), so ${dp:-}
     spid=""
-    echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
+    [ "$SWARN" -ge "$SCAP" ] || echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
     continue
   fi
   # 127 from a wait AFTER the job was reaped (a signal ended the wait that collected it) is wait's own "no such job":
@@ -1061,6 +1155,9 @@ done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
+fi
+if [ "$SCAP" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$SCAP" ]; then
+  echo "heavy-run: stopped at the --small cap (${SCAP}s; the 15-min rule): resubmit without --small (--long on this host, or as a heavy job)" >&2; r=76
 fi
 if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
   for a in "${ARTS[@]}"; do

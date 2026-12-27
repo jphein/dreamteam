@@ -8,3 +8,6 @@ ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/unpushed-commits-check.sh
 IOSchedulingClass=idle
 Nice=15
 TimeoutStartSec=45min
+# the CHECK's mail to Sen names a sender, the realmwatch lane (Sen 2026-12-26 06:31): unset, agent-mail falls back
+# to the bare host sender `agent`, which CHECK mail-from counts (Flow 9eed9062)
+Environment=AGENT_MAIL_FROM=realmwatch

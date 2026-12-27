@@ -1,7 +1,7 @@
 # pr-merge.sh and lead-stamp: a stamp's condition travels with it (2026-12-25)
 
 **Suites:** `tests/test-pr-merge-stamp.sh` (`scripts/pr-merge.sh`), `tests/test-lead-stamp.sh` (`scripts/lead-stamp`).
-**Mutants:** `tests/perturb-pr-merge.sh` (M28-M30), `tests/perturb-lead-stamp-mail.sh` (eight new). Order: Flow row
+**Mutants:** `tests/perturb-pr-merge.sh` (M39-M41; M28-M30 before the merge with main), `tests/perturb-lead-stamp-mail.sh` (eight new). Order: Flow row
 343a0ea8 (the lead, 2026-12-25).
 
 ## What happened

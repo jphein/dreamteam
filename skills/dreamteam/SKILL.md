@@ -464,6 +464,23 @@ who's alive, the other says what each was doing.
    if the orchestrator wrote the post-completion save (see § MemPalace Integration §
    post-completion save) — that index-card entry is what makes the team findable.
 
+### Messages land between tool rounds
+
+A message reaches an agent only between its tool calls: a teammate in a long call (a build, a mutation sweep, a deploy
+watch) reads it at its next tool round, and JP's mid-turn line reaches the lead only with the lead's next tool result.
+Measured twice: deploy conditions reached a fixer 30 min late, after both merges (TOOLING-FRICTION 2026-11-13 13:2x),
+and JP's "where is this form?" reached the lead 37 min late, after the work it would have stopped (2026-12-04 10:5x).
+So:
+- **The conditions go in the spawn prompt**, never in a message after the spawn: the order, the cleanup, the deploy
+  conditions, the scratch rules.
+- **A teammate's long wait runs in the background** (`run_in_background`, or a Monitor on its output) and the teammate
+  returns to its loop, so its mailbox drains between steps.
+- **The lead never blocks more than about 60 s in one foreground call**: a longer run goes to the background, and the
+  lead reads its queue (plan-chat, raven, teammates) at each wake.
+
+Mechanism: none yet (2026-12-25; candidate: a hook that stamps "delivered at" beside "sent at" so the lag shows in the
+transcript).
+
 ### Pane visibility — check before escalating
 
 **Before concluding an agent is stuck or ignoring SendMessage, read its pane.** A
@@ -624,6 +641,17 @@ These belong in every agent prompt and have prevented the failure mode when foll
 2. **`git worktree list` verification** before any edit on every turn.
 3. **No `git branch -m`, no `git checkout` of another branch, no `git worktree` commands** — only the orchestrator runs those.
 4. **STOP-and-escalate on unexpected branch state** — branches "disappearing" or HEAD shifting unexpectedly means a sibling is colliding; do not try to fix locally.
+5. **A clone goes to a path that does not exist yet** — every lane shares `~/srv/wt`, so a name one lane expects is
+   often another's. Name it for the job (`<repo>-<row8>`, `gate-<job>-<sha7>`) and check first: `[ -e "$p" ] && exit 1`;
+   never `rm -rf <path> && git clone` (a gate did that on 2026-12-02 and deleted another lane's worktree of the same
+   name; TOOLING-FRICTION 2026-12-02 10:13).
+6. **Look at a tree before deleting it** — `ls` it and `git -C <path> status`;
+   a `.git` that is a file is someone's worktree, so stop. Remove only the exact paths you created this task; a dir you `cd` into is not yours. A post-merge
+   align switched a lane's clone under a subagent's uncommitted work (2026-12-05 09:47): align only your own clone, and
+   give a subagent its own `git worktree add`, never your clone.
+
+Mechanism: none yet (2026-12-25; candidate: a PreToolUse refusal of `rm -rf` under `~/srv/wt` when the target's `.git`
+is a worktree gitdir file).
 
 > **Now backed by a hook (issue #5):** `worktree-guard.sh` (PreToolUse `Edit|Write`) fires
 > *inside* each teammate session and — **only** for a `.claude/worktrees/…` cwd — `exit 2`-blocks
@@ -687,10 +715,25 @@ mark leaves the new head unmarked, as it should. The first real marks: ubox0 PRs
 192 to 196, 2026-11-28 (ids 60117161628, 60119807523, 60120982592, 60121426784,
 60121555890). `tests/test-local-gate-status.sh` is its gate (a recording gh stub).
 
+**Asking for the stamp** (docs/MANAGEMENT.md section 9). An ask for the lead's merge stamp names the PR and its
+head sha, the gate line, the red step, the mutant count (applied, red, survived) and the review state. It always
+carries the scan line:
+
+```
+gitleaks: <BASE>..<HEAD> <N> commits, <FINDINGS>, rc <N>
+```
+
+The first time gitleaks runs on a host, the line also names its positive control: a planted fake key the same command
+reports. An ask without the line goes back unstamped, which costs a round trip; four did on 2026-12-25. Mechanism:
+none yet (2026-12-25). The candidate is `scripts/lead-stamp` refusing a PR with no gitleaks comment at its head
+(friction row 2026-12-25 20:45, due 12-31).
+
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs
 manifest) resolves only while the branch ref survives. Deleting it is what
-finally breaks the check, long after the merge that caused it.
+finally breaks the check, long after the merge that caused it. Open PRs based on
+that branch are retargeted to the merged PR's base first (GitHub closes them
+otherwise); if one cannot be, the branch is kept and pr-merge.sh exits 5.
 
 #### Working GitHub during a wave — rules, each measured 2026-09-11
 
@@ -698,6 +741,11 @@ finally breaks the check, long after the merge that caused it.
   edit` are GraphQL and are variously rate-limited or broken outright by the
   projects-classic deprecation. Read issues with `gh api repos/O/R/issues/N`;
   edit a body with `gh api -X PATCH repos/O/R/pulls/N -F body=@file`.
+  **Two named exceptions, and nothing else goes through GraphQL** (Sen, Sat
+  2026-12-26 20:20): the mutation that marks a draft ready for review, and ONE
+  read-only `reviewThreads { isResolved }` query, run before a gate line on a repo
+  that requires every conversation resolved, because REST has no resolution
+  field. Mechanism: none yet (2026-12-26).
 - **`gh api rate_limit` cannot warn you.** It reports only the REST budget and
   read 5000 remaining throughout an outage in which every `gh pr …` call failed:
   GraphQL *secondary* limits are invisible to it.
@@ -752,6 +800,10 @@ scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--mode
   lane's screen. Only then send the brief.
 - The record (`scripts/lane-registry.sh list`) is what `scripts/lane-relaunch.sh` brings back at boot. A lane you
   retire: `lane-registry.sh forget <name>`. A lane you pause: `record <name> --parked yes`, or the parked-lanes file.
+- **A lane's named teammates start "Not logged in"** while the pool is fine: its tmux session env lacks the
+  placeholder key (the session predates the launch helper or the host's allowlist). `scripts/lane-relaunch.sh
+  --session-keys [--dry-run] [--only <name>]` puts it into every running lane's session env, reads it back and
+  compares it with the value just set (never printing it); `NOT set: <reason>` exits 1. It starts and types nothing. Only teammates spawned after it see the key.
 - **Relaunching one lane by hand** (`scripts/lane-relaunch.sh --only <name>`, e.g. to drop a lost `--settings` file;
   Flow 7fbc9806, money 2026-12-10). Its CronCreate jobs live only in its session and end with it, so:
   1. Ask the lane to write its CronList (each job's schedule, recurring or one-shot, and the exact prompt) to
@@ -837,7 +889,7 @@ the real ones get ignored.** ⭐ **The test is JP's own wording: does this REALL
 
 🟢 **Since 2026-09-28 the answer is almost always NO** (JP: "I never want to be the bottleneck again … across all projects"; `~/.claude/CLAUDE.md` "JP is never the bottleneck"):
 - Lanes validate, test and **merge their own PRs**: CI green, the project gate, a red perturbation, a secret scan, and an Oracle verdict for license, signing, secrets or CI code.
-- **Checkpoint before the perturbation** (luna 2026-11-11 09:1x: a `git checkout` "restore" after a red run wiped an uncommitted parser, so that red proved nothing): commit or `git stash` your work first, make the perturbation, see red, then restore with `git revert`/`git stash pop`; never `git checkout -- <file>` on uncommitted work.
+- **Checkpoint before the perturbation** (luna 2026-11-11 09:1x: a `git checkout` "restore" after a red run wiped an uncommitted parser, so that red proved nothing): commit or `git stash` your work first, make the perturbation, see red, then restore with `git revert`/`git stash pop`; never `git checkout -- <file>` on uncommitted work. Mechanism: `scripts/perturb.sh <worktree> <file> <sed> -- <test>` refuses a dirty tree and runs the test clean and mutated in a throwaway worktree of the starting commit, so the real file is never written.
 - **Sonnet tier: Opus decides and reviews, Sonnet executes bounded work behind a gate** (JP 2026-11-12 03:5x "yes as you suggest"): an Agent prompt that begins `TIER: sonnet` passes the model guard only with `CLASS:` (review | watcher now; implementation after one week of rework evidence and JP's word), `SPEC: <path>`, `TEST: <command>`, `REVIEWER: <Opus lane or Oracle>` lines and a name starting `sonnet-`; classes in `~/.claude/scripts/sonnet-classes.txt`. Review fan-out = one `sonnet-review-<lens>` per lens, one Opus verifier adjudicates. Still Opus only: the lead, anything in JP's name or to outside people, decisions, security/infra/money changes, first irreversible runs, voice with JP. Haiku only for `MECHANICAL-JOB:` rows in `~/.claude/scripts/mechanical-jobs.txt`.
 - **One report, short; end the turn with one line** (JP 2026-11-12 03:4x, token plan item 4: every teammate report reached the lead twice, as a SendMessage and again as the idle-notification result; Oracle reports ran 1,500 words): send the report ONCE by SendMessage, at most 15 lines in the four-part shape (Changed / Checked / Evidence / Not verified), then end your turn with a single line ("Sent Sen the report."), never the report again. No duplicate "idle" prose, no insight boxes in reports.
 - **Oracle only where the step is irreversible or touches deployed infrastructure** (token plan item 4): a docs-only PR, a rebase with an identical tree, or a scripts-only change merges on CI + the project gate + a red perturbation + the secret scan; the lead spawns or re-uses the Oracle only for deletions, infra, security code and the first run of anything that destroys data.
