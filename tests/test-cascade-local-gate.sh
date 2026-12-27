@@ -18,15 +18,17 @@ cat > "$t/gh" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$T/calls"
 case "$*" in
+  *"/pulls/8 "*".state"*) printf 'open\tfalse\tbr\tmain\t%s\tanother change\n' "$HEAD" ;;
   *"/pulls/7 "*".state"*) printf 'open\tfalse\tbr\tmain\t%s\ta change\n' "$HEAD" ;;           # the cascade's read
   *"/compare/main...br "*) echo 0 ;;                                                       # behind_by: up to date
   *"/compare/main...$HEAD"*) cat "$T/files" ;;                                             # pr-merge's file list
-  *"/issues/7/comments"*) printf 'page\nc'; printf 'sen-stamp: %s' "$HEAD" | base64 -w0; echo ;;
+  *"/issues/"[78]"/comments"*) printf 'page\nc'; printf 'sen-stamp: %s' "$HEAD" | base64 -w0; echo ;;
   *"-X PUT"*"/pulls/7/merge"*) printf 'true\tPull Request successfully merged\t%s\n' "$MERGE40" ;;
   *"/commits/$MERGE40"*".commit.tree.sha"*) echo "$TREE" ;;
   *"/commits/$HEAD"*".commit.tree.sha"*) echo "$TREE" ;;
   *"--jq .changed_files"*) echo 1 ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
+  *"/pulls/8"*) printf 'title\t8\tbr\tmain\t%s\n' "$HEAD" ;;
   *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
   *"/commits/HEAD"*) echo "$MERGE40" ;;
   *"/commits/main"*) echo "$MERGE40" ;;
@@ -51,51 +53,68 @@ run o/r 7
   && ok "a sensitive PR without the pass-through stops (exit 2), merges nothing and names the per-PR form" \
   || bad "fail-closed [$rc] out=$out"
 
-run --gate-rc 7=0 --suite "7=bash tests/run-all.sh" --ran-on 7=build-1 o/r 7
+run --gate-rc 7=0 --suite "7=bash tests/run-all.sh" --suite-sha 7=$HEAD --ran-on 7=build-1 o/r 7
 want=$(printf '%s\n' --ran-on build-1 o/r "$MERGE40" success "bash tests/run-all.sh" 0 "https://github.com/o/r/pull/7")
 [ "$rc" = 0 ] && merged && posted && [ "$(cat "$t/lgs-args" 2>/dev/null)" = "$want" ] \
   && ok "with --gate-rc/--suite/--ran-on for that PR it merges, and the suite line reaches local-gate-status" \
   || bad "pass-through [$rc] args=$(tr '\n' '|' < "$t/lgs-args" 2>/dev/null) out=$out"
 
-run --gate-rc 7=0 --suite "7=make check" o/r 7
+run --gate-rc 7=0 --suite "7=make check" --suite-sha "7=${HEAD^^}" o/r 7
 want=$(printf '%s\n' o/r "$MERGE40" success "make check" 0 "https://github.com/o/r/pull/7")
 [ "$rc" = 0 ] && merged && [ "$(cat "$t/lgs-args" 2>/dev/null)" = "$want" ] \
   && ok "--ran-on is optional, as in pr-merge.sh" || bad "no ran-on [$rc] args=$(tr '\n' '|' < "$t/lgs-args" 2>/dev/null)"
 
-run --gate-rc 8=0 --suite "8=make check" o/r 7
+run --gate-rc 8=0 --suite "8=make check" --suite-sha 8=$HEAD o/r 7
 [ "$rc" = 2 ] && ! api_calls && ok "a pass-through for a PR not in the queue is a usage error before any API call" \
   || bad "stray PR [$rc] calls=$(wc -l < "$t/calls")"
 
-run --suite "7=make check" o/r 7
+run --suite "7=make check" --suite-sha 7=$HEAD o/r 7
 [ "$rc" = 2 ] && ! api_calls && ok "--suite without --gate-rc for the same PR is a usage error before any API call" \
   || bad "half pair [$rc]"
 
-run --gate-rc 7=0 --ran-on 7=build-1 o/r 7
-[ "$rc" = 2 ] && ! api_calls && ok "--gate-rc and --ran-on without --suite is a usage error before any API call" \
+run --gate-rc 7=0 --suite-sha 7=$HEAD --ran-on 7=build-1 o/r 7
+[ "$rc" = 2 ] && ! api_calls && ok "the rest without --suite is a usage error before any API call" \
   || bad "no suite [$rc]"
 
-run --gate-rc 7=1 --suite "7=make check" o/r 7
+run --gate-rc 7=1 --suite "7=make check" --suite-sha 7=$HEAD o/r 7
 [ "$rc" = 2 ] && ! api_calls && ok "a failing local gate (--gate-rc 7=1) never merges: usage error before any API call" \
   || bad "rc 1 [$rc]"
 
 # each value is given once and its other half is good, so only that value's own check can refuse it
-G=(--gate-rc 7=0) U=(--suite "7=make check")
+A=(--suite-sha 7=$HEAD) G=(--gate-rc 7=0 "${A[@]}") U=(--suite "7=make check")
+R=("${U[@]}" "${A[@]}")
 refused(){ local why=$1; shift; run "$@" o/r 7; [ "$rc" = 2 ] && ! api_calls && ok "refused before any API call: $why" || bad "$why [$rc]"; }
-refused "--gate-rc with no =" "${U[@]}" --gate-rc 7
+refused "--gate-rc with no =" "${R[@]}" --gate-rc 7
 refused "--gate-rc with no PR" "${U[@]}" "${G[@]}" --gate-rc =0
 refused "--gate-rc with a PR that is not a number" "${U[@]}" "${G[@]}" --gate-rc x=0
 refused "--gate-rc with a leading zero" "${U[@]}" "${G[@]}" --gate-rc 07=0
-refused "--gate-rc with no value" "${U[@]}" --gate-rc 7=
-refused "--gate-rc with a word" "${U[@]}" --gate-rc 7=ok
+refused "--gate-rc with no value" "${R[@]}" --gate-rc 7=
+refused "--gate-rc with a word" "${R[@]}" --gate-rc 7=ok
 refused "--suite with no =" "${G[@]}" --suite 7
 refused "--suite empty" "${G[@]}" --suite 7=
 refused "--suite blank" "${G[@]}" --suite "7=   "
 refused "--suite that is a flag" "${G[@]}" --suite 7=-x
 refused "--suite of two lines" "${G[@]}" --suite $'7=make\ncheck'
+P=(--gate-rc 7=0 "${U[@]}")
+refused "no --suite-sha" "${P[@]}"
+refused "--suite-sha short" "${P[@]}" --suite-sha 7=${HEAD:0:12}
+refused "--suite-sha of 40 chars, not hex" "${P[@]}" --suite-sha 7=${HEAD:0:39}g
+refused "--suite-sha twice" "${P[@]}" "${A[@]}" "${A[@]}"
 refused "--ran-on that is not a host name" "${G[@]}" "${U[@]}" --ran-on 7=-x
-refused "--gate-rc twice" "${U[@]}" "${G[@]}" "${G[@]}"
+refused "--gate-rc twice" "${U[@]}" "${G[@]}" --gate-rc 7=0
 refused "--suite twice" "${G[@]}" "${U[@]}" --suite 7=again
 refused "--ran-on twice" "${G[@]}" "${U[@]}" --ran-on 7=a --ran-on 7=b
+
+OLD=1111111111111111111111111111111111111111
+for d in "" --dry-run; do
+  run $d --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$OLD o/r 7
+  [ "$rc" = 2 ] && ! merged && ! posted && grep -q "ran at $OLD, the head is $HEAD" <<<"$out" \
+    && ok "a suite that ran at another head merges nothing (exit 2) and both shas are named ${d:-}" || bad "stale suite ${d:-} [$rc] out=$out"
+done
+
+run --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$HEAD o/r 7 8
+[ "$rc" = 2 ] && [ "$(grep -c -- "-X PUT" "$t/calls")" = 1 ] && grep -q -- "-X PUT.*/pulls/7/merge" "$t/calls" && grep -q -- "--gate-rc 8=0 --suite" <<<"$out" \
+  && ok "the line for #7 merges #7 alone; #8, sensitive with no line of its own, stops the cascade" || bad "two PRs [$rc] $(grep PUT "$t/calls") out=$out"
 
 printf 'src/app.py\n' > "$t/files"                                   # an ordinary path
 run o/r 7
