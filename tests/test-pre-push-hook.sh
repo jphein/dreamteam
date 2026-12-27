@@ -65,6 +65,24 @@ head=$(git -C "$T/w" rev-parse HEAD)
 { grep -qx "args:2:origin:$T/remote.git" "$STUB_LOG" && grep -q "^HEAD $head refs/heads/main 0\{40\}$" "$STUB_LOG"; } \
   && ok "the pass gets git's remote name, URL and ref line" || bad "the pass got: $(tr '\n' '|' < "$STUB_LOG" 2>/dev/null)"
 
+# an empty PD_PREPUSH is a mistake, not "use the default": the hook refuses and says so (r2)
+PD_PREPUSH="" push; r=$?
+{ [ "$r" != 0 ] && grep -q "PD_PREPUSH is set but empty" "$T/out"; } \
+  && ok "an empty PD_PREPUSH refuses and says it is empty" || bad "empty PD_PREPUSH: rc $r: $(tail -n 2 "$T/out" | tr '\n' '|')"
+# HOME unset: the default path cannot be built, the hook refuses in its own words
+HOME_SAVE=$HOME; unset HOME
+git -C "$T/w" push -q origin HEAD:refs/heads/main > "$T/out" 2>&1; r=$?
+export HOME=$HOME_SAVE
+{ [ "$r" != 0 ] && grep -q "HOME is not set" "$T/out"; } \
+  && ok "HOME unset refuses and says so" || bad "HOME unset: rc $r: $(tail -n 2 "$T/out" | tr '\n' '|')"
+# stdin on a DELETE line reaches the pass byte for byte (the new-branch line alone does not pin that)
+PD_PREPUSH="$T/stub" git -C "$T/w" push -q origin HEAD:refs/heads/side > /dev/null 2>&1 || true
+side=$(git -C "$T/remote.git" rev-parse -q --verify refs/heads/side || echo none)
+rm -f "$STUB_LOG"
+STUB_RC=0 PD_PREPUSH="$T/stub" git -C "$T/w" push -q origin :refs/heads/side > "$T/out" 2>&1; r=$?
+{ [ "$r" = 0 ] && grep -qx "(delete) 0\{40\} refs/heads/side $side" "$STUB_LOG"; } \
+  && ok "a delete line reaches the pass exactly: (delete), the zero id, the ref, the old id" || bad "delete line: rc $r, the pass got: $(tr '\n' '|' < "$STUB_LOG" 2>/dev/null)"
+
 # --- Part B: the installed pass, end to end ---
 if [ ! -x "$REAL_PP" ] || [ ! -x "$(dirname "$REAL_PP")/pd-scan" ]; then
   bad "the installed pass is missing ($REAL_PP and pd-scan beside it): part B cannot run"

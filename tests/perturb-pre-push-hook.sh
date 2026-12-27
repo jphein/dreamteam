@@ -39,6 +39,9 @@ mut M5-default-not-home      '$HOME/.claude/scripts/pd-prepush' '/usr/local/bin/
 mut M6-seam-ignored          '${PD_PREPUSH:-$HOME/.claude/scripts/pd-prepush}' '$HOME/.claude/scripts/pd-prepush'
 mut M7-exists-not-exec       '[ ! -x "$P" ]'                   '[ ! -e "$P" ]'
 mut M8-stdin-dropped         'exec "$P" "$@"'                  'exec "$P" "$@" </dev/null'
+mut M9-empty-seam-falls-through 'if [ "${PD_PREPUSH+set}" = set ] && [ -z "$PD_PREPUSH" ]; then' 'if false; then'
+mut M10-home-unset-not-refused  ': "${HOME:?pre-push: HOME is not set; refusing the push}"' ':'
+mut M11-delete-line-dropped     'exec "$P" "$@"'               'exec "$P" "$@" < <(sed "/^(delete)/d")'
 
 echo "perturb-pre-push-hook: $red/$total RED, $problems not red"
 [ "$problems" = 0 ] && [ "$red" = "$total" ]
