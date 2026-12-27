@@ -114,7 +114,7 @@ done
 # docs/MODEL-POLICY.md "Lane default"): every registered, UNPARKED lane of THIS host (lane-registry.sh list: its model is
 # what the lane was last started with, refreshed by its SessionStart hook) runs on the default. Per lane:
 #   ok     the default (or the default with a context suffix, e.g. claude-opus-5-5[1m])
-#   fail   Sonnet or Haiku: those are for one bounded mechanical item under an Opus lead, never for a lane
+#   fail   Sonnet or Haiku, in any case: those are for one bounded mechanical item under an Opus lead, never for a lane
 #   warn   a step UP (any other model: a row may name one, so it is not a divergence, but it is not the default either),
 #          or no model recorded (unjudged is not ok)
 # A parked lane runs nothing and is not judged; a record for another host is that host's (list skips it). A record the
@@ -125,10 +125,12 @@ lok=0; ln=0
 lst=$(bash "$ROOT/scripts/lane-registry.sh" list 2>/dev/null); lrc=$?
 while IFS=$'\t' read -r n _h p _s _c m; do
   [ -n "$n" ] && [ "$p" != yes ] || continue
-  ln=$((ln + 1))
+  ln=$((ln + 1)); lm=${m,,}   # the families match in any case: 'Sonnet' or 'claude-SONNET-5-5' is Sonnet, never a step up
   case "$m" in
-    "$EXPECT"|"$EXPECT"\[*) lok=$((lok + 1)) ;;
-    -|"")                bad+=("lane $n no model recorded"); [ "$st" = fail ] || st=warn ;;
+    "$EXPECT"|"$EXPECT"\[*) lok=$((lok + 1)); continue ;;
+    -|"")                bad+=("lane $n no model recorded"); [ "$st" = fail ] || st=warn; continue ;;
+  esac
+  case "$lm" in
     *sonnet*|*haiku*)    bad+=("lane $n $m"); st=fail ;;
     *)                   bad+=("lane $n $m (above the default: a step up belongs on its row)"); [ "$st" = fail ] || st=warn ;;
   esac
