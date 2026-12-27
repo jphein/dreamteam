@@ -22,7 +22,7 @@ M = [
     ("F14-listen-as-root", "tool", '[ "$acct" = nobody ] || no "listen', 'true || no "listen'),
     ("F15-hold-as-root", "tool", '[ "$1" = nobody ] || no "hold runs', 'true || no "hold runs'),
     ("F16-release-any-user", "tool", '"$PKILL" -u "$NOBODY" -f', '"$PKILL" -f'),
-    ("F17-chown-root-no-mode", "tool", '[ "$1" = nobody ] || { account "$1"; no "chown-test root takes --mode 666"; }; target=$NOBODY',
+    ("F17-chown-root-no-mode", "tool", '[ "$1" = nobody ] || { account "$1"; no "chown-test root takes --mode 644 or 600"; }; target=$NOBODY',
      'account "$1"; target=$NOBODY'),
     ("F18-caller-root", "tool", '^[1-9][0-9]{0,9}$ ]] || no "chown-test needs', '^[0-9]{1,10}$ ]] || no "chown-test needs'),
     ("F19-any-node-job", "tool", '*) no "no node job', '*) : "no node job'),
@@ -36,6 +36,9 @@ M = [
     ("P8-whole-home", "chown-test.py", 'home.rstrip("/") + "/.cache/"]', 'home.rstrip("/") + "/"]'),
     ("P9-tmp-look-alike", "chown-test.py", 'roots = ["/tmp/", "/var/tmp/", f"/run', 'roots = ["/tmp", "/var/tmp/", f"/run'),
     ("P10-run-user-look-alike", "chown-test.py", 'f"/run/user/{caller}/",', 'f"/run/user/{caller}",'),
+    # r2 item 1: no group or other write once given away (protected_hardlinks then lets no one else link the file)
+    ("F21-mode-666-ok", "tool", "case $4 in 644|600) ;;", "case $4 in 644|600|666) ;;"),
+    ("P14-nobody-writable-ok", "chown-test.py", "if target == 65534 and st.st_mode & 0o022:", "if False:"),
     # r1 row 1: the file's directory is the caller's own and private
     ("P11-dir-any-owner", "chown-test.py", "if dst.st_uid != caller or dst.st_mode & 0o022:", "if dst.st_mode & 0o022:"),
     ("P12-dir-others-write", "chown-test.py", "if dst.st_uid != caller or dst.st_mode & 0o022:", "if dst.st_uid != caller:"),

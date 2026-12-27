@@ -1,6 +1,6 @@
-"""test-foreign-uid chown-test: gives the caller's own regular file to nobody, or to root with mode 0666.
+"""test-foreign-uid chown-test: gives the caller's own regular file to nobody, or to root with mode 0644 or 0600.
 Run only by the tool, as root: python3 -I -S chown-test.py CALLER_UID CALLER_HOME TARGET_UID MODE PATH, where MODE is
-'-' (TARGET_UID 65534) or '666' (TARGET_UID 0). Every check is made again here. PATH is walked one part at a time from /
+'-' (TARGET_UID 65534) or '644' or '600' (TARGET_UID 0). Every check is made again here. PATH is walked one part at a time from /
 and no part is followed through a symbolic link, so the file changed is the one the string names. The file's directory
 must be the caller's own and writable by no one else (so never /tmp or /var/tmp themselves)."""
 import os
@@ -21,8 +21,8 @@ def main(argv):
     if not re.fullmatch(r"[1-9][0-9]{0,9}", caller):
         no("chown-test: bad caller uid")
     caller = int(caller)
-    if (target, mode) not in (("65534", "-"), ("0", "666")):
-        no("chown-test: the target is nobody, or root with mode 666")
+    if (target, mode) not in (("65534", "-"), ("0", "644"), ("0", "600")):
+        no("chown-test: the target is nobody, or root with mode 644 or 600 (no group or other write)")
     target = int(target)
     if not home.startswith("/") or "\0" in home or "\0" in path:
         no("chown-test: bad home or PATH")
@@ -61,10 +61,14 @@ def main(argv):
     if dst.st_uid != caller or dst.st_mode & 0o022:
         no("PATH's directory is not the caller's own, or others can write it: the file must sit in a private directory "
            "(never directly in /tmp or /var/tmp, where anyone can plant a name)")
+    # no group or other write once given away: with fs.protected_hardlinks=1 a user links only a file they own or can
+    # read and write, so no one else can link a file given to nobody (its mode kept) or to root (mode 644 or 600)
+    if target == 65534 and st.st_mode & 0o022:
+        no("PATH is writable by group or others: a file given away keeps no group or other write")
     try:
         os.fchown(f, target, -1)
-        if mode == "666":
-            os.fchmod(f, 0o666)
+        if mode != "-":
+            os.fchmod(f, int(mode, 8))
     except OSError as e:
         sys.stderr.write(f"test-foreign-uid: chown-test failed: {e.strerror}\n")
         sys.exit(1)
