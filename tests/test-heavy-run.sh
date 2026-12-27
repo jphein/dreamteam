@@ -15,7 +15,7 @@
 # Inside a Claude Code session (CLAUDECODE): an attached run past HEAVY_RUN_ATTACHED_MAX is stopped (124, lock freed,
 # job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --probe and
 # this host by --host cap at most once; --detach returns at once and its log ends with the job's status, the unit
-# gets only PATH and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
+# gets only PATH (without the entries under ~/.claude) and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
 # --small: this host only, under ionice -c3 nice -n 15 (stubbed), on its own lock apart from the heavy one (default
 # ~/.cache/heavy-small.lock), --probe --small; 22 with --host or on a gate host (by short name, the default list too); the
 # class is named on the pick line, in the holder file and on a detached unit's first log line; cap and detach stay small.
@@ -486,6 +486,23 @@ grep -qx "cc=none np=none lock=$T/lock" "$T/d17/job.log" && ok "the unit gets PA
   || bad "17f env: $(cat "$T/d17/job.log")"
 grep -qx -- '--user' "$STUB_SDR_LOG" && grep -qx -- '--collect' "$STUB_SDR_LOG" && grep -qx -- '--attached' "$STUB_SDR_LOG" \
   && ok "a collected user unit, its inner run --attached" || bad "17f args: $(tr '\n' ' ' < "$STUB_SDR_LOG")"
+# 17j. --detach: the unit's PATH has no entry under ~/.claude (a session's rm-guard shim, 2026-12-20: a suite that forbids
+# touching ~/.claude read 87 setup errors); every other entry stays, in order. An attached run keeps the caller's PATH.
+c17=$HOME/.claude; p17=$PATH   # the test's own PATH, with its df stub
+PATH="$c17/rm-guard/ab12:$T/x dir:$c17:$HOME/.claude-other/bin:$c17/plugins/bin:$p17:$HOME/x/.claude/bin:$c17/last" \
+  bash "$S" --detach "$T/d17/path.log" --wait 20 -- bash -c 'echo "path=$PATH"' 2> "$T/e17j"; rc=$?
+[ $rc -eq 0 ] && grep -qxF "PATH=$T/x dir:$HOME/.claude-other/bin:$p17:$HOME/x/.claude/bin" "$STUB_SDR_LOG" \
+  && ok "--detach: ~/.claude and its subdirectories dropped from the unit's PATH, the rest kept in order" \
+  || bad "17j: rc $rc $(grep '^PATH=' "$STUB_SDR_LOG") $(cat "$T/e17j")"
+waitfor "grep -q '^heavy-run: exit' '$T/d17/path.log' 2>/dev/null" || sleep 5
+grep -q '^path=' "$T/d17/path.log" && ! grep '^path=' "$T/d17/path.log" | tr ':=' '\n\n' | grep -qE "^$c17(/|\$)" \
+  && ok "the detached job itself sees no ~/.claude entry" || bad "17j job: $(cat "$T/d17/path.log")"
+PATH="$p17:/opt/a b/bin" bash "$S" --detach "$T/d17/path2.log" --wait 20 -- true 2>/dev/null
+grep -qxF "PATH=$p17:/opt/a b/bin" "$STUB_SDR_LOG" && ok "control: a PATH with no ~/.claude entry is passed as it is" \
+  || bad "17j control: $(grep '^PATH=' "$STUB_SDR_LOG")"
+waitfor "grep -q '^heavy-run: exit' '$T/d17/path2.log' 2>/dev/null" || sleep 5
+o17=$(PATH="$c17/rm-guard/ab12:$p17" bash "$S" --wait 20 -- bash -c 'echo "$PATH"' 2>/dev/null)
+case $o17 in "$c17/rm-guard/ab12:$p17"*) ok "control: an attached run keeps the caller's PATH" ;; *) bad "17j attached: $o17" ;; esac
 # 17g. --detach refusals: a relative log, a log with no directory, with --attached, with --probe (22); CMD never runs
 for args in "--detach rel.log" "--detach $T/nodir/x.log" "--detach $T/d17/y.log --attached"; do
   bash "$S" $args --wait 20 -- touch "$T/ran17g" 2>/dev/null; rc=$?
