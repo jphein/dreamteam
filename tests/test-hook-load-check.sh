@@ -170,6 +170,21 @@ printf '{"type":"system","subtype":"local_command","content":"<local-command-std
 run2; has "a truncated reload record followed by a good reload: the later readable one supersedes it, ok" "$OUT" "CHECK hook-load ok · 1 live sessions"
 rl "$MT" "$(iso $((MC + 1)))"
 run2; has "control: the last reload good and after the change: ok" "$OUT" "CHECK hook-load ok · 1 live sessions"
+# xreview #475 r4: (a) a record is judged by its DECODED content, so a reload written with JSON escapes is still the
+# last event; (b) a final record cut before or within the "Reloaded: " marker is an unknown barrier, never skipped;
+# (c) a stamp with no timezone offset is not trusted (it would be read as this host's local time).
+rl "$MT" "$(iso $((MC + 1)))"
+printf '%s\n' '{"type":"system","subtype":"local_command","content":"<local-command-stdout>Reloaded\u003a 1 hooks","timestamp":"'"$(iso $((MC - 10)))"'"}' >> "$MT"
+run2; has "a good reload followed by a JSON-escaped reload stamped before the change: stale (decoded content decides)" "$OUT" "1 of 1 live sessions loaded before"
+rl "$MT" "$(iso $((MC + 1)))"; printf '%s' '{"type":"system","subtype":"local_command","content":"<local-command-std' >> "$MT"
+run2; has "a good reload followed by a final record cut before the marker: stale, said" "$OUT" ", last reload record unreadable)"
+printf '\n' >> "$MT"
+rl "$MT" "$(iso $((MC + 1)))"; printf '%s\n' '{"type":"system","subtype":"local_command","content":"<local-command-stdout>Reload' >> "$MT"
+run2; has "a good reload followed by a final record cut within the marker: stale, said" "$OUT" ", last reload record unreadable)"
+rl "$MT" "$(iso $((MC + 1)))"; rl "$MT" "$(date -d "@$((MC + 1))" +%Y-%m-%dT%H:%M:%S)"
+run2; has "a good reload followed by one whose stamp has no timezone: stale, said" "$OUT" ", last reload stamp unreadable or in the future)"
+rl "$MT" "$(date -u -d "@$((MC + 1))" +%Y-%m-%dT%H:%M:%S+00:00)"
+run2; has "control: a reload stamped with an explicit +00:00 offset: counted, ok" "$OUT" "CHECK hook-load ok · 1 live sessions"
 # ENOENT from /proc is "gone" only when signal 0 agrees (hidepid hides live processes): a /proc that holds only stat
 mkdir -p "$T/proc"; cp /proc/stat "$T/proc/stat"
 run2 DREAMTEAM_HOOK_LOAD_PROC="$T/proc"; has "a live pid hidden from /proc: unknown, named, never ok" "$OUT" "alive but hidden from /proc"
