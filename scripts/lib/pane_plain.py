@@ -214,7 +214,10 @@ def busy(text):
     if any(INTERRUPT.search(w) for w in wholes[bottom + 1:]):
         return "busy"
     foot = wholes[bottom + 1:]           # a wall's "esc to cancel" under the frame is no idle either
-    mode_idle = any(MODE_LINE.match(w) for w in foot) and not any(ESC_TO.search(w) or FOOT_WALL.search(w) for w in foot)
+    if any(FOOT_WALL.search(w) for w in foot):
+        return "unknown"                 # a walled pane is never idle, on any path below (oracle dt766 r2 #1: a
+                                         # completion above the frame, or a short screen, returned idle first)
+    mode_idle = any(MODE_LINE.match(w) for w in foot) and not any(ESC_TO.search(w) for w in foot)
     seen = 0
     for w in reversed(wholes[:top]):
         if not w.strip():

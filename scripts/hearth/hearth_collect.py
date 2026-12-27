@@ -41,7 +41,7 @@ WALL = re.compile(r"usage limit|limit reached|Continuing automatically|429|tempo
 # A wall under the input frame (Claude Code's "⚠ Usage limit reached … Continuing automatically"). With an agent team the
 # teammate list sits below it, so it is never in the last 3 lines (e059705e). Phrases only: the status line's numbers
 # ("8429MiB free") can hold WALL's "429".
-FOOT_WALL = re.compile(r"usage limit|limit reached|Continuing automatically", re.I)
+FOOT_WALL = pane_plain.FOOT_WALL   # one definition: the sweep and Hearth read a wall the same way (oracle dt766 r2 #3)
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 CTX = re.compile(r"\bctx (\d{1,3})%")
 MODEL = re.compile(r"\b(Opus|Sonnet|Haiku|Fable|Mythos) (\d+(?:\.\d+)?)\b")
