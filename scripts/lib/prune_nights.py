@@ -89,7 +89,10 @@ holds no `.git` anywhere below it (pip -e checks a repository out under .venv/sr
 nothing at its top that its tool does not write there (CACHE_LAYOUT: a hand-made .venv/NOTES.md keeps the clone).
 One level further down, a top directory of node_modules must be a package (a package.json), a scope of packages, or
 .bin/.pnpm/.cache, and a .venv's lib holds only interpreter directories (a hand-made node_modules/mylib keeps it).
-Deeper than that only a `.git` is looked for: a hand edit inside a real package is not seen.
+Deeper than that only a `.git` is looked for: a hand edit inside a real package is not seen. Some directories pass
+by NAME alone, so what is inside them is pruned whatever it is: node_modules/.bin, node_modules/.cache and
+node_modules/.pnpm, a .venv's bin, share and other top dirs it writes, and each python<N> (or pypy<N>, site-packages)
+dir of its lib. A hand-written file in one of them (a script dropped into .venv/bin) goes with its clone.
 A limit of rule 5b, stated plainly: it judges the worktrees as they are during the second judgment. Between that
 judgment and the rename into the quarantine nothing is locked (nothing in the fleet locks a clone or its worktrees),
 so a file a short-lived writer creates in an internal worktree there, or a `git worktree add` that links a new
