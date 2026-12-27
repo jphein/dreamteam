@@ -10,6 +10,7 @@
 # refusing (3), who is named in the commit message, arguments (22), and the scratch directory gone afterwards.
 # Section 18: a guard's or hook's row carries the blocked command (--cmd, --cmd-file, --cmd-lost), redacted, on one line,
 # scanned by a stub gitleaks (and by the host's real one when it has it). Mutants: tests/perturb-friction-row-cmd.sh.
+# Section 19: the private deny-list through a stub scrub-check (a hit refuses unless --lane-names-ok gives a reason).
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/friction-row.sh"
 pass=0; fail=0
@@ -55,6 +56,20 @@ case " $* " in
 esac
 STUB
 chmod +x "$T/bin/gh"
+# the scrub-check stand-in (Flow 96f3a497): a made-up name "quillhost" is a deny-list hit, "GENERIC-ONLY-HIT" a generic
+# rule's; STUB_SCRUB_RC forces an exit (2 = no private deny-list here). It keeps what it saw and how it was called.
+cat > "$T/bin/scrub-check" <<'STUB'
+#!/usr/bin/env bash
+FX=${FX:?}; echo "$*" >> "$FX/scrub.args"
+[ -n "${STUB_SCRUB_RC:-}" ] && { echo "scrub-check: the private deny-list is missing -- refusing (--require-deny)" >&2; exit "$STUB_SCRUB_RC"; }
+f=""; prev=""; for a in "$@"; do [ "$prev" = --message ] && f=$a; prev=$a; done
+cp "$f" "$FX/scrub.saw"; n=0
+grep -qi quillhost "$f" && { echo "<commit message>:1: [deny-list#4]"; n=$((n + 1)); }
+grep -q GENERIC-ONLY-HIT "$f" && { echo "<commit message>:1: [home-path]"; n=$((n + 1)); }
+[ "$n" = 0 ] && exit 0
+echo "scrub-check: $n finding(s) in 1 item(s) -- NOT clean"; exit 1
+STUB
+chmod +x "$T/bin/scrub-check"
 # the personal-data pass stand-in: a made-up contact name is a hit (1), STUB_PD_RC forces an exit (2 = the pass could not run)
 cat > "$T/bin/pd-scan" <<'STUB'
 #!/usr/bin/env bash
@@ -68,6 +83,7 @@ base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fi
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="${XPATH:+$XPATH:}$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
           STUB_GL_RC="${STUB_GL_RC:-}" STUB_PD_RC="${STUB_PD_RC:-}" DREAMTEAM_FRICTION_PD_SCAN="${PDSCAN-$T/bin/pd-scan}" \
+          STUB_SCRUB_RC="${STUB_SCRUB_RC:-}" DREAMTEAM_FRICTION_SCRUB="${SCRUB-$T/bin/scrub-check}" \
           DREAMTEAM_FRICTION_NOW="${NOWX-2026-12-01 10:00 PST}" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
           STUB_META="${STUB_META:-}" STUB_COMMIT="${STUB_COMMIT:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" \
           GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT="${LOCKWAIT:-900}" \
@@ -874,5 +890,35 @@ bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=
 printf '#!/bin/sh\ncase "$1" in -d) exec %s "$@" ;; esac\necho 2026-12-01T10:00:00-08:00x\n' "$(command -v date)" > "$T/baddate/date"
 bbase; XPATH="$T/baddate" run --count --by-lane --out "$T/state/keep3.json"; rc=$?
 [ "$rc" = 3 ] && ok "r6.3 the full shape and one byte more: 3" || bad "r6.3 suffix: rc=$rc"
+
+# 19. the private deny-list through scrub-check (Flow 96f3a497, 2026-12-27: a row naming a lane went to this public
+# ledger because the tool never scrubbed): a deny-list hit refuses (22) unless --lane-names-ok carries a reason, which
+# is written on the row; the Lane cell is not scanned (it names the filer by design); a generic-only finding is a note.
+base; run "the tool" "the quillhost lane saw it" "open"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'deny-list#4' "$T/err" && grep -q -- '--lane-names-ok' "$T/err" && ! grep -qi quillhost "$T/err"; } \
+  && ok "19 a deny-list hit: refused (22) before any call, the rule named, never the value" || bad "19 deny: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+grep -q -- '--message' "$T/fx/scrub.args" 2>/dev/null && grep -q -- '--require-deny' "$T/fx/scrub.args" && ok "19 scrub-check runs on the row text with --require-deny" || bad "19 args: [$(cat "$T/fx/scrub.args" 2>/dev/null)]"
+base; rm -f "$T/fx/scrub.args"; run --lane-names-ok "the ledger names lanes by design" "the tool" "the quillhost lane saw it" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && tail -n 1 "$T/fx/file" | grep -qF '; lane names ok: the ledger names lanes by design |' && grep -q 'deny-list#4' "$T/err"; } \
+  && ok "19 --lane-names-ok '<reason>': written, the reason on the row, the rule noted" || bad "19 ok: rc=$rc last=[$(tail -n 1 "$T/fx/file")] err=[$(cat "$T/err")]"
+for r in "" "  " "a; fixed: abc1234 2026-01-01" "a | b" $'two\nlines'; do
+  base; run --lane-names-ok "$r" "the tool" "the quillhost lane saw it" "open"; rc=$?
+  { [ "$rc" = 22 ] && [ "$(puts)" = 0 ]; } && ok "19 a --lane-names-ok reason [${r//$'\n'/⏎}] that is empty or could split the row: 22" || bad "19 reason [$r]: rc=$rc"
+done
+base; run --lane-names-ok "$(printf 'x%.0s' {1..201})" "the tool" "the quillhost lane saw it" "open"; rc=$?; [ "$rc" = 22 ] && ok "19 a reason over 200 characters: 22" || bad "19 long reason: rc=$rc"
+base; printf '%s\n' '| 2026-12-01 | the tool | the quillhost lane saw it | open |' > "$T/rf"; run --lane-names-ok "why" --row-file "$T/rf"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ]; } && ok "19 --lane-names-ok with a row file: 22 (it goes with a row from three arguments)" || bad "19 ok+rowfile: rc=$rc"
+base; run --row-file "$T/rf"; rc=$?; { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'deny-list#4' "$T/err"; } && ok "19 a row file with a deny-list hit: refused (22)" || bad "19 rowfile deny: rc=$rc"
+base; rm -f "$T/fx/scrub.saw"; WHO=quillhost run "the tool" "it misfired once more" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ -s "$T/fx/scrub.saw" ] && ! grep -qi quillhost "$T/fx/scrub.saw"; } && ok "19 the Lane cell (the filer) is not scanned: a clean row from that lane is written" || bad "19 lane cell: rc=$rc err=[$(cat "$T/err")] saw=[$(cat "$T/fx/scrub.saw" 2>/dev/null)]"
+base; run "the tool" "it read GENERIC-ONLY-HIT twice" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'home-path' "$T/err"; } && ok "19 a generic-only finding: a note, the row is written" || bad "19 generic: rc=$rc err=[$(cat "$T/err")]"
+base; STUB_SCRUB_RC=2 run "the tool" "the quillhost lane saw it" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'lane and host names not checked' "$T/err"; } && ok "19 scrub-check could not run (no deny-list here): a note, the row is written" || bad "19 rc2: rc=$rc"
+base; SCRUB="$T/none" run "the tool" "it misfired again" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'no scrub-check on this host' "$T/err"; } && ok "19 no scrub-check on this host: a note, the row is written" || bad "19 none: rc=$rc"
+base; run --closed "it misfired" "the quillhost lane fixed it"; rc=$?
+{ [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'deny-list#4' "$T/err"; } && ok "19 a --closed reason with a deny-list hit: 22 before any call" || bad "19 closed: rc=$rc err=[$(cat "$T/err")]"
+base; run --lane-names-ok "why" --closed "it misfired" "the quillhost lane fixed it"; rc=$?; [ "$rc" = 22 ] && ok "19 --lane-names-ok with --closed: 22" || bad "19 ok+closed: rc=$rc"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
