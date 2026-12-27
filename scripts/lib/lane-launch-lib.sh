@@ -263,12 +263,12 @@ brief() {
   return 2
 }
 
-# lane_lexicon_hooks <start dir>: install lexicon's own `lexicon validate` pre-commit hook in this host's lexicon clones
-# (Flow 6ea8e0bf, Sen 2026-12-19). A lane usually starts in its own project dir and works in lexicon clones elsewhere,
-# so the start dir alone would rarely reach one. The candidates are the start dir plus every git work tree one or two
-# levels under each root in LANE_LEXICON_ROOTS (a space-separated list; default $HOME/work and $HOME/Projects; a host
-# that keeps clones elsewhere sets its own list). Each is taken at its work-tree top, which must hold
-# hooks/lexicon-validate-precommit.sh and catalog/projects.yaml.
+# lane_lexicon_hooks <start dir>: install lexicon's own `lexicon validate` pre-commit hook in the lane's own lexicon
+# clone (Flow 6ea8e0bf, Sen 2026-12-19; scoped to the lane's own clone, Sen 2026-12-27). The candidate is the start dir,
+# and nothing else unless the launcher is given roots: only when LANE_LEXICON_ROOTS is set and not empty (a
+# space-separated list) are the git work trees one or two levels under each listed root candidates too. There is no
+# default root: a launch never reaches clones in HOME it was not pointed at. Each candidate is taken at its work-tree
+# top, which must hold hooks/lexicon-validate-precommit.sh and catalog/projects.yaml.
 # The install is lexicon's hooks/README.md "Install: git pre-commit": <git dir>/hooks/pre-commit ->
 # ../../hooks/lexicon-validate-precommit.sh. A worktree shares its main clone's COMMON git dir (git runs hooks from
 # there), so the link goes there, and only when that dir is <a checkout>/.git with the script beside it (a bare or
@@ -279,10 +279,9 @@ brief() {
 _llh_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"; }
 lane_lexicon_hooks() {
   local want=../../hooks/lexicon-validate-precommit.sh d top common hk hp r f seen=" "
-  local roots="$HOME/work $HOME/Projects"
+  local roots=${LANE_LEXICON_ROOTS-}   # no default root: unset or empty is the start dir alone
   local -a cands=("$1")
-  [ -n "${LANE_LEXICON_ROOTS+x}" ] && roots=$LANE_LEXICON_ROOTS
-  for r in $roots; do   # split on blanks (the quoted default inside ${…-"…"} would be one word)
+  for r in $roots; do   # split on blanks
     for f in "$r"/*/hooks/lexicon-validate-precommit.sh "$r"/*/*/hooks/lexicon-validate-precommit.sh; do
       [ -f "$f" ] && cands+=("${f%/hooks/lexicon-validate-precommit.sh}")
     done

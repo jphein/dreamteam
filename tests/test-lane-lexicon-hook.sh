@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # launch() (scripts/lib/lane-launch-lib.sh) installs lexicon's own `lexicon validate` pre-commit hook in this host's
-# lexicon clones (Flow 6ea8e0bf): the lane's start dir plus every git work tree one or two levels under each root in
-# LANE_LEXICON_ROOTS (default $HOME/work and $HOME/Projects); a lexicon clone is a git checkout holding
-# hooks/lexicon-validate-precommit.sh and catalog/projects.yaml.
+# lexicon clones (Flow 6ea8e0bf): the lane's start dir, plus, only when LANE_LEXICON_ROOTS is set, every git work tree
+# one or two levels under each root it lists (no default root: Sen 2026-12-27, section 10); a lexicon clone is a git
+# checkout holding hooks/lexicon-validate-precommit.sh and catalog/projects.yaml. Sections 1-5 pass the roots
+# $H/work $H/Projects explicitly.
 # It is installed the way lexicon's hooks/README.md says: .git/hooks/pre-commit -> ../../hooks/lexicon-validate-
 # precommit.sh, in the COMMON git dir (a worktree shares its main clone's hooks). Idempotent; an existing pre-commit
 # or a set core.hooksPath is never touched, only reported; a failure never fails the launch, never reaches launch's
@@ -63,7 +64,7 @@ lexrepo "$T/start2/clone-t"              # a lane started in a SUBDIR of a clone
 mkdir -p "$H/work/nogit/hooks" "$H/work/nogit/catalog"; cp "$H/work/clone-a/hooks/lexicon-validate-precommit.sh" "$H/work/nogit/hooks/"; : > "$H/work/nogit/catalog/projects.yaml"
 
 # 1 the first launch: installs where it should, leaves the rest alone
-go "$T/start/clone-s"
+ROOTS="$H/work $H/Projects" go "$T/start/clone-s"
 [ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "launch rc 0, stdout only the pane id" || bad "rc=$RC out=[$OUT] err=$(cat "$T/err")"
 for r in "$H/work/group/clone-b" "$H/work/clone-a" "$H/Projects/clone-d" "$T/start/clone-s"; do
   installed "$r" && ok "installed ($WANT): ${r#"$T"/}" || bad "not installed: ${r#"$T"/} [$(ls -l "$r/.git/hooks/pre-commit" 2>&1)]"
@@ -89,21 +90,21 @@ FAKE_VALIDATE=1 git -C "$H/work/wt-c" -c user.name=t -c user.email=t@example.inv
 [ "$c3" != 0 ] && grep -q "fake lexicon validate ran" "$T/c3" && ok "a commit in the worktree runs it too" || bad "worktree commit [c3=$c3]"
 
 # 3 idempotent: a second launch changes nothing and says nothing new about installs
-go "$T/start/clone-s"
+ROOTS="$H/work $H/Projects" go "$T/start/clone-s"
 [ "$RC" = 0 ] && ! grep -q 'installed' "$T/err" && installed "$H/work/clone-a" && ok "a second launch: nothing installed again, links unchanged" || bad "second launch [rc=$RC $(cat "$T/err")]"
 grep -q "kept.*work/kept" "$T/err" && ok "... the kept pre-commit is reported again (the state is still worth seeing)" || bad "kept not re-reported"
 [ "$(grep -c '^lane-launch-lib: kept' "$T/err")" = 1 ] && ok "... and the links it made itself are not reported as someone else's" || bad "own links reported [$(cat "$T/err")]"
 
 # 4 a failure to install never fails the launch
 lexrepo "$H/work/ro"; chmod 555 "$H/work/ro/.git/hooks"
-go "$T/start/clone-s"
+ROOTS="$H/work $H/Projects" go "$T/start/clone-s"
 [ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "an unwritable hooks dir: launch rc 0, stdout the pane id" || bad "ro [rc=$RC out=$OUT]"
 grep -q "could not install.*work/ro" "$T/err" && ok "... with one note naming it" || bad "ro not reported [$(cat "$T/err")]"
 chmod 755 "$H/work/ro/.git/hooks"
 
 # 5 a launch that failed installs nothing
 lexrepo "$H/work/late"; : > "$T/new.fail"
-go "$T/start/clone-s"
+ROOTS="$H/work $H/Projects" go "$T/start/clone-s"
 [ "$RC" != 0 ] && [ ! -e "$H/work/late/.git/hooks/pre-commit" ] && ok "new-session failed: nothing installed, launch's rc kept" || bad "failed launch installed [rc=$RC]"
 rm -f "$T/new.fail"
 
@@ -112,21 +113,22 @@ mkdir -p "$T/start2/clone-t/go/sub"; go "$T/start2/clone-t/go/sub"
 installed "$T/start2/clone-t" && ok "started in a subdir: installed at the clone's top" || bad "subdir start [$(cat "$T/err")]"
 go "$H/work/app"; [ "$RC" = 0 ] && [ ! -e "$H/work/app/.git/hooks/pre-commit" ] && ok "a non-lexicon repo as start dir: untouched" || bad "app start touched"
 
-# 7 a root outside the default list: untouched by default, reached when LANE_LEXICON_ROOTS names it (and then only
-#   the listed roots are scanned)
-[ ! -e "$H/other-root/clone-f/.git/hooks/pre-commit" ] && ok "a clone under a root not in the default list: untouched" || bad "other-root touched by default"
+# 7 a root the launcher was not given: untouched, reached when LANE_LEXICON_ROOTS names it (and then only the listed
+#   roots are scanned)
+[ ! -e "$H/other-root/clone-f/.git/hooks/pre-commit" ] && ok "a clone under a root the launcher was not given: untouched" || bad "other-root touched unlisted"
 lexrepo "$H/work/clone-g"
 mkdir -p "$T/plain-nogit"; ROOTS="$H/other-root" go "$T/plain-nogit"
-installed "$H/other-root/clone-f" && [ ! -e "$H/work/clone-g/.git/hooks/pre-commit" ] && ok "LANE_LEXICON_ROOTS replaces the default roots" || bad "roots override [$(cat "$T/err")]"
+installed "$H/other-root/clone-f" && [ ! -e "$H/work/clone-g/.git/hooks/pre-commit" ] && ok "LANE_LEXICON_ROOTS names the only roots scanned" || bad "roots override [$(cat "$T/err")]"
 
 # 8 a start dir that is not a git checkout at all is fine
 mkdir -p "$T/plain"; go "$T/plain"
 [ "$RC" = 0 ] && [ "$OUT" = "%41" ] && ok "a plain start dir: rc 0" || bad "plain start [rc=$RC]"
 
 # 9 every other suite, perturb or probe that can reach launch() (it names lane-launch-lib.sh, lane-launch.sh or
-#   lane-relaunch.sh) runs with LANE_LEXICON_ROOTS exported EMPTY, so the hook looks at no root of the real HOME: run
-#   outside tests/run.sh (whose HOME is private) such a suite linked pre-commit hooks into the host's real lexicon clones
-#   (main's test-lane-session-key.sh, 2026-12-27)
+#   lane-relaunch.sh) runs with LANE_LEXICON_ROOTS exported EMPTY, so the hook looks at no root of the real HOME even
+#   when the caller's environment sets roots: run outside tests/run.sh (whose HOME is private) such a suite once linked
+#   pre-commit hooks into the host's real lexicon clones (main's test-lane-session-key.sh, 2026-12-27, before section
+#   10's scoping)
 miss=""
 for f in "$ROOT"/tests/*.sh; do
   [ "$f" = "$ROOT/tests/test-lane-lexicon-hook.sh" ] && continue

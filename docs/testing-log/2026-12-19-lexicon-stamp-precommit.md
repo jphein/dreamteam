@@ -18,13 +18,14 @@ validator change needs Sen's word.
   under a temporary HOME, and tmux is a stub. It pins `lane_lexicon_hooks`, called by `launch()` after a new-session that
   succeeded:
   - the hook is linked as lexicon's hooks/README.md says, in the start dir (also when the lane starts in a subdir) and in
-    work trees one or two levels under the default roots `$HOME/work` and `$HOME/Projects`;
+    work trees one or two levels under the roots `LANE_LEXICON_ROOTS` lists (the default roots `$HOME/work` and
+    `$HOME/Projects` were removed on 2026-12-27, below);
   - a worktree gets it in its main clone's common git dir;
   - git really runs it: a failing validate refuses the commit, in a clone and through a worktree;
   - left alone and reported: an existing pre-commit (kept byte for byte), a set `core.hooksPath`, a separate git dir;
   - untouched: depth 3, a root outside the list, non-lexicon repos, the script without `catalog/projects.yaml`, non-git
     dirs;
-  - `LANE_LEXICON_ROOTS` replaces the default roots;
+  - `LANE_LEXICON_ROOTS` names the only roots scanned;
   - a second launch changes nothing and does not report its own links;
   - an unwritable hooks dir never fails the launch (rc 0, stdout only the pane id); a failed new-session installs nothing.
 - `tests/test-lane-registry.sh` 172/0 and `tests/test-lane-slice.sh` 175/0, unchanged.
@@ -45,7 +46,20 @@ validator change needs Sen's word.
 - A real launch.
 - `lexicon validate` itself (the fixture hook is a stand-in that exits as told). With no binary built, the real hook falls
   back to `go run`: slow, and it needs go on PATH.
-- A host whose clones sit under other roots reaches them only when that host sets `LANE_LEXICON_ROOTS` in the launcher's
-  environment.
-- Without a HOME of their own, the by-hand lane probes would link the hook in that host's real clones.
+- A host reaches clones other than the lane's own only when it sets `LANE_LEXICON_ROOTS` in the launcher's environment.
 - A stack or owner change in catalog data: no path rule can tell it from other data, so it stays the lane's own ask.
+
+## 2026-12-27: merged with main, and the installer scoped to the lane's own clone
+
+**Order:** Sen 2026-12-27 00:1x: suites stay hermetic, and the installer is scoped to the lane's own clone unless it is
+given a root.
+- Main merged in. On main every merge needs a stamp (Flow 696adf23). The lexicon rows of `tests/test-pr-merge-stamp.sh`
+  now pin that: unstamped catalog-only, non-`go/` and other-repo merges get main's plain refusal, with no path listed;
+  `go/` paths are listed as schema/validator paths and counted on the stamp line. Red over main's `pr-merge.sh`: 10
+  rows.
+- Run outside `tests/run.sh`, main's `test-lane-session-key.sh` reached `launch()` with the real HOME and linked the
+  hook into that host's lexicon clones (the links were removed). Every suite, perturb and probe that can reach
+  `launch()` now exports `LANE_LEXICON_ROOTS` empty (section 9 of `test-lane-lexicon-hook.sh` lints it).
+- `lane_lexicon_hooks` has no default root: unset or empty, the candidate is the start dir alone. Section 10 pins it:
+  roots unset, clones under the test HOME's `work/` and `Projects/` get no link and no note, and the lane's own clone
+  gets the hook (red first: 4 failed on the default roots). Sections 1-5 pass their roots explicitly.
