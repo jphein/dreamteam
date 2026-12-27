@@ -197,6 +197,15 @@ reset; out=$(SUDO_UID=$ME "$T/tool-c" chown-test root "$T/d/r" --mode 600 2>&1);
 [ "$rc" = 0 ] && [ "$out" = 0 ] && [ "$(stat -c '%a %h' "$T/d/r")" = "600 1" ] \
   && ok "with one name after the change the stand-in completes (mode 600, one link)" || bad "the clean stand-in: rc=$rc $out; now $(stat -c '%u %a %h' "$T/d/r")"
 rm -f "$T/d/r"
+# --- r2 item 3: the guarantee (no one else can link a given-away file) rests on fs.protected_hardlinks=1; read at start
+grep -qx 'HARDLINKS=/proc/sys/fs/protected_hardlinks' "$TOOL_SRC" && ok "the tool reads fs.protected_hardlinks from /proc/sys/fs/protected_hardlinks" || bad "no HARDLINKS constant naming /proc/sys/fs/protected_hardlinks"
+printf '0\n' > "$T/hl0"; sed -e "s|^HARDLINKS=.*|HARDLINKS=$T/hl0|" "$TOOL" > "$T/tool-hl0"; chmod 755 "$T/tool-hl0"
+sed -e "s|^HARDLINKS=.*|HARDLINKS=$T/hl-none|" "$TOOL" > "$T/tool-hlx"; chmod 755 "$T/tool-hlx"
+for v in hl0 hlx; do
+  reset; out=$(SUDO_UID=$ME "$T/tool-$v" chown-test nobody "$T/d/f" 2>&1); rc=$?
+  [ "$rc" = 2 ] && grep -q 'fs.protected_hardlinks is not 1' <<<"$out" && [ "$(stat -c %u "$T/d/f")" = "$ME" ] \
+    && ok "chown-test refuses when fs.protected_hardlinks reads $( [ $v = hl0 ] && echo 0 || echo nothing)" || bad "protected_hardlinks $v: rc=$rc $out"
+done
 # --- probe
 reset; out=$("$TOOL" probe nobody 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$out" = "$ME" ] && [ "$(cat "$T/setpriv.log")" = "--reuid=65534 --regid=65534 --clear-groups --no-new-privs -- /usr/bin/id -u" ] \
