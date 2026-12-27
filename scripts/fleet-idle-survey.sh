@@ -34,7 +34,7 @@ pane_line() {
   elif [ "$busy" = idle ] || [ -n "$ctx" ]; then st=IDLE
   else st=NOCLAUDE; fi
   hash=-
-  if [ "$st" = IDLE ] && [ "$(printf '%s\n' "$cap" | python3 -I "$pp" --state 2>/dev/null)" = typed ]; then
+  if [ "$st" = IDLE ]; then   # --typed is the box's real text: typed, or queued behind a turn that never comes; never faint
     typed=$(printf '%s\n' "$cap" | python3 -I "$pp" --typed 2>/dev/null)
     [ -n "$(printf '%s' "$typed" | tr -d '[:space:]')" ] && hash=$(printf '%s' "$typed" | sha256sum | cut -c1-12)
   fi

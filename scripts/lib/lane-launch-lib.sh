@@ -226,9 +226,7 @@ try:
 except FileNotFoundError:
     st = None
 if st is not None:
-    if stat.S_ISLNK(st.st_mode):
-        note("a symlink")
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():   # lstat: a symlink is never regular, never followed
         note("not a regular file of ours")
     try:
         with open(f, encoding="utf-8") as fh:
