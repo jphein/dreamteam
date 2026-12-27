@@ -159,5 +159,19 @@ waitfor "[ -e '$T/st.2' ] || [ -e '$T/st.5' ]" && [ -e "$T/st.2" ] && [ ! -e "$T
 reset
 export HEAVY_RUN_SLOTS=4
 
+# 15. (incident 2026-12-26 20:0x) the cap check and the slot take are ONE step for a lane: N submits of one lane at cap 1, started
+#     together against free slots, run one at a time. Each job records how many of the lane's jobs run as it starts; the peak must be 1,
+#     and every job must still run. (Before the lane lock each waiter counted the lane's holder files, then took a free slot, and the
+#     holder file came later: waiters that looked in that gap all saw 0 running and all took slots.)
+export HEAVY_RUN_SLOTS=4 HEAVY_RUN_LANE_CAP=1
+cj() { printf 'mkdir %q; ls -d %q/run.* | wc -l >> %q; sleep 1; rmdir %q; touch %q' "$T/run.$1" "$T" "$T/conc" "$T/run.$1" "$T/st.$1"; }
+rm -f "$T/conc"
+for i in 1 2 3 4; do bg bash "$S" --wait 120 --who lane1 -- bash -c "$(cj "$i")" 2> "$T/err.$i"; done
+waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ] && [ -e '$T/st.3' ] && [ -e '$T/st.4' ]" || waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ] && [ -e '$T/st.3' ] && [ -e '$T/st.4' ]"
+peak=$(sort -n "$T/conc" 2>/dev/null | tail -n 1)
+[ "$(wc -l < "$T/conc" 2>/dev/null)" = 4 ] && ok "four submits of one lane at cap 1 all ran" || bad "not every submit ran: $(wc -l < "$T/conc" 2>/dev/null) of 4 ($(cat "$T"/err.* | tr '\n' '|' | cut -c1-300))"
+[ "$peak" = 1 ] && ok "...one at a time: at most 1 of the lane's jobs ran at once (cap 1, 4 free slots)" || bad "the lane cap did not hold: $peak of the lane's jobs ran at once (cap 1; starts saw: $(tr '\n' ' ' < "$T/conc"))"
+reset; unset HEAVY_RUN_LANE_CAP
+
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]
