@@ -13,6 +13,8 @@ cat > "$t/gh" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$T/calls"
 case "$*" in
+  # friction line 1288: a PATCH of the PR's base to itself makes GitHub count changed_files again (REFRESHED_CHANGED)
+  *"-X PATCH repos/o/r/pulls/7 "*) [ "${PATCH_FAIL-}" = 1 ] && exit 1; touch "$T/refreshed"; echo main ;;
   *"/compare/main...$HEAD"*) [ "${FILES_FAIL-}" = 1 ] && exit 1
     # COMPARE_PAGES: serve real compare pages and run the script's own --jq program over them, as gh does per page.
     # --paginate on compare pages the COMMITS; a later page carries no .files (eyeplus#7, 163 commits, 2026-12-21).
@@ -49,7 +51,7 @@ case "$*" in
     done
     exit 0 ;;
   *"-X PUT"*"/pulls/7/merge"*) echo true ;;   # the --jq .merged answer of a merged PR
-  *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
+  *"--jq .changed_files"*) if [ -f "$T/refreshed" ]; then echo "${REFRESHED_CHANGED-${CHANGED-2}}"; else echo "${CHANGED-2}"; fi ;;
   *"--jq .head.sha"*) if [ -f "$T/head-moved" ]; then echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; else echo "${HEAD2-$HEAD}"; fi ;;
   *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the big-PR path (over 300 files)
   *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
@@ -58,7 +60,8 @@ esac
 FAKE
 chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
 export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
-run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved" "$t/refreshed"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+patched(){ grep -q -- "-X PATCH repos/o/r/pulls/7 -f base=main" "$t/calls"; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
@@ -156,6 +159,31 @@ for a in '{"commits":[{"sha":"x"}]}' '{"files":null,"commits":[]}' '{}' '{"messa
 done
 printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; CHANGED=2 COMPARE_PAGES=1 run
 [ "$rc" = 3 ] && ! merged && ok "a compare listing fewer files than changed_files refuses (exit 3)" || bad "count mismatch [$rc $out]"
+
+# friction line 1288 (car-coop#28, 2026-12-26): a PR stacked on another kept changed_files of the old base (68) after that
+# one merged, while the compare by sha listed 29; the gate refused a stamped PR. PATCH base=<its own base> refreshed it.
+printf '%s' '{"files":[{"filename":"src/app.py"}]}' > "$t/page.1.json"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"
+CHANGED=2 REFRESHED_CHANGED=1 COMPARE_PAGES=1 run
+[ "$rc" = 0 ] && merged && patched && grep -q "refreshing" <<<"$out" \
+  && ok "a stale changed_files is refreshed once (PATCH base to itself) and the stamped PR merges" || bad "stale-refresh [$rc $out]"
+CHANGED=2 COMPARE_PAGES=1 run
+[ "$rc" = 3 ] && ! merged && patched && grep -q "after a refresh" <<<"$out" \
+  && ok "a count still wrong after the one refresh refuses (exit 3), and says so" || bad "stale-still [$rc $out]"
+CHANGED=2 REFRESHED_CHANGED=1 COMPARE_PAGES=1 run --dry-run
+[ "$rc" = 3 ] && ! merged && ! patched && grep -q -- "-X PATCH repos/o/r/pulls/7 -f base=main" <<<"$out" \
+  && ok "a dry run never writes: it refuses with the refresh command as the hint" || bad "stale-dry [$rc $out]"
+CHANGED=2 REFRESHED_CHANGED=1 PATCH_FAIL=1 COMPARE_PAGES=1 run
+[ "$rc" = 3 ] && ! merged && ok "a refresh that fails refuses (exit 3)" || bad "stale-patchfail [$rc $out]"
+CHANGED=2 REFRESHED_CHANGED=1 HEAD2=ffffffffffffffffffffffffffffffffffffffff COMPARE_PAGES=1 run
+[ "$rc" = 3 ] && ! merged && ok "a head that moved across the refresh refuses (exit 3)" || bad "stale-moved [$rc $out]"
+printf '%s' '{"files":[{"filename":"src/app.py"},{"filename":"systemd/x.service"}]}' > "$t/page.1.json"; : > "$t/comments"
+CHANGED=5 REFRESHED_CHANGED=2 COMPARE_PAGES=1 run
+[ "$rc" = 4 ] && ! merged && grep -q "systemd/x.service" <<<"$out" \
+  && ok "after a refresh the list is judged as usual: a sensitive path with no stamp is refused" || bad "stale-sensitive [$rc $out]"
+for a in '{"files":[{}]}' '{"message":"Server Error"}'; do
+  printf '%s' "$a" > "$t/page.1.json"; CHANGED=1 COMPARE_PAGES=1 run
+  [ "$rc" = 3 ] && ! patched && ok "an unusable compare answer refuses with no refresh: $a" || bad "shape-nopatch $a [$rc $out]"
+done
 rm -f "$t"/page.*.json
 
 # ── xreview dt#637 r1 ─────────────────────────────────────────────────────────────────────────────────────────────────
