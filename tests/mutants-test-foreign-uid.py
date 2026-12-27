@@ -42,6 +42,7 @@ M = [
     ("P17-signals-unblocked", "chown-test.py", "    signal.pthread_sigmask(signal.SIG_BLOCK,", "    (signal.SIG_BLOCK,"),
     ("P18-undo-mode-first", "chown-test.py", "            os.fchown(f, caller, -1)\n            os.fchmod(f, orig)\n",
      "            os.fchmod(f, orig)\n            os.fchown(f, caller, -1)\n"),
+    ("P20-py-hardlinks-unchecked", "chown-test.py", '    if hl != "1":', "    if False:"),
     ("P10-runtime-not-private", "chown-test.py", "if rd is None or rd.st_uid != caller or rd.st_mode & 0o077:", "if rd is None or rd.st_uid != caller:"),
     # r2 item 1: no group or other write once given away (protected_hardlinks then lets no one else link the file)
     ("F21-mode-666-ok", "tool", "case $4 in 644|600) ;;", "case $4 in 644|600|666) ;;"),

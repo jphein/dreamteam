@@ -1,6 +1,6 @@
 """test-foreign-uid chown-test: gives the caller's own regular file to nobody, or to root with mode 0644 or 0600.
-Run only by the tool, as root: python3 -I -S chown-test.py CALLER_UID RUNTIME TARGET_UID MODE PATH, where RUNTIME is the
-directory of the per-user runtime dirs (/run/user) and MODE is '-' (TARGET_UID 65534) or '644' or '600' (TARGET_UID 0).
+Run only by the tool, as root: python3 -I -S chown-test.py CALLER_UID RUNTIME HARDLINKS TARGET_UID MODE PATH, where RUNTIME is
+the directory of the per-user runtime dirs (/run/user), HARDLINKS the fs.protected_hardlinks file, which must read 1, and MODE is '-' (TARGET_UID 65534) or '644' or '600' (TARGET_UID 0).
 Every check is made again here. PATH is walked one part at a time from / and no part is followed through a symbolic link,
 so the file changed is the one the string names. PATH must sit in the caller's runtime dir RUNTIME/<caller uid> (its own,
 0700) and on that dir's filesystem, which must be none of /tmp's, /var/tmp's or /dev/shm's: a name the caller makes for
@@ -25,17 +25,25 @@ def main(argv):
     # its own (r2 self-check, attack 3). Blocked from the start; SIGKILL and SIGSTOP, which cannot be, the caller cannot send
     # to this root process
     signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals() - {signal.SIGKILL, signal.SIGSTOP})
-    if len(argv) != 5:
+    if len(argv) != 6:
         no("chown-test: wrong arguments")
-    caller, runtime, target, mode, path = argv
+    caller, runtime, hardlinks, target, mode, path = argv
     if not re.fullmatch(r"[1-9][0-9]{0,9}", caller):
         no("chown-test: bad caller uid")
     caller = int(caller)
     if (target, mode) not in (("65534", "-"), ("0", "644"), ("0", "600")):
         no("chown-test: the target is nobody, or root with mode 644 or 600 (no group or other write)")
     target = int(target)
-    if not runtime.startswith("/") or "\0" in runtime or "\0" in path:
-        no("chown-test: bad RUNTIME or PATH")
+    if not runtime.startswith("/") or not hardlinks.startswith("/") or "\0" in runtime + hardlinks + path:
+        no("chown-test: bad RUNTIME, HARDLINKS or PATH")
+    # the tool checked this too: no one else can link a file given away with no group or other write only while it is 1
+    try:
+        with open(hardlinks) as h:
+            hl = h.read().strip()
+    except OSError:
+        hl = ""
+    if hl != "1":
+        no("fs.protected_hardlinks is not 1 here: the guarantee that no one else can link the given-away file rests on it")
     if not path.startswith("/"):
         no("PATH must be absolute")
     parts = path.split("/")[1:]

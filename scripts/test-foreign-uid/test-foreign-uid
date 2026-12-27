@@ -112,6 +112,6 @@ case $verb in
     hl=""; { read -r hl < "$HARDLINKS"; } 2>/dev/null || hl=""
     [ "$hl" = 1 ] || no "fs.protected_hardlinks is not 1 here: the guarantee that no one else can link the given-away file rests on it"
     trusted "$PYTHON"; trusted "$LIB/chown-test.py"
-    exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$RUNTIME" "$target" "$mode" "$2" ;;
+    exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$RUNTIME" "$HARDLINKS" "$target" "$mode" "$2" ;;
   *) no "no verb '$(clean "$verb")' (probe, node, hold, release, chown-test)" ;;
 esac
