@@ -55,7 +55,7 @@ echo "$*" >> "$FAKE/systemctl.log"
 [ "${FAKE_SYSTEMCTL:-}" = hang ] && { sleep 30 & echo $! >> "$FAKE/systemctl.pids"; wait; exit 0; }
 case "$*" in
   *is-active*dreamteam-nightly-guarded.timer*) [ "${FAKE_GUARDED:-0}" != 0 ] && { echo active; exit 0; }; echo inactive; exit 3 ;;
-  *NextElapseUSecRealtime*dreamteam-nightly-guarded.timer*) [ "${FAKE_GUARDED:-0}" = 2 ] && { echo "n/a"; exit 0; }; echo "Sat 2026-11-14 23:30:00 PST" ;;
+  *NextElapseUSecRealtime*dreamteam-nightly-guarded.timer*) [ "${FAKE_GUARDED:-0}" = 2 ] && { echo "n/a"; exit 0; }; echo "Sat 2026-11-14 23:30:00 $(date -d '2026-11-14 23:30' +%Z)" ;;   # the caller's zone, as systemctl prints it
   *is-active*) echo inactive; exit 3 ;;
   *NextElapseUSecRealtime*) echo "n/a" ;;
   *) exit 1 ;;

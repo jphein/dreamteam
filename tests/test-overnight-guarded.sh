@@ -658,7 +658,7 @@ cat > "$TMP/sysd/systemctl" <<'S'
 #!/bin/bash
 case "$*" in
   *is-active*dreamteam-nightly-guarded.timer*) [ "${FAKE_GUARDED:-0}" = 1 ] && { echo active; exit 0; }; echo inactive; exit 3;;
-  *NextElapseUSecRealtime*dreamteam-nightly-guarded.timer*) echo "Sat 2026-11-14 23:30:00 PST";;
+  *NextElapseUSecRealtime*dreamteam-nightly-guarded.timer*) echo "Sat 2026-11-14 23:30:00 $(date -d '2026-11-14 23:30' +%Z)";;   # the caller's zone, as systemctl prints it
   *NextElapseUSecRealtime*) echo "n/a";;
   *cat*) exit 1;;
 esac
