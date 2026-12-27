@@ -32,10 +32,13 @@ M = [
     ("P4-dirs-followed", "chown-test.py", "os.O_DIRECTORY | os.O_NOFOLLOW |", "os.O_DIRECTORY |"),
     ("P5-file-followed", "chown-test.py", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
     ("P6-dot-parts-ok", "chown-test.py", 'if any(p in ("", ".", "..") for p in parts):', "if False:"),
-    ("P7-any-root", "chown-test.py", 'roots = ["/tmp/", "/var/tmp/",', 'roots = ["/", "/var/tmp/",'),
-    ("P8-whole-home", "chown-test.py", 'home.rstrip("/") + "/.cache/"]', 'home.rstrip("/") + "/"]'),
-    ("P9-tmp-look-alike", "chown-test.py", 'roots = ["/tmp/", "/var/tmp/", f"/run', 'roots = ["/tmp", "/var/tmp/", f"/run'),
-    ("P10-run-user-look-alike", "chown-test.py", 'f"/run/user/{caller}/",', 'f"/run/user/{caller}",'),
+    # r3 (fix A): the file sits in the caller's runtime dir, on its filesystem, which is no shared one. No mutant for the
+    # runtime dir's owner (no test can make a runtime dir another uid owns without root) nor for the file being on the
+    # runtime dir's filesystem (that needs a mount inside it): both are read in the code
+    ("P7-not-runtime", "chown-test.py", 'if not (path.startswith(rundir + "/") and len(path) > len(rundir) + 1):', "if False:"),
+    ("P8-runtime-look-alike", "chown-test.py", 'path.startswith(rundir + "/")', "path.startswith(rundir)"),
+    ("P9-shared-fs-ok", "chown-test.py", "        if shared:\n", "        if False:\n"),
+    ("P10-runtime-not-private", "chown-test.py", "if rd is None or rd.st_uid != caller or rd.st_mode & 0o077:", "if rd is None or rd.st_uid != caller:"),
     # r2 item 1: no group or other write once given away (protected_hardlinks then lets no one else link the file)
     ("F21-mode-666-ok", "tool", "case $4 in 644|600) ;;", "case $4 in 644|600|666) ;;"),
     ("P14-nobody-writable-ok", "chown-test.py", "if target == 65534 and st.st_mode & 0o022:", "if False:"),

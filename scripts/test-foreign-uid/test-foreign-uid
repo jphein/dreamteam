@@ -15,8 +15,9 @@
 #   test-foreign-uid chown-test root PATH --mode 644   gives it to root, mode 0644 (or --mode 600: 0600)
 #
 # PORT: 1024-65535, decimal, no leading zero. UUID: lower-case 8-4-4-4-12 hex. PATH: absolute, no empty, . or .. part,
-# no symbolic link anywhere in it, under /tmp/, /var/tmp/, /run/user/<caller uid>/ or <caller home>/.cache/; the caller is
-# the uid sudo puts in SUDO_UID, and the file must be that uid's. Anything else: exit 2, one line, nothing runs.
+# no symbolic link anywhere in it, in the caller's runtime dir /run/user/<caller uid>/ (its own, 0700) and on that dir's
+# filesystem, which is not /tmp's, /var/tmp's or /dev/shm's; the caller is the uid sudo puts in SUDO_UID, and the file
+# must be that uid's. Anything else: exit 2, one line, nothing runs.
 #
 # What runs as nobody is always a root-owned fixed file: /usr/bin/id, node with a script from the lib dir, or bash
 # with the lib dir's hold.sh. Never a path the caller names. setpriv drops to 65534:65534 with no supplementary
@@ -36,6 +37,7 @@ BASHBIN=/usr/bin/bash
 OWNER_UID=0
 NEED_ROOT=1
 HARDLINKS=/proc/sys/fs/protected_hardlinks
+RUNTIME=/run/user
 # END CONSTANTS
 PATH=/usr/bin:/usr/sbin; export PATH
 umask 022
@@ -105,13 +107,11 @@ case $verb in
       *) no "chown-test is 'nobody PATH' or 'root PATH --mode 644|600'" ;;
     esac
     [[ ${SUDO_UID:-} =~ ^[1-9][0-9]{0,9}$ ]] || no "chown-test needs the caller's uid from sudo (SUDO_UID), and not root's"
-    home=$(getent passwd "$SUDO_UID" | cut -d: -f6) || home=""
-    [[ $home == /?* ]] || no "uid $SUDO_UID has no home directory"
     [[ $2 == /* ]] || no "PATH must be absolute"
     # no one else can link a file given away with no group or other write only while fs.protected_hardlinks is 1
     hl=""; { read -r hl < "$HARDLINKS"; } 2>/dev/null || hl=""
     [ "$hl" = 1 ] || no "fs.protected_hardlinks is not 1 here: the guarantee that no one else can link the given-away file rests on it"
     trusted "$PYTHON"; trusted "$LIB/chown-test.py"
-    exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$home" "$target" "$mode" "$2" ;;
+    exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$RUNTIME" "$target" "$mode" "$2" ;;
   *) no "no verb '$(clean "$verb")' (probe, node, hold, release, chown-test)" ;;
 esac

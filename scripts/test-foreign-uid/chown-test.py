@@ -1,12 +1,17 @@
 """test-foreign-uid chown-test: gives the caller's own regular file to nobody, or to root with mode 0644 or 0600.
-Run only by the tool, as root: python3 -I -S chown-test.py CALLER_UID CALLER_HOME TARGET_UID MODE PATH, where MODE is
-'-' (TARGET_UID 65534) or '644' or '600' (TARGET_UID 0). Every check is made again here. PATH is walked one part at a time from /
-and no part is followed through a symbolic link, so the file changed is the one the string names. The file's directory
-must be the caller's own and writable by no one else (so never /tmp or /var/tmp themselves)."""
+Run only by the tool, as root: python3 -I -S chown-test.py CALLER_UID RUNTIME TARGET_UID MODE PATH, where RUNTIME is the
+directory of the per-user runtime dirs (/run/user) and MODE is '-' (TARGET_UID 65534) or '644' or '600' (TARGET_UID 0).
+Every check is made again here. PATH is walked one part at a time from / and no part is followed through a symbolic link,
+so the file changed is the one the string names. PATH must sit in the caller's runtime dir RUNTIME/<caller uid> (its own,
+0700) and on that dir's filesystem, which must be none of /tmp's, /var/tmp's or /dev/shm's: a name the caller makes for
+the file later (a link before the chown, a rename after it) then stays on that filesystem, where only the caller's own
+directories are. The file's directory must be the caller's own and writable by no one else."""
 import os
 import re
 import stat
 import sys
+
+SHARED = ("/tmp", "/var/tmp", "/dev/shm")   # world-writable: the file's filesystem must be none of theirs
 
 
 def no(msg):
@@ -17,29 +22,33 @@ def no(msg):
 def main(argv):
     if len(argv) != 5:
         no("chown-test: wrong arguments")
-    caller, home, target, mode, path = argv
+    caller, runtime, target, mode, path = argv
     if not re.fullmatch(r"[1-9][0-9]{0,9}", caller):
         no("chown-test: bad caller uid")
     caller = int(caller)
     if (target, mode) not in (("65534", "-"), ("0", "644"), ("0", "600")):
         no("chown-test: the target is nobody, or root with mode 644 or 600 (no group or other write)")
     target = int(target)
-    if not home.startswith("/") or "\0" in home or "\0" in path:
-        no("chown-test: bad home or PATH")
+    if not runtime.startswith("/") or "\0" in runtime or "\0" in path:
+        no("chown-test: bad RUNTIME or PATH")
     if not path.startswith("/"):
         no("PATH must be absolute")
     parts = path.split("/")[1:]
     if any(p in ("", ".", "..") for p in parts):
         no("PATH has an empty, . or .. part")
-    roots = ["/tmp/", "/var/tmp/", f"/run/user/{caller}/", home.rstrip("/") + "/.cache/"]
-    if not any(path.startswith(r) and len(path) > len(r) for r in roots):
-        no("PATH is not under /tmp/, /var/tmp/, /run/user/<caller uid>/ or <caller home>/.cache/")
+    rundir = runtime.rstrip("/") + f"/{caller}"
+    if not (path.startswith(rundir + "/") and len(path) > len(rundir) + 1):
+        no(f"PATH is not under the caller's runtime dir {rundir}/")
+    nrun = len(rundir.split("/")) - 1   # the walk has opened the runtime dir after this many parts
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    rd = None
     try:
-        for p in parts[:-1]:
+        for i, p in enumerate(parts[:-1]):
             nfd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             os.close(fd)
             fd = nfd
+            if i + 1 == nrun:
+                rd = os.fstat(fd)   # the runtime dir, by the descriptor the walk opened it with
         f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=fd)
         dst = os.fstat(fd)  # the directory that holds the file, by the descriptor the walk opened it with
     except OSError as e:
@@ -56,6 +65,19 @@ def main(argv):
     # directory check below are the guards, not this one (r1 row 2)
     if st.st_nlink != 1:
         no("PATH has more than one link")
+    # the runtime dir is the caller's own and private, and the file is on its filesystem, which is no shared one: a link or
+    # rename the caller makes for the file stays there (r2 self-check, attack 2: a rename out of a private dir under /tmp)
+    if rd is None or rd.st_uid != caller or rd.st_mode & 0o077:
+        no(f"the runtime dir {rundir} is not the caller's own private (0700) directory")
+    if st.st_dev != rd.st_dev:
+        no(f"PATH is not on the filesystem of the runtime dir {rundir}")
+    for d in SHARED:
+        try:
+            shared = os.stat(d).st_dev == st.st_dev
+        except OSError:
+            shared = False
+        if shared:
+            no(f"PATH is on the filesystem of {d}: a name made for the file there would be in a directory anyone can write")
     # the file's directory is the caller's own and no one else can write it: a file given to root or nobody directly in
     # /tmp or /var/tmp (root's sticky dirs) would pass fs.protected_regular for that owner's O_CREAT open of the name
     if dst.st_uid != caller or dst.st_mode & 0o022:
