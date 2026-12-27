@@ -16,7 +16,8 @@
 #   send was confirmed in the last 6 h, all judged under the lane's lock (one pass at a time): `poke.sh <lane> /compact`.
 #   Prints one line per lane acted on, held or unreadable, in the sweep's own wording:
 #     pane <lane>@<host>: ctx N% → /compact sent (item 2)
-#     pane <lane>@<host>: ctx N% → /compact held (busy | busy state unknown | queued | typed text in its box |
+#     pane <lane>@<host>: ctx N% → /compact held (busy | busy state unknown | busy state unread: <exit code + stderr,
+#       or what the reader printed instead of one word> | queued | typed text in its box |
 #       no input box | tried N min ago | another pass holds this lane | its lock cannot be opened in <dir>)
 #     pane <lane>@<host>: UNREAD (<why>)      pane <lane>@<host>: ctx N% → /compact NOT taken (poke exit C)
 #   ONE SEND PER 30 MIN (Flow 3010dc18, Sen 2026-12-18 15:3x): one lane got three /compacts in a day
@@ -38,6 +39,11 @@ HOST="${SRC_HOST:-$(hostname -s 2>/dev/null || hostname)}"
 ST="${SRC_STATE:-$HOME/.local/state/sweep-remote-compact}"
 THR="${SRC_THRESHOLD:-45}"; HOLD="${SRC_HOLD:-21600}"; RETRY="${SRC_RETRY_HOLD:-1800}"
 DRY=0; [ "${1:-}" = --dry-run ] && DRY=1
+# the --busy read's stderr file (ef) is removed however the pass ends (xreview 618 r1 #2). Only an EXIT trap: an
+# untrapped TERM or INT (sen-watch ends a slow pass with timeout's TERM) kills bash AT ONCE and still runs it, where a
+# TERM trap would wait for the reader to end first. ${ef:-} keeps it safe under set -u before the first read.
+ef=""
+trap 'rm -f -- "${ef:-}"' EXIT
 rssh() { if [ -n "${SRC_SSH:-}" ]; then $SRC_SSH "$@"; else ssh -o BatchMode=yes -o ConnectTimeout=8 "$@"; fi; }
 shq() { local w=${1//\'/\'\\\'\'}; printf "'%s' " "$w"; }
 
@@ -71,6 +77,9 @@ send_one() {
 
 lanes=$(bash "$REG" list --all 2>/dev/null) || { echo "sweep-remote-compact: the lane registry cannot be read" >&2; exit 1; }
 mkdir -p "$ST" 2>/dev/null
+# a pass KILLed (timeout -k) cannot run its EXIT trap: so each pass also removes --busy stderr files older than 15 min
+# that an ended pass left in $ST (a fresh one may belong to a pass still running, and is kept)
+find "$ST" -maxdepth 1 -type f -name 'busy-err.*' -mmin +15 -delete 2>/dev/null
 while IFS=$'\t' read -r name rhost parked _; do
   [ -n "$name" ] || continue
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && [[ "$rhost" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || continue
@@ -84,13 +93,34 @@ while IFS=$'\t' read -r name rhost parked _; do
   if [ -z "$raw" ]; then echo "pane $tag: UNREAD (capture failed)"; continue; fi
   out=$(printf '%s' "$raw" | python3 -I "$PLAIN" 2>/dev/null) || { echo "pane $tag: UNREAD (the pane reader failed)"; continue; }
   box=$(printf '%s' "$raw" | python3 -I "$PLAIN" --state 2>/dev/null) || { echo "pane $tag: UNREAD (the input-box reader failed)"; continue; }
-  turn=$(printf '%s' "$raw" | python3 -I "$PLAIN" --busy 2>/dev/null) || turn=""
   ctx=$(printf '%s\n' "$out" | ctx_of)
   [ -n "$ctx" ] && [ "$ctx" -ge "$THR" ] || continue
-  # idle means exactly the word "idle" from the reader: anything else (busy, none, a failed reader) holds
+  # The --busy read keeps its exit code and the first of its stderr (Flow 93b17b4f, owner Sen 2026-12-23): a failed
+  # reader used to be held as plain "busy". stderr goes to a mktemp file in the state dir, removed at once (and by the
+  # EXIT trap above); its text is cut to printable bytes. If no file can be made, the read still runs
+  # and the line says its stderr was not kept. A NUL in the answer is made visible (\001) BEFORE bash's command
+  # substitution would drop it, so "i<NUL>dle" can never read as "idle" (xreview 618 r1 #1). brc and berr are set
+  # afresh for every lane.
+  brc=0; berr=""; ef=""
+  if ef=$(mktemp -p "$ST" busy-err.XXXXXX 2>/dev/null); then
+    turn=$(printf '%s' "$raw" | python3 -I "$PLAIN" --busy 2>"$ef" | tr '\000' '\001'); brc=$?
+    berr=$(head -c 400 "$ef" 2>/dev/null | tr '\n\t' '  ' | tr -cd '[:print:]' | sed 's/  *$//' | cut -c1-160)
+    rm -f -- "$ef"; ef=""
+  else
+    ef=""; turn=$(printf '%s' "$raw" | python3 -I "$PLAIN" --busy 2>/dev/null | tr '\000' '\001'); brc=$?; berr="its stderr not kept: no temp file in $ST"
+  fi
+  # idle means exactly the word "idle" from a reader that exited 0: anything else holds, and says what it was
   held=""
-  if [ "$turn" != idle ]; then held=busy; [ "$turn" = none ] && held="no input box"; [ "$turn" = unknown ] && held="busy state unknown"
-  else case "$box" in empty|ghost) ;; queued) held=queued ;; typed) held="typed text in its box" ;; *) held="no input box" ;; esac; fi
+  case "$brc:$turn" in
+    0:*$'\001'*) held="busy state unread: pane_plain.py --busy printed a NUL byte" ;;
+    0:idle) case "$box" in empty|ghost) ;; queued) held=queued ;; typed) held="typed text in its box" ;; *) held="no input box" ;; esac ;;
+    0:busy) held=busy ;;
+    0:none) held="no input box" ;;
+    0:unknown) held="busy state unknown" ;;
+    0:) held="busy state unread: pane_plain.py --busy printed nothing" ;;
+    0:*) held="busy state unread: pane_plain.py --busy printed $(printf '%s' "$turn" | wc -w) words, not one answer" ;;
+    *) held="busy state unread: pane_plain.py --busy exit $brc${berr:+: $berr}" ;;
+  esac
   if [ -n "$held" ]; then echo "pane $tag: ctx ${ctx}% → /compact held ($held)"; continue; fi
   # ONE pass at a time per lane (xreview 501 r1 #1): judging the markers, writing the attempt marker and the send are
   # one reservation, under the lane's lock. A lock held by another pass, or one that cannot be taken, holds the lane.

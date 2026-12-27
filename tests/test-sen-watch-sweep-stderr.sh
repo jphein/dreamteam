@@ -41,7 +41,7 @@ run() {   # run <stub> [timeout] → $OUT, $LAST
   n=$(wc -l < "$OUT"); for _ in $(seq 40); do [ -f "$LAST" ] && [ "$(wc -l < "$LAST")" -ge "$n" ] && break; sleep 0.1; done
 }
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$TMP/$1.sh"; chmod +x "$TMP/$1.sh"; }
-nth() { grep -n -- "$1" "$OUT" | head -1 | cut -d: -f1; }   # line number of the first match
+nth() { grep -m1 -n -- "$1" "$OUT" | cut -d: -f1; }   # line number of the first match
 
 # 1. a sweep with stdout, a SyntaxError, a Traceback and a bash error on stderr, exit 0
 cat > "$TMP/sweep-mixed.sh" <<'SH'

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
+# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
 #
 # Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.
 # REST, not GraphQL, for the reason in pr-gate.sh's header.
@@ -17,6 +17,12 @@
 #   that state when this was found. So deletion is a deliberate act here, not a
 #   default, and the cascade will remind you.
 #
+# --delete-branch and STACKED PRs (friction row 2026-12-26 22:27, esp32c6-watch #137/#139): deleting a ref through the
+#   API CLOSES every open PR based on it; GitHub does not retarget them. So before the delete, each open PR whose base is
+#   this branch gets the merged PR's base by PATCH, and its answer must name that base. When the list cannot be read or
+#   one PATCH fails, the branch is kept, the PR is named, and the exit is 5 (the merge itself stands). Limit: a PR opened
+#   on the branch between the list and the delete is not seen.
+#
 # --gated-sha <sha>: the caller (cascade.sh) already gated this exact head, so
 #   skip the duplicate gate — but ONLY if the head is still that sha. A plain
 #   "trust me, it's green" flag would merge straight through a force-push landed
@@ -25,6 +31,11 @@
 #   double gate it replaces. It must be the FULL 40-hex sha (either case): anything shorter or longer is a usage error
 #   (exit 2) before any API call (friction row 2026-11-10 22:5x: a 7-char sha reached GitHub's sha guard, which
 #   refused it with a 422, and the job that printed the refusal exited 0).
+#   It skips the CI gate, never the stamp: the head must also carry Sen's stamp (below), or nothing merges (Flow
+#   696adf23, dt#635 12:40: a --gated-sha merge went through with no stamp, "gate skipped: caller already cleared").
+#   On a PR that touches a sensitive path (SENSITIVE_RE below) --gated-sha also needs --gate-rc 0 --suite <cmd>, the
+#   full-suite line; alone it is exit 2, after the file list is read, naming the allowed form (Flow 343a0ea8, 2026-12-25:
+#   a guard PR merged on --gated-sha before the full-suite line its stamp's condition named).
 #
 # The merge counts only when the API says so: a non-zero exit of the merge call, or an answer without merged:true,
 #   exits 3 and prints what GitHub said (same row). The head sha read from the API is that call's sha guard, so it
@@ -34,22 +45,46 @@
 #   history must show its branches (teamclaude's upstream-sync merges). Anything else, rebase included, is a usage
 #   error before any API call. The method is named in the DRY RUN and MERGED lines, which callers quote on the PR.
 #
+# --merged-by FILE (lead 2026-12-25): after a merge, post FILE as a PR comment, only when the PR itself reads
+#   .merged true (never merge_commit_sha, which open PRs carry too). --delete-branch asks the same, and also needs
+#   the branch still at the gated head (--gated-sha, else the head merged); otherwise the branch is kept.
+#
+# Before the merge call it waits, at most 30 s, while GitHub is still computing whether the PR can merge.
+#
+# --gate-rc N --suite "<cmd>" [--ran-on HOST] (Sen 2026-12-18 13:2x, Flow c417a47f): the caller's LOCAL gate at
+#   --gated-sha passed (N must be 0) by running <cmd>, on HOST if it ran elsewhere (serialhub under heavy-run). After the
+#   merge, the commit the merge API returns gets a "local-gate" commit status through local-gate-status.sh, so a repo
+#   without Actions carries a gate line on its default branch (CHECK ci-master reads it). Posted ONLY when the gated
+#   shortcut was taken (head == --gated-sha): a head that moved re-gates by CI, and the local gate was of another sha.
+#   And only when the commit the merge created has the gated head's TREE (xreview #496 r1 #1): if the base moved after
+#   the gate, the merged content is not what was gated, and nothing is posted. Both flags or neither; they need
+#   --gated-sha; each at most once; --gate-rc must be 0 where it is read. The suite is the caller's attestation of
+#   what it ran (pr-merge.sh does not run or check it); it must name a command (not blank). A failed post never
+#   undoes the merge: exit 0 and a line "LOCAL-GATE NOT POSTED" on stderr with a shell-quoted command to post it by
+#   hand, or the steps when the merge answer named no commit (the missing line shows up in ci-master's count).
+#
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
-#   2  usage error
-#   3  cannot read the PR / merge call rejected by the API
+#   2  usage error (also --gated-sha without --gate-rc 0 --suite on a sensitive PR, once its file list is read)
+#   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
+#   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
+#   5  MERGED, but --delete-branch kept the branch: a PR stacked on it could not be retargeted (or the list not read)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
+LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
 
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash
+usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
+DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
+    --merged-by)     [ $# -ge 2 ] && [ -z "$MERGED_BY" ] || usage; MERGED_BY="$2"; shift 2
+                     [ -f "$MERGED_BY" ] && [ -r "$MERGED_BY" ] && [ -s "$MERGED_BY" ] \
+                       || { echo "pr-merge.sh: --merged-by needs a readable, non-empty file (got '$MERGED_BY')" >&2; usage; } ;;
     --gated-sha)     [ $# -ge 2 ] || usage; GATED_SHA="$2"; shift 2
                      # a sha, never the next flag: `--gated-sha --dry-run` must not eat --dry-run (xreview #471 r1)
                      # (any other value that is not the head just re-gates, below)
@@ -59,6 +94,15 @@ while [ $# -gt 0 ]; do
                      GATED_SHA=${GATED_SHA,,} ;;
     --method)        [ $# -ge 2 ] || usage; METHOD="$2"; shift 2
                      case "$METHOD" in squash|merge) ;; *) usage ;; esac ;;
+    --gate-rc)       [ $# -ge 2 ] && [ "$HAS_RC" = 0 ] || usage; GATE_RC="$2"; HAS_RC=1; shift 2   # once (r1 #3)
+                     case "$GATE_RC" in ''|*[!0-9]*) usage ;; esac
+                     [ "$GATE_RC" = 0 ] || { echo "pr-merge: --gate-rc $GATE_RC is not a pass; a failing local gate does not merge" >&2; exit 2; } ;;
+    --suite)         [ $# -ge 2 ] && [ "$HAS_SUITE" = 0 ] || usage; SUITE="$2"; HAS_SUITE=1; shift 2
+                     case "$SUITE" in ''|-*) usage ;; esac      # never the next flag, never empty
+                     [[ "$SUITE" =~ ^[[:space:]]*$ ]] && usage  # never blank (r1 #4)
+                     case "$SUITE" in *$'\n'*|*$'\r'*) usage ;; esac ;;
+    --ran-on)        [ $# -ge 2 ] && [ "$HAS_RAN" = 0 ] || usage; RAN_ON="$2"; HAS_RAN=1; shift 2
+                     [[ "$RAN_ON" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || usage ;;
     -h|--help)       usage ;;
     --) shift; break ;;
     -*) usage ;;
@@ -66,6 +110,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -eq 2 ] || usage
+# the local-gate report: both halves, a gated head to report on, and a PASS (a red gate never merges under a pass mark)
+if [ "$HAS_RC" = 1 ] || [ "$HAS_SUITE" = 1 ] || [ "$HAS_RAN" = 1 ]; then
+  [ "$HAS_RC" = 1 ] && [ "$HAS_SUITE" = 1 ] && [ -n "$GATED_SHA" ] || usage
+fi
 repo="$1"; pr="$2"
 LABEL=squash; [ "$METHOD" = merge ] && LABEL="merge commit"
 # exactly owner/repo, both parts non-empty (xreview #471 r2: `/`, `o/`, `/r`, `o/r/x` reached the API)
@@ -85,14 +133,34 @@ IFS=$'\t' read -r title number branch base headsha <<< "$meta"
 [[ "$headsha" =~ ^[0-9a-f]{40}$ ]] || { echo "NOT MERGED: the head sha of $repo#$pr is not 40 hex ('${headsha:0:48}'): cannot pin the merge to it" >&2; exit 3; }
 
 # SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
-# merged on a lane's own gate; friction row 0caf645). Infra, security, vault and CI changes merge ONLY on a Sen stamp or
-# ruling AT THE HEAD. A PR that touches a sensitive path is refused unless an issue comment carries a line
+# merged on a lane's own gate; friction row 0caf645; Flow 696adf23, Sen 2026-12-23 12:4x: EVERY merge, not only a
+# sensitive one, and --gated-sha included). A PR merges only when an issue comment IS a stamp, its whole text
 #   sen-stamp: <sha>
-# whose sha (7+ hex chars) is a prefix of the PR's current head. A new push moves the head and voids the stamp. A file
-# list or comment list that cannot be read refuses too (fail closed). There is no bypass flag: the stamp is the bypass.
-# Only comments by an OWNER, MEMBER or COLLABORATOR count, and a line inside a ``` fence does not; renames are checked by
-# their old path too, and the merge is pinned to the head that was checked (sha=). Limit, stated: every agent posts as the
-# same GitHub user, so the gate proves a stamp LINE exists at the head, not who wrote it; Sen's own raven message (his words) is the evidence the lane cites when it posts the line.
+# whose sha (7+ hex chars) is a prefix of the PR's current head. A new push moves the head and voids the stamp, unless
+# the stamp is short and the new head starts with the same prefix (prefixes are the policy; lead-stamp posts all 40). A
+# file list or comment list that cannot be read refuses too (fail closed). There is no bypass flag: the stamp is the
+# bypass. A PR that touches a sensitive path (infra, security, vault, CI) is named as such in the refusal, its paths
+# listed. Only comments by an OWNER or MEMBER count (696adf23: not a COLLABORATOR's). The stamp is a comment of its own
+# with nothing else in it, as scripts/lead-stamp --sen-stamp posts it (xreview dt#637 r2): `sen-stamp:`, at most one
+# space, the sha, then only whitespace (a trailing newline or CRLF is fine). Any other text, quote, fence, list or markup
+# in the comment, before or after the line, and it does not count; no Markdown is parsed, so none can be misread (r1 had
+# a line rule and a fence tracker; r2 found a lazy list continuation and multiline inline code past it). A NUL byte is
+# kept as a non-hex character, never dropped. The comments answer is validated whole before anything in it is used:
+# every page must be an array of objects with a string author_association and a string body, or gh exits non-zero and
+# the read refuses (exit 3); a page that fails after a stamped one refuses the same way. Each page the filter checks
+# prints a line "page" first and each comment as "c" + base64, and the reader takes only those two shapes: any other
+# line, the one empty line of an answer with no JSON value at all included, is unreadable (exit 3; xreview dt#637 r3),
+# while a page with no OWNER or MEMBER comment still prints its "page" and reads as no stamp (exit 4). Stated
+# limit: a later page with no JSON value is invisible to the filter; it can only hide comments, never add a stamp.
+# Renames are checked by their old path too, and the merge is pinned to the head that was checked (sha=). The comments
+# are read twice: before the gate, and again just before the merge call (or a dry run's answer), with the same filter
+# and failing closed the same way (r1 #3); a dry run then reads the head once more and refuses (exit 3) if it moved, and
+# names the head it checked (r1 #2). The REST reads and the merge are not atomic: a stamp deleted or edited after the
+# second read, or a push after a dry run's last read, is not seen by this run (a real merge is still pinned by sha=).
+# Limit, stated:
+# every agent posts as the same GitHub user, so the gate proves a stamp LINE exists at the head, not who wrote it; Sen's
+# own raven message (his words) is the evidence the lane cites when it posts the line. Merges that do not go through
+# this script (a cron's own `gh pr merge` of a data refresh) are outside it.
 SENSITIVE_RE='(^|/)systemd/|\.(service|timer|socket|mount|path)$|(^|/)(hooks?)/|(^|/)scripts/vault|(^|/)vault[^/]*\.(sh|py)$|(^|/)\.github/(workflows|actions)/|(^|/)\.env($|\.)|(^|/)Caddyfile|(^|/)docker-compose[^/]*\.ya?ml$|\.tf$|(^|/)sudoers|(^|/)settings(\.local)?\.json$|(^|/)scripts/host/|(^|/)(secret|credential)[^/]*$'
 SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)tests/test-pr-merge-stamp\.sh\$"   # the enforcement scripts protect themselves (xreview #457 r2)
 # the file list: up to 300 changed files it is the diff of THAT head against the base (compare by sha: a push-and-restore between the
@@ -119,32 +187,57 @@ else
   [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
-if [ -n "$hits" ]; then
-  cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR")) | (.body | @base64)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+# Flow 343a0ea8 (a guard PR, 2026-12-25 03:24): the stamp's condition was the full suite's line at the head, and the
+# merge went first on --gated-sha alone. On a sensitive PR the gated shortcut needs that line: --gate-rc 0 --suite.
+if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then
+  echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths, so --gated-sha alone is not enough:" >&2
+  printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
+  echo "  run the full suite at the head first, then: $0 --gated-sha $headsha --gate-rc 0 --suite \"<the full suite command>\" [--ran-on HOST] $repo $pr" >&2
+  exit 2
+fi
+# stamp_at_head: stamped=1 when an OWNER or MEMBER comment's whole body is a stamp at the head; returns 1 when the
+# comments cannot be read (gh's exit: a failing page, or a page its --jq refuses), and nothing in them is believed.
+# In [[ =~ ]] the ^ and $ anchor the whole body (no REG_NEWLINE), and $( ) has already dropped trailing newlines.
+STAMP_RE='^sen-stamp: ?([0-9a-fA-F]{7,40})[[:space:]]*$'
+stamp_at_head() {
+  local cm b64 body sha
   stamped=0
-  while IFS= read -r sha; do
-    [ "${#sha}" -ge 7 ] && case "$headsha" in "$sha"*) stamped=1; break ;; esac
-  done < <(while IFS= read -r b64; do   # each comment on its own: its fence state never leaks into the next (xreview #457 r2)
-      printf '%s' "$b64" | base64 -d 2>/dev/null | awk '
-        { line = $0 }
-        fc == "" && line ~ /^[ \t]*(```|~~~)/ { sub(/^[ \t]*/, "", line); fc = substr(line, 1, 1); fl = 0; while (substr(line, fl + 1, 1) == fc) fl++; next }
-        fc != "" { l2 = line; sub(/^[ \t]*/, "", l2); n = 0; while (substr(l2, n + 1, 1) == fc) n++; if (n >= fl && substr(l2, n + 1) ~ /^[ \t]*$/) fc = ""; next }
-        { print line }'; printf '\n'
-    done <<< "$cm" | sed -n 's/^[[:space:]]*sen-stamp:[[:space:]]*\([0-9a-fA-F]\{7,40\}\)[[:space:]]*$/\1/p' | tr 'A-F' 'a-f')
-  if [ "$stamped" != 1 ]; then
+  cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq 'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end' 2>/dev/null) \
+    || return 1
+  while IFS= read -r line; do
+    # r3 #1: only the filter's two shapes; an empty answer is one empty line here, so it is unreadable, never "no stamp"
+    case "$line" in page) continue ;; c*) b64=${line#c} ;; *) return 1 ;; esac
+    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr '\0' '?')
+    [[ $body =~ $STAMP_RE ]] || continue
+    sha=${BASH_REMATCH[1],,}
+    case "$headsha" in "$sha"*) stamped=1; return 0 ;; esac
+  done <<< "$cm"
+  return 0
+}
+stamp_at_head \
+  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+if [ "$stamped" != 1 ]; then
+  if [ -n "$hits" ]; then
     echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
     printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
-    echo "  Sen stamps or rules on the head; then post a comment line  sen-stamp: ${headsha:0:8}  citing his message. A push voids it." >&2
-    exit 4
+  else
+    echo "NOT MERGED: $repo#$pr has no Sen stamp at its head ${headsha:0:8}: every merge through this script needs one, --gated-sha included (Flow 696adf23)" >&2
   fi
+  echo "  Sen stamps or rules on the head; then post a comment whose whole text is  sen-stamp: $headsha  (scripts/lead-stamp --sen-stamp does this); cite his message in a comment of its own. A push voids it." >&2
+  exit 4
+fi
+if [ -n "$hits" ]; then
   echo "stamp gate: sen-stamp at ${headsha:0:8} found for $(printf '%s\n' "$hits" | wc -l) sensitive path(s)"
+else
+  echo "stamp gate: sen-stamp at ${headsha:0:8} found"
 fi
 
 # Gate unless the caller already cleared THIS head. The sha comparison is the
 # whole safety of the shortcut — see --gated-sha in the header.
+LOCAL_OK=0   # 1 only when the local gate the caller reports is of THIS head
 if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" = "$headsha" ]; then
   echo "gate skipped: caller already cleared ${headsha:0:8}"
+  LOCAL_OK=1
 else
   [ -n "$GATED_SHA" ] && echo "head moved since it was gated (${GATED_SHA:0:8} → ${headsha:0:8}) — re-gating"
   # The gate's verdict is its EXIT CODE. Do not pipe it; do not read its stdout.
@@ -152,14 +245,47 @@ else
   if [ "$grc" -ne 0 ]; then
     echo "NOT MERGED: gate refused $repo#$pr" >&2
     # exit 4 = no check runs (a repo without CI, e.g. Actions out): the way through is a local gate, then --gated-sha at this head
-    [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha $repo $pr" >&2
+    [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha $repo $pr (a sensitive PR also needs --gate-rc 0 --suite \"<the full suite command>\")" >&2
     exit 1
   fi
 fi
 
+# GitHub computes mergeability after main moves; until it has, the merge call is refused (dt#693 right after dt#689,
+# 2026-12-25 20:27: refused, merged a minute later). So before the call: wait, a bounded time, while .mergeable is null
+# or .mergeable_state is unknown, then refuse with the state named. An answer with no mergeability keys is left to the
+# merge call, which is still the verdict.
+pr_state() { # one line: "mergeable=<v> mergeable_state=<v>", or "absent" / "unreadable"
+  "$GH" api "repos/$repo/pulls/$pr" --jq 'if has("mergeable") then "mergeable=\(.mergeable) mergeable_state=\(.mergeable_state // "unknown")" else "absent" end' 2>/dev/null || echo unreadable
+}
+if [ "$DRY" -eq 0 ]; then
+  polls=${PR_MERGE_POLLS:-11}; poll_s=${PR_MERGE_POLL_S:-3}   # 11 reads 3 s apart: 30 s of waiting
+  case "$polls" in ''|*[!0-9]*|0*) polls=11 ;; esac
+  case "$poll_s" in ''|*[!0-9]*) poll_s=3 ;; esac
+  n=1; state=$(pr_state)
+  while case "$state" in unreadable|"mergeable=null "*|*"mergeable_state=unknown") true ;; *) false ;; esac; do
+    [ "$n" -lt "$polls" ] || { echo "NOT MERGED: GitHub has still not computed whether $repo#$pr can merge after $n reads ($state): nothing was merged or deleted; run again shortly" >&2; exit 3; }
+    [ "$n" -gt 1 ] || echo "pr-merge: GitHub is still computing mergeability of $repo#$pr ($state): waiting" >&2
+    sleep "$poll_s"; n=$((n+1)); state=$(pr_state)
+  done
+  case "$state" in "mergeable=false "*) echo "NOT MERGED: GitHub says $repo#$pr cannot merge ($state)" >&2; exit 3 ;; esac
+fi
+
+# r1 #3: the stamp again, just before the merge call (or the dry run's answer): a comment deleted or edited during the
+# gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
+stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
+[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }
+
 if [ "$DRY" -eq 1 ]; then
-  echo "DRY RUN: would merge ($LABEL) $repo#$pr \"$title\" into $base (head branch: $branch)"
-  [ "$DELETE" -eq 1 ] && echo "DRY RUN: would then delete branch $branch"
+  # r1 #2: the head, read last; a dry run has no sha= guard, so a head that moved is refused here (exit 3)
+  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head3=""
+  [ "$head3" = "$headsha" ] \
+    || { echo "NOT MERGED (dry run): the head of $repo#$pr moved from ${headsha:0:8} to ${head3:0:8} during the run (or could not be read again): nothing checked holds for it" >&2; exit 3; }
+  echo "DRY RUN: would merge ($LABEL) $repo#$pr \"$title\" at head $headsha into $base (head branch: $branch)"
+  [ "$DELETE" -eq 1 ] && echo "DRY RUN: would then retarget the open PRs based on $branch to $base and delete branch $branch"
+  if [ "$HAS_RC" = 1 ]; then
+    if [ "$LOCAL_OK" = 1 ]; then echo "DRY RUN: would post local-gate success ($SUITE rc $GATE_RC${RAN_ON:+ on $RAN_ON}) on the merge commit"
+    else echo "DRY RUN: would post no local-gate (the head moved since the local gate)"; fi
+  fi
   exit 0
 fi
 
@@ -169,22 +295,95 @@ fi
 # stderr apart from stdout, so a warning on stderr cannot stand in front of the answer
 merr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the merge answer" >&2; exit 3; }
 mout=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
-  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // "")] | @tsv' 2>"$merr_f")
+  -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>"$merr_f")
 mrc=$?
 merr=$(cat "$merr_f" 2>/dev/null); rm -f "$merr_f"
 mline=${mout%%$'\n'*}
 if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
   echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2
-  said=$(printf '%s\n%s\n' "$mout" "$merr" | tr '\t' ' ' | grep -v '^[[:space:]]*$' | head -n 6 | cut -c1-300)
-  printf '%s\n' "${said:-(nothing)}" | sed 's/^/  /' >&2
+  # gh names the status only on stderr ("gh: <message> (HTTP <code>)"); a refusal with both streams empty still says so
+  code=$(printf '%s\n' "$merr" | sed -n 's/.*(HTTP \([0-9][0-9][0-9]\)).*/\1/p' | head -n 1)
+  one() { printf '%s' "$1" | tr '\t\n\r' '   ' | cut -c1-600; }
+  body=$(one "$mout"); [ -n "${body// /}" ] || body="(empty)"
+  said=$(one "$merr"); [ -n "${said// /}" ] || said="(empty)"
+  printf '  HTTP status: %s\n  response body: %s\n  gh stderr: %s\n  the PR now: %s\n' "${code:-none reported}" "$body" "$said" "$(pr_state)" >&2
   exit 3
 fi
+msha=${mline##*$'\t'}   # the merge commit GitHub created: its own answer (a merged:true reply without one posts nothing)
 
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
 echo "MERGED $repo#$pr into $base by $LABEL — new $base head: ${newsha:0:8}"
 
+# the local gate's line on the commit the merge created (its own answer, never the branch head read afterwards, which a
+# concurrent merge may already have moved)
+if [ "$HAS_RC" = 1 ]; then
+  url="https://github.com/$repo/pull/$pr"
+  lg=(); [ "$HAS_RAN" = 1 ] && lg=(--ran-on "$RAN_ON")
+  # the by-hand line: every argument shell-quoted, so a suite holding $( ), backticks or quotes runs as text (r1 #5)
+  byhand() { printf '%q ' "$LGS" "${lg[@]}" "$repo" "$1" success "$SUITE" "$GATE_RC" "$url"; }
+  if [ "$LOCAL_OK" != 1 ]; then
+    echo "local-gate: not posted (the head moved since the local gate at ${GATED_SHA:0:8}; it was re-gated by CI instead)"
+  elif ! [[ "$msha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "LOCAL-GATE NOT POSTED: the merge answer named no commit. To post it: read the merge commit with" \
+         "\`gh api repos/$repo/pulls/$pr --jq .merge_commit_sha\`, check its .commit.tree.sha equals ${headsha:0:8}'s," \
+         "then run: $(byhand '<merge-sha>')" >&2
+  else
+    mtree=$("$GH" api "repos/$repo/commits/$msha" --jq '.commit.tree.sha' 2>/dev/null)
+    htree=$("$GH" api "repos/$repo/commits/$headsha" --jq '.commit.tree.sha' 2>/dev/null)
+    if ! [[ "$mtree" =~ ^[0-9a-f]{40}$ ]] || [ "$mtree" != "$htree" ]; then
+      # r1 #1: the gate was of the head's tree; a base that moved after it merged other content in
+      echo "LOCAL-GATE NOT POSTED: the merged tree (${mtree:0:8}) is not the gated head's tree (${htree:0:8}): the base" \
+           "moved after the gate. Gate ${msha:0:8} on $base, then run: $(byhand "$msha")" >&2
+    else
+      bash "$LGS" "${lg[@]}" "$repo" "$msha" success "$SUITE" "$GATE_RC" "$url" >/dev/null 2>&1; lrc=$?
+      if [ "$lrc" -eq 0 ]; then echo "local-gate: posted success on ${msha:0:8} ($SUITE rc $GATE_RC${RAN_ON:+ on $RAN_ON})"
+      else echo "LOCAL-GATE NOT POSTED on ${msha:0:8} (local-gate-status.sh exit $lrc); post it by hand: $(byhand "$msha")" >&2; fi
+    fi
+  fi
+fi
+
+# Both of these claim the PR is merged, so both ask the PR itself, and only .merged: an open PR carries a
+# merge_commit_sha too.
+confirmed=""
+if [ -n "$MERGED_BY" ] || [ "$DELETE" -eq 1 ]; then
+  confirmed=$("$GH" api "repos/$repo/pulls/$pr" --jq '.merged' 2>/dev/null) || confirmed=""
+fi
+if [ -n "$MERGED_BY" ]; then
+  if [ "$confirmed" != true ]; then
+    echo "MERGED-BY NOT POSTED: $repo#$pr does not read merged (.merged='${confirmed:-unreadable}'); check the PR" >&2
+  elif "$GH" api -X POST "repos/$repo/issues/$pr/comments" -F "body=@$MERGED_BY" >/dev/null 2>&1; then
+    echo "posted $MERGED_BY on $repo#$pr"
+  else
+    echo "MERGED-BY NOT POSTED: the comment on $repo#$pr failed; post $MERGED_BY by hand" >&2
+  fi
+fi
+
+# retarget_stacked: every open PR based on $branch moves to $base; returns 1 when the branch must stay (header). gh sends
+# the -f fields of a GET as an encoded query. The base is compared here too: a list that ignored the filter moves nobody.
+retarget_stacked() {
+  local list n b now bad=0
+  list=$("$GH" api -X GET --paginate "repos/$repo/pulls" -f state=open -f "base=$branch" -f per_page=100 --jq 'if type == "array" and all(.[]; (.number | type) == "number" and (.base.ref | type) == "string") then "page", (.[] | [.number, .base.ref] | @tsv) else error("unexpected pulls answer") end' 2>/dev/null) \
+    && [ -n "$list" ] \
+    || { echo "BRANCH NOT DELETED: cannot list the open PRs based on $branch in $repo; deleting it would close them" >&2; return 1; }
+  while IFS=$'\t' read -r n b; do
+    [ "$b" = "$branch" ] || continue
+    now=$("$GH" api -X PATCH "repos/$repo/pulls/$n" -f "base=$base" --jq '.base.ref' 2>/dev/null) || now=""
+    if [ "$now" = "$base" ]; then echo "retargeted $repo#$n from $branch to $base"
+    else echo "BRANCH NOT DELETED: could not retarget $repo#$n from $branch to $base; deleting $branch would close it" >&2; bad=1; fi
+  done <<< "$list"
+  return "$bad"
+}
+
+XRC=0
 if [ "$DELETE" -eq 1 ]; then
-  if "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
+  # the branch goes only when the PR reads merged and the branch still is the commit that was gated
+  ref=$("$GH" api "repos/$repo/git/ref/heads/$branch" --jq '.object.sha' 2>/dev/null) || ref=""
+  if [ "$confirmed" != true ] || [ "$ref" != "${GATED_SHA:-$headsha}" ]; then
+    echo "kept branch $branch — .merged='${confirmed:-unreadable}', branch at '${ref:0:8}', expected ${GATED_SHA:-$headsha}"
+  elif ! retarget_stacked; then
+    echo "kept branch $branch — $repo#$pr is merged; retarget the PRs named above, then delete the branch"
+    XRC=5
+  elif "$GH" api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
     echo "deleted branch $branch"
   else
     echo "could not delete branch $branch (already gone, or protected)"
@@ -193,4 +392,4 @@ else
   echo "kept branch $branch — pass --delete-branch to remove it."
   echo "  (A changelog entry citing the pre-merge sha resolves ONLY while this ref lives; see header.)"
 fi
-exit 0
+exit "$XRC"

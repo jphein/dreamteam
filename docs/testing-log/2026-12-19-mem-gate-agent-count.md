@@ -41,7 +41,7 @@ The deadline covers the lock wait and the RAM block's count only; it is a budget
 and nothing in this PR claims a hard 5 s bound for the hook. Not bounded by it (each can still run the hook past its limit, or hang
 it until the hook runner kills it): reading the hook input (`cat`) and the `jq` reads of it; loading `scripts/lib.sh`,
 `scripts/lib/config.sh` and the merged config; the filesystem steps (the lock directory and file, the temp file); `systemctl`;
-the reservation helper (`outstanding`, `record-session`, `add`); the three `free` calls; the output writes (the block message,
+the reservation helper (`outstanding`, `record-session`, `add`); the reservation id read (`od` from `/dev/urandom`, and the `tr` after it); the three `free` calls; the output writes (the block message,
 the updatedInput JSON); the exit cleanup (the EXIT trap); and the admission path's and the count-cap path's own counting
 (`count_agents`, whose CLI call alone can take 4 s, or its plain `pgrep -fc` fallback). The 1000 ms kept after the lock is a
 margin, not a bound on what follows it. The clock is `EPOCHREALTIME` (or `date +%s%3N`): wall-clock time, not a monotonic
@@ -73,8 +73,10 @@ clock, so a clock step or a scheduling delay between two readings can make a sam
 - each plain form is now pinned by its own case: `5.`, `0`, `0.0`, `000000005`, `0000000005` (10 characters, 1 digit),
   `0.0005`, `999999999` admit on a free lock with room; a lock held 0.8 s with a wait of `0.95` admits (the fraction is
   waited on); `+1`, `0x1` and ` 1` block and name the seam (with `1e0`, already pinned).
-- mutants M28 (a long wait saturates again), M29 (leading zeros kept) and M30 (the fraction dropped), checked statically;
-  their live run is the post-merge condition with the rest.
+- mutants M28 (a long wait saturates again), M29 (leading zeros kept) and M30 (the fraction dropped), first checked statically; run live later,
+  all 30 mutants of `tests/perturb-mem-gate.sh` were RED, and M31 (the integer cap one digit wide), M32 (the fraction not
+  padded) and M33 (the fraction cut from digit two) were added, each RED. A fraction cut to its first digit survives: no case
+  can pin a sub-100 ms difference against the gate's own start-up time.
 
 Known pre-existing item, not changed here: the count-cap path adds `NAGENTS` from `count_agents` (or its plain `pgrep -fc`
 fallback) without validation, so `08` can fail, `010` can mean 8 and a huge value can overflow. A tracker row is filed for it.

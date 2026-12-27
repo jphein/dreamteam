@@ -6,6 +6,21 @@
 # dreamteam-lane-relaunch.service) and by hand.
 #
 #   lane-relaunch.sh [--dry-run [--as-if-down]] [--only <name>]
+#   lane-relaunch.sh --session-keys [--dry-run] [--only <name>]
+#
+# --session-keys (friction row 2026-12-25 20:0x): for every registered lane of this host that is RUNNING (a Claude
+# process under its session, as `already running` means), put the env file's placeholder ANTHROPIC_API_KEY into its
+# tmux SESSION env through the launch's own helper, lane_session_key (the same allowlist, the same notes, never the
+# value). Why: a pane teammate inherits the session env, and launch() writes the key only at new-session time, so a
+# lane whose session was made before lane_session_key existed (dreamteam #545), or before the host's allowlist did,
+# has none, and its named teammates start "Not logged in" while the pool is fine; nothing put it into a live session.
+# After the write the helper reads the session env back and compares it, in memory, with the value it just set (round
+# 2: a value already there never counts): `session key set`, or `session key NOT set: <the reason>` and exit 1 (no key
+# in the env file, an unlisted or multi-line value, a failed write, or a read-back that differs). The value is never
+# printed or logged, never leaves the helper's locals, and is never traced (the helper turns xtrace off). It starts,
+# types into and ends nothing; a session without Claude in it is left alone, a parked lane, a lane that is down and
+# another host's lane get nothing. Panes that already exist keep their own env: only panes made after it see the key. With --dry-run: one `would set` line per
+# running lane, nothing written. --as-if-down does not go with it (exit 22).
 #
 # --as-if-down (only with --dry-run; Flow 86d17e27, 2026-12-22): the proof a reboot needs while every lane is up. A
 # plain --dry-run stops at "already running" for a live lane, so it never reaches the checks a boot would run. With
@@ -106,17 +121,20 @@ BRIEF="${LANE_RELAUNCH_BRIEF:-You were relaunched after a restart of $HOST ($(da
 fail() { echo "lane-relaunch: $1" >&2; logline "refused: $1 (exit ${2:-1})"; exit "${2:-1}"; }
 . "$ROOT/scripts/lib/lane-launch-lib.sh" || fail "no lane-launch-lib.sh beside this script"     # tm, typed, ready, resumable, launch, brief
 
-DRY=0; ONLY=""; DOWN=0
+DRY=0; ONLY=""; DOWN=0; KEYS=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
     --as-if-down) DOWN=1; shift ;;
+    --session-keys) KEYS=1; shift ;;
     --only) [ "$#" -ge 2 ] && [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] || fail "--only needs a plain lane name" 22; ONLY=$2; shift 2 ;;
-    *) fail "usage: lane-relaunch.sh [--dry-run [--as-if-down]] [--only <name>]" 22 ;;
+    *) fail "usage: lane-relaunch.sh [--dry-run [--as-if-down]] [--only <name>] | --session-keys [--dry-run] [--only <name>]" 22 ;;
   esac
 done
 [ "$DOWN" = 0 ] || [ "$DRY" = 1 ] || fail "--as-if-down goes only with --dry-run" 22
+[ "$KEYS" = 0 ] || [ "$DOWN" = 0 ] || fail "--session-keys does not go with --as-if-down" 22
 if [ "$DRY" = 1 ]; then MODE=dry; [ "$DOWN" = 0 ] || MODE=dry-as-if-down; elif [ -n "$ONLY" ]; then MODE=hand; else MODE=boot; fi
+[ "$KEYS" = 0 ] || { if [ "$DRY" = 1 ]; then MODE=dry-keys; else MODE=keys; fi; }
 [[ "$ENVF" =~ ^/[A-Za-z0-9_./-]+$ ]] || fail "the env file path is not plain" 22
 [[ "$READY_S" =~ ^[0-9]+$ ]] && [[ "$PAUSE_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$STEP_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "the wait settings must be numbers" 22
 # read only by --only (xreview r1 on PR 380: a bad value must not stop the boot path, which never uses it)
@@ -163,7 +181,34 @@ while IFS= read -r name; do
   n=$((n + 1))
   cwd=$(val cwd); sid=$(val sid); model=$(val model)
   now=$(now_of "$name")
-  if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then say "lane $name: parked$now"; continue; fi
+  if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then
+    if [ "$KEYS" = 1 ]; then say "lane $name: parked: nothing set"
+    elif [ -n "$ONLY" ]; then say "lane $name: not started: lane is parked$now"; else say "lane $name: parked$now"; fi   # Flow f6601a3e
+    continue
+  fi
+  if [ "$KEYS" = 1 ]; then
+    if bash "$REG" alive "$name"; then
+      if [ "$DRY" = 1 ]; then say "lane $name: would set the session key"; continue; fi
+      # set only when the helper wrote it in THIS run and read the same value back (r2 finding 1): its status and its
+      # result both; the comparison is the helper's, in memory, so the value never reaches this script
+      LANE_SESSION_KEY_RESULT=""
+      if LANE_SESSION_KEY_READBACK=1 lane_session_key "$name" 9>&- && [ "$LANE_SESSION_KEY_RESULT" = verified ]; then
+        say "lane $name: session key set"
+      else
+        case "$LANE_SESSION_KEY_RESULT" in
+          none)      why="the env file sets no ANTHROPIC_API_KEY" ;;
+          multiline) why="the env file's value spans more than one line" ;;
+          unlisted)  why="the env file's value is not a listed placeholder" ;;
+          set-failed) why="the session env could not be written" ;;
+          readback-failed) why="the session env does not hold the value just set" ;;
+          *)         why="the helper gave no result" ;;
+        esac
+        say "lane $name: session key NOT set: $why"; rc=1
+      fi
+    elif tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"
+    else say "lane $name: not running: nothing to set"; fi
+    continue
+  fi
   if [ "$DOWN" = 0 ]; then
     if bash "$REG" alive "$name"; then say "lane $name: already running"; continue; fi
     if tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi
@@ -197,9 +242,16 @@ while IFS= read -r name; do
     *) say "lane $name: relaunched (resume ${sid%%-*}), brief NOT submitted: the line is still in the input box"; rc=1 ;;
   esac
 done < <(for f in "$DIR"/*.lane; do [ -e "$f" ] || [ -L "$f" ] || continue; b=${f##*/}; printf '%s\n' "${b%.lane}"; done | LC_ALL=C sort)
-# an explicit --only that matches no lane of this host is a failure, never "no lane is registered" (xreview r3 on PR 587)
-if [ "$n" -eq 0 ] && [ -n "$ONLY" ]; then say "lane-relaunch: no lane named $ONLY is registered for $HOST: nothing done"; rc=1
+# an explicit --only that matches no lane of this host is a failure, never "no lane is registered" (xreview r3 on PR 587).
+# Flow f6601a3e: before that line, one line per reason that holds for a lane with no record here at all (a record for
+# another host is a record: it keeps the one line): the parked-lanes file names it, and it has no registry record.
+if [ "$n" -eq 0 ] && [ -n "$ONLY" ]; then
+  if [ ! -e "$DIR/$ONLY.lane" ] && [ ! -L "$DIR/$ONLY.lane" ]; then
+    if bash "$REG" parked "$ONLY" 2>/dev/null; then say "lane $ONLY: lane is parked"; fi
+    say "lane $ONLY: lane has no registry record"
+  fi
+  say "lane-relaunch: no lane named $ONLY is registered for $HOST: nothing done"; rc=1
 elif [ "$n" -eq 0 ]; then say "lane-relaunch: no lane is registered for $HOST"; fi
-[ "$DRY" = 1 ] || bash "$REG" check >/dev/null 2>&1 || true
+[ "$DRY" = 1 ] || [ "$KEYS" = 1 ] || bash "$REG" check >/dev/null 2>&1 || true
 logline "run end (exit $rc, $n lane(s) of this host)"
 exit "$rc"

@@ -25,7 +25,8 @@
 # The move: rsync to the archive; the archive's own sha256sum and size must equal this host's; the source must still
 # have the size and mtime it had before the copy, and must still be not live and closed; then a 1-line marker
 # `<session id>.jsonl.archived` (when, where, sha256, size, drawers) is written beside it, and only then is the source
-# removed. A different file of that name already at the archive is never overwritten. Nothing is ever deleted at
+# removed: renamed aside in its own directory, checked again (no holder, same size, mtime and sha256), then unlinked; a
+# write after the first check puts it back and drops the marker (Flow fa909e8d). A different file of that name already at the archive is never overwritten. Nothing is ever deleted at
 # the archive, and no source is removed without its copy proven.
 #
 # Lines: `keep <path>: <reason>` · `would archive <path> → <dest> (<MB>)` · `archived <path> → <dest> (<MB>, sha256 …)` ·
@@ -146,13 +147,28 @@ for p in os.listdir(P):
 PY
 }
 
-KEY=""
-[ -f "$PENV" ] && KEY=$(sed -n 's/^PALACE_API_KEY=//p' "$PENV" 2>/dev/null | head -n 1)
+# The key must never reach a child's environment: allexport (set -a, or SHELLOPTS in the environment) would export
+# it, and so would an inherited exported KEY or kq, whose export flag survives an assignment. unset drops the flag.
+# xtrace (bash -x, or SHELLOPTS) would print the key's assignments and the printf that carries it: off from here on.
+set +a +x; unset KEY kq
+KEY=""; KEY_NUL=0
+if [ -f "$PENV" ]; then
+  # ONE read of the line, validated as read (xreview #601 r2): $( ) would drop a NUL silently, so the value never
+  # passes through it. read -d '' stops at a NUL (status 0); a line without one runs to its end (status 1).
+  if IFS= read -r -d '' KEY < <(sed -n 's/^PALACE_API_KEY=//p' "$PENV" 2>/dev/null | head -n 1); then KEY_NUL=1; fi
+  KEY=${KEY%$'\n'}
+fi
 palace() {   # "drawers lag" for path $1, or a reason on stderr and non-zero
-  local js
+  local js kq
+  [ "$KEY_NUL" = 0 ] || { echo "the palace key in $PENV holds a control character" >&2; return 1; }
   [ -n "$KEY" ] || { echo "no palace key in $PENV" >&2; return 1; }
   [ -n "$PURL" ] || { echo "no palace URL (PALACE_DAEMON_URL)" >&2; return 1; }
-  js=$(curl -s -f -G --max-time 30 -H "X-API-Key: $KEY" --data-urlencode "path=$1" "$PURL/status/source" 2>/dev/null) \
+  [[ "$KEY" != *[[:cntrl:]]* ]] || { echo "the palace key in $PENV holds a control character" >&2; return 1; }
+  # The key never goes in curl's argv (ps shows argv to every user): it is a curl config on stdin (`-K -`), written by
+  # printf, a builtin, so no process carries it in argv either. In a quoted config value \ and " are escaped.
+  # -q first: no default curlrc is read, whose trace-ascii or extra URL would carry the header elsewhere (r2).
+  kq=${KEY//\\/\\\\}; kq=${kq//\"/\\\"}
+  js=$(printf 'header = "X-API-Key: %s"\n' "$kq" | curl -q -s -f -G --max-time 30 -K - --data-urlencode "path=$1" "$PURL/status/source" 2>/dev/null) \
     || { echo "the palace daemon did not answer" >&2; return 1; }
   jq -r '"\(.drawers // "x") \(.lag_s // "x")"' <<<"$js" 2>/dev/null || { echo "the palace answer is not JSON" >&2; return 1; }
 }
@@ -210,7 +226,25 @@ while IFS= read -r -d '' -u 3 rec; do   # the list on fd 3: nothing in the loop 
   mk="$f.archived"; tmk="$SRC/$proj/.$base.archived.tmp"
   printf 'archived %s by %s to %s sha256 %s size %s drawers %s\n' "$(date -Is)" "$HOST" "$shown" "$lsha" "$s0" "$drw" > "$tmk" \
     && mv -f -- "$tmk" "$mk" || { say "FAILED $f: the marker could not be written: kept"; nfail=$((nfail + 1)); continue; }
-  rm -f -- "$f" || { say "FAILED $f: copied and marked, but the source could not be removed"; nfail=$((nfail + 1)); continue; }
+  # The removal (Flow fa909e8d, xreview #601 r1 point 4): a writer appending after the checks above would lose its bytes to
+  # a plain rm. So the source is renamed aside in its own directory (atomic: a new open of the path no longer reaches it),
+  # nothing may hold the aside copy open, and it must still be the bytes the archive holds; only then is it unlinked. Any
+  # mismatch puts it back (never over a new file at the path), drops the marker, and fails the file.
+  aside="$SRC/$proj/.$base.removing.$$"
+  mv -n -T -- "$f" "$aside" 2>/dev/null && [ -f "$aside" ] && [ ! -e "$f" ] \
+    || { rm -f -- "$mk"; say "FAILED $f: copied, but the source could not be renamed aside for removal: kept, marker dropped"; nfail=$((nfail + 1)); continue; }
+  h=$(holder "$aside")
+  read -r s2 m2 < <(stat -c '%s %Y' -- "$aside" 2>/dev/null)
+  if [ -n "$h" ] || [ "$s2" != "$s0" ] || [ "$m2" != "$m0" ] || [ "$(sha256sum < "$aside" | cut -d' ' -f1)" != "$lsha" ]; then
+    rm -f -- "$mk"
+    if mv -n -T -- "$aside" "$f" 2>/dev/null && [ ! -e "$aside" ]; then
+      say "FAILED $f: the source changed after the check${h:+ (held open by pid $h)}: put back, marker dropped"
+    else
+      say "FAILED $f: the source changed after the check, and a new file is at its path: the old bytes are kept at $aside"
+    fi
+    nfail=$((nfail + 1)); continue
+  fi
+  rm -f -- "$aside" || { say "FAILED $f: copied and marked, but the source could not be removed (it is at $aside)"; nfail=$((nfail + 1)); continue; }
   say "archived $f → $shown ($(mb "$s0") MB, sha256 ${lsha:0:12}…)"; ndone=$((ndone + 1))
 done 3< "$cands"
 

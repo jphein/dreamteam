@@ -6,6 +6,8 @@
 #
 #   lane-type.sh <session> <text…>      type the text, submit it, verify
 #   lane-type.sh --compact <session>     type /compact, submit it, verify that compaction started
+#   lane-type.sh --host HOST <any form above>   the same, on HOST over ssh (see "--host" below)
+#   lane-type.sh --reason TEXT <any form above>  name why this line is typed by hand (the use log, below)
 #   lane-type.sh --exit <session>        end the pane's Claude, answer the background-work dialog with 1, and prove
 #                                        no process still carries its session (see "--exit" below)
 #
@@ -30,8 +32,24 @@
 #   Otherwise exit 3 with "NOT submitted" and the box's text on stderr. Every tmux failure is 3, naming the step.
 # The text is one line: a control character (newline, tab, ESC, CR) is refused (22) before any key is sent.
 #
+# --host HOST (friction row 85a9828: a lead fed a lane on another host its orders with raw `ssh HOST tmux send-keys`; two orders sat
+# typed-not-sent in the lane's box for about 50 min and nobody saw). The WHOLE discipline runs on HOST, by HOST's own copy of this
+# script ($HOME/Projects/dreamteam/scripts/lane-type.sh, synced there): C-u, the text with send-keys -l, the pause, Enter as its own
+# command, the box read back through pane_plain.py, at most one second Enter. Here: the text and every argument reach the remote shell
+# POSIX single-quoted inside one `bash -c` (no interpolation: quotes, $ and ; stay data); ssh runs as `timeout -k 5 N ssh … < /dev/null`
+# (N = LANE_TYPE_SSH_TIMEOUT, 90 s). The remote verdict is relayed exactly: a COMPLETE (newline-terminated) stdout line
+# `lane-type: <this session> (%N): submitted: …` (for --exit, `exited: …`; a submit never accepts `exited:` nor another session's line)
+# AND remote exit 0 -> 0 (a verdict on stderr, an unterminated one, or one followed by a nonzero exit or a hang is not one); `NOT submitted …` -> the remote's stderr, 3; an ssh failure or timeout -> its own message, 3. A run with no
+# verdict line is NOT sent (3), whatever its exit code: only a verdict line makes 0. HOST's login shell must be POSIX-sh compatible (only
+# POSIX single quotes and `bash -c` are used; tested with bash and dash) and HOST must have bash and its own copy of this script. A remote usage error (22) stays 22.
 # Env: LANE_TYPE_PAUSE (1), LANE_TYPE_WAIT (8), LANE_TYPE_STEP (0.5), LANE_TYPE_COMPACT_WAIT (25): seconds; DREAMTEAM_TMUX_SOCKET (tmux -L);
 #   CLAUDE_PLUGIN_ROOT (where scripts/lib/pane_plain.py is).
+# The use log (Sen 2026-12-26 11:1x, Flow a842ef11): every run past argument checking appends ONE line to
+# LANE_TYPE_LOG (default ~/.local/state/dreamteam/lane-type.log, 0600): time, host (HOST for --host), session, op (type,
+# compact or exit), exit code and reason (--reason TEXT or LANE_TYPE_REASON; "-" when none), tab-separated, a tab or
+# other control character in the reason made a space. It is the before-and-after count of lines typed by hand instead
+# of a raven delivery. A --host run is logged once, by the caller: the remote copy runs with LANE_TYPE_NESTED=1 and
+# logs nothing. A log that cannot be written never changes the run's outcome or exit code; LANE_TYPE_LOG= (empty) is off.
 # Exit: 0 submitted and seen · 3 not submitted, unconfirmed, or a tmux step failed · 22 usage.
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -40,7 +58,14 @@ PAUSE="${LANE_TYPE_PAUSE:-1}"; WAIT="${LANE_TYPE_WAIT:-8}"; STEP="${LANE_TYPE_ST
 num='^[0-9]+([.][0-9]+)?$'
 for v in "$PAUSE" "$WAIT" "$STEP" "$CWAIT"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_PAUSE/WAIT/STEP/COMPACT_WAIT must be seconds (got '$v')" >&2; exit 22; }; done
 
-usage() { echo "usage: lane-type.sh <session> <text…> | lane-type.sh --compact <session> | lane-type.sh --exit <session>" >&2; exit 22; }
+usage() { echo "usage: lane-type.sh [--reason TEXT] [--host HOST] <session> <text…> | lane-type.sh --compact <session> | lane-type.sh --exit <session>" >&2; exit 22; }
+REASON="${LANE_TYPE_REASON:-}"
+if [ "${1:-}" = --reason ]; then [ "$#" -ge 3 ] || usage; REASON=$2; shift 2; fi
+REMOTE=""
+if [ "${1:-}" = --host ]; then
+  [ "$#" -ge 2 ] || usage; REMOTE=$2; shift 2
+  [[ "$REMOTE" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$ ]] || { echo "lane-type: '$REMOTE' is not a plain host name: nothing typed" >&2; exit 22; }
+fi
 compact=0; exitmode=0
 if [ "${1:-}" = --compact ]; then compact=1; shift; [ "$#" -eq 1 ] || usage; sess=$1; text=/compact
 elif [ "${1:-}" = --exit ]; then exitmode=1; shift; [ "$#" -eq 1 ] || usage; sess=$1; text=/exit
@@ -48,6 +73,69 @@ else [ "$#" -ge 2 ] || usage; sess=$1; shift; text="$*"; fi
 [[ "$sess" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || { echo "lane-type: '$sess' is not a plain tmux session name" >&2; exit 22; }
 [ -n "$text" ] || usage
 case "$text" in *[[:cntrl:]]*) echo "lane-type: the text holds a control character (a newline, tab, ESC or CR): one line only, nothing typed" >&2; exit 22;; esac
+# the use log (header): one line at exit, whatever the outcome; every step may fail without touching the exit code
+LOG="${LANE_TYPE_LOG-$HOME/.local/state/dreamteam/lane-type.log}"
+log_use() {
+  local rc=$? op=type host why
+  { [ "${LANE_TYPE_NESTED:-}" = 1 ] || [ -z "$LOG" ]; } && return 0
+  [ "$compact" = 1 ] && op=compact; [ "$exitmode" = 1 ] && op=exit
+  host=${REMOTE:-$(hostname -s 2>/dev/null || echo '?')}
+  why=${REASON//[[:cntrl:]]/ }; why=${why:0:300}; [ -n "$why" ] || why=-
+  ( umask 077; mkdir -p -- "${LOG%/*}" && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$host" "$sess" "$op" "$rc" "$why" >> "$LOG" ) 2>/dev/null
+  return 0
+}
+trap log_use EXIT
+# a run ended by a signal exits 128 + its number, and the EXIT trap logs that code: without these, bash runs the EXIT
+# trap with $? = 0 and a killed run reads as submitted (Oracle dreamteam#745 r1 L1: TERM gave exit 143, logged 0)
+for s in HUP INT TERM; do trap "exit $((128 + $(kill -l "$s")))" "$s"; done
+# --host: the same line, typed on HOST by HOST's own copy of this script
+# sq: one word, POSIX single-quoted (every byte but ' is literal inside '...'; a ' becomes '\''), so ANY POSIX login shell on HOST, and the
+# `bash -c` it starts, read it back as the same bytes (printf %q is bash-only syntax: $'...' for control or, in the C locale, non-ASCII bytes)
+sq() { local s=$1; printf "'%s'" "${s//\'/\'\\\'\'}"; }
+# verdict_ok FILE WORD: the FILE (the remote's stdout) holds a COMPLETE line (newline-terminated) of the form
+# `lane-type: <this session> (%<pane>): <WORD>: …` for the session and the operation that were asked for. An unterminated last line is not a verdict.
+verdict_ok() {
+  # bash `read` drops NUL bytes, which would let `(%7<NUL>)` read as `(%7)`: a stdout holding ANY NUL is not a verdict (checked on the bytes, never stripped)
+  # (each count's own exit status is checked: a failing wc or tr must not read as two equal counts; pipefail is set at the top)
+  local nb_all nb_kept l rest re="^\(%[0-9]+\): $2: " nre='^[[:space:]]*([0-9]+)[[:space:]]*$'   # nre: a count as wc prints it (BSD wc pads)
+  nb_all=$(wc -c < "$1") || return 1
+  nb_kept=$(tr -d '\000' < "$1" | wc -c) || return 1
+  # the digits of BOTH counts are captured, then compared
+  [[ "$nb_all" =~ $nre ]] || return 1; nb_all=${BASH_REMATCH[1]}
+  [[ "$nb_kept" =~ $nre ]] || return 1; nb_kept=${BASH_REMATCH[1]}
+  [ "$nb_all" = "$nb_kept" ] || return 1           # the pane id is %digits and nothing else; the operation word is the one asked for
+  while IFS= read -r l; do                       # read fails on a last line with no newline, so an unterminated line is never tested
+    [[ "$l" == "lane-type: $sess "* ]] || continue     # the session as a LITERAL prefix (no glob, no regex: dots in a name are dots)
+    rest=${l#"lane-type: $sess "}
+    [[ "$rest" =~ $re ]] && return 0
+  done < "$1"
+  return 1
+}
+do_remote() {
+  local inner v n out err rc want=submitted tmo="${LANE_TYPE_SSH_TIMEOUT:-90}" args=()
+  [ "$exitmode" = 1 ] && want=exited
+  [[ "$tmo" =~ ^[0-9]+$ ]] && [ "$tmo" -gt 0 ] || { echo "lane-type: LANE_TYPE_SSH_TIMEOUT must be whole seconds (got '$tmo')" >&2; exit 22; }
+  inner=""
+  for v in PAUSE WAIT STEP COMPACT_WAIT EXIT_WAIT EXIT_SETTLE; do
+    n="LANE_TYPE_$v"; [ -n "${!n:-}" ] || continue
+    [[ "${!n}" =~ $num ]] || { echo "lane-type: $n must be seconds (got '${!n}')" >&2; exit 22; }
+    inner+="$n=$(sq "${!n}") "
+  done
+  inner+='LANE_TYPE_NESTED=1 exec bash "$HOME/Projects/dreamteam/scripts/lane-type.sh"'
+  if [ "$compact" = 1 ]; then args=(--compact "$sess"); elif [ "$exitmode" = 1 ]; then args=(--exit "$sess"); else args=("$sess" "$text"); fi
+  for v in "${args[@]}"; do inner+=" $(sq "$v")"; done
+  out=$(mktemp) && err=$(mktemp) || { echo "lane-type: $sess@$REMOTE: no temp file: nothing sent" >&2; exit 3; }
+  timeout -k 5 "$tmo" ssh -o BatchMode=yes -o ConnectTimeout=10 "$REMOTE" "bash -c $(sq "$inner")" < /dev/null > "$out" 2> "$err"; rc=$?
+  if [ "$rc" = 0 ] && verdict_ok "$out" "$want"; then cat "$out"; cat "$err" >&2; rm -f "$out" "$err"; exit 0; fi
+  case "$rc" in
+    0)   echo "lane-type: $sess@$REMOTE: NOT submitted: the remote run gave no verdict line for this session and operation (exit 0), so the order counts as not sent: $(head -c 300 "$out" "$err" | tr '\n' ' ')" >&2; rm -f "$out" "$err"; exit 3 ;;
+    124|137) echo "lane-type: $sess@$REMOTE: NOT submitted: ssh did not finish within ${tmo} s (timeout): the order counts as not sent" >&2; rm -f "$out" "$err"; exit 3 ;;
+    255) echo "lane-type: $sess@$REMOTE: NOT submitted: ssh failed (exit 255): $(head -c 300 "$err" | tr '\n' ' '): the order was not sent" >&2; rm -f "$out" "$err"; exit 3 ;;
+    3|22) cat "$out"; cat "$err" >&2; v=$rc; rm -f "$out" "$err"; exit "$v" ;;
+    *)   echo "lane-type: $sess@$REMOTE: NOT submitted: the remote run exited $rc with no verdict (no copy of this script there? $(head -c 300 "$err" | tr '\n' ' ')): the order counts as not sent" >&2; rm -f "$out" "$err"; exit 3 ;;
+  esac
+}
+[ -n "$REMOTE" ] && do_remote
 [ -f "$PANE_PLAIN" ] || { echo "lane-type: no box reader at $PANE_PLAIN: nothing typed" >&2; exit 3; }
 
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
@@ -79,7 +167,10 @@ pane=$(tm display-message -p -t "=$sess:" '#{pane_id}' 2>/dev/null) || fail "tmu
 #      (/proc/<pid>/fd, a deleted one too) among this user's processes, each holder named with its comm, parent and
 #      child count; a process whose open files (or status, or one descriptor) cannot be read for a reason other than
 #      being gone, and that is younger than the Claude or of unknown age, is "not proven" (exit 3); an older one is named
-#      in the clean line as not read (FDSCAN; xreview r1 #6, #7, r2 #2). A LIMIT, kept on purpose: a leftover of THIS
+#      in the clean line as not read (FDSCAN; xreview r1 #6, #7, r2 #2). So is a younger one whose cgroup is known and is
+#      not the Claude's (read before /exit): an ssh login of the same user mid-settle, a non-dumpable sshd session in its
+#      own logind scope (Flow 5adf9561). LIMIT: a leftover that moved itself to another cgroup AND made itself
+#      non-dumpable is not counted; a readable holder is counted in every cgroup. A LIMIT, kept on purpose: a leftover of THIS
 #      Claude is its descendant, so younger; an older unreadable process (ssh-agent, gpg-agent, sd-pam, an sshd session:
 #      five on a lane host, measured 2026-12-22) is not its leftover, but could hold the transcript for another reason,
 #      and that is not proven either way (xreview r2 #1, declined: counting them would make every exit "not clean"); one whose comm is Claude's is "a
@@ -92,6 +183,13 @@ EWAIT="${LANE_TYPE_EXIT_WAIT:-20}"; SETTLE="${LANE_TYPE_EXIT_SETTLE:-3}"
 proc_start() { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${20:-}" =~ ^[0-9]+$ ]] && printf '%s' "${20}"; }
 proc_ppid()  { local s rest; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; rest=${s##*) }; set -- $rest; [[ "${2:-}" =~ ^[0-9]+$ ]] && printf '%s' "$2"; }
 proc_comm()  { local c=""; { read -r c < "/proc/$1/comm"; } 2>/dev/null; printf '%s' "${c//[^A-Za-z0-9_.: -]/_}"; }
+# the whole of /proc/<pid>/cgroup (one line on cgroup v2, every hierarchy on v1), or fail when it cannot be read or is
+# empty. LANE_TYPE_CGROUP_DIR/<pid>, when that file exists, stands in for it (tests: a process cannot be moved between
+# real cgroups there)
+proc_cgroup() {
+  local f="/proc/$1/cgroup" c
+  [ -n "${LANE_TYPE_CGROUP_DIR:-}" ] && [ -e "$LANE_TYPE_CGROUP_DIR/$1" ] && f="$LANE_TYPE_CGROUP_DIR/$1"
+  c=$(cat -- "$f" 2>/dev/null) && [ -n "$c" ] && printf '%s' "$c"; }
 # the process owns THE PANE's input: its controlling terminal is the pane's terminal (xreview r2 on PR 588 #3: a child
 # that took another terminal can be foreground there while tmux keys still reach the pane's shell) and its process group
 # is that terminal's foreground group (xreview r1 #5). PANE_TTYNR is the pane terminal's device number as /proc encodes it.
@@ -204,7 +302,7 @@ sess_row() {  # <pid>
   exec 4<&-
   [ -n "$row" ] && printf '%s\n' "$row"; }
 do_exit() {
-  local pp k c cpid="" row sid pst st0 i polls answered=0 gone=0 holders fdh
+  local pp k c cpid="" row sid pst st0 cg0 i polls answered=0 gone=0 holders fdh
   for v in "$EWAIT" "$SETTLE"; do [[ "$v" =~ $num ]] || { echo "lane-type: LANE_TYPE_EXIT_WAIT/EXIT_SETTLE must be seconds (got '$v')" >&2; exit 22; }; done
   # shellcheck source=lib/lead-record.sh
   . "$ROOT/scripts/lib/lead-record.sh" || fail "no lib/lead-record.sh: nothing typed"
@@ -220,6 +318,7 @@ do_exit() {
   row=$(sess_row "$cpid")
   read -r _ sid _ pst <<< "$row"
   st0=$(proc_start "$cpid")
+  cg0=$(proc_cgroup "$cpid") || cg0=""   # read while it runs; checked again below with its start time (line "changed while")
   [[ "${sid:-}" =~ ^$LR_UUID$ ]] && [ -n "$st0" ] && [ "${pst:-}" = "$st0" ] || fail "the pane's Claude (pid $cpid) has no session id of its own in $SESSIONS: nothing typed (its end could not be proven)"
   fg_owns "$cpid" || fail "the pane's Claude (pid $cpid) does not own the pane's input (not its foreground process group): nothing typed"
   # the screen before any key (xreview r1 on PR 588 #3): an input box, and no dialog, or /exit and Enter could answer one
@@ -256,19 +355,26 @@ do_exit() {
   for p in $fdh; do [ -d "/proc/$p" ] && report+="; $(holder_line "$p" fd)"; done
   # an unreadable process (non-dumpable: ssh-agent, gpg-agent, sd-pam, an sshd session, measured on a lane host 2026-12-22)
   # is a gap in the proof. A leftover of THIS session is younger than its Claude, so one that started after the Claude
-  # counts against clean; an older one is named in the clean line as not read.
-  local older="" ps
+  # counts against clean; an older one is named in the clean line as not read. A younger one is counted only when it is
+  # in the Claude's own cgroup (read before /exit) or its cgroup is unknown: a leftover is the Claude's descendant and
+  # stays in its cgroup, while an ssh login of the same user during the settle is an sshd session in its own logind
+  # scope (Flow 5adf9561: full runs of PRs 562 and 598 went "NOT clean" on one). Outside it, it is named as not read.
+  local older="" outside="" ps pcg
   for p in $unread; do
     [ -d "/proc/$p" ] || continue
     ps=$(proc_start "$p") || { [ -d "/proc/$p" ] && report+="; $(holder_line "$p" unread)"; continue; }   # its age unknown: a gap
-    if [ "$ps" -ge "$st0" ]; then report+="; $(holder_line "$p" unread)"; else older+=" $p($(proc_comm "$p"))"; fi
+    if [ "$ps" -lt "$st0" ]; then older+=" $p($(proc_comm "$p"))"; continue; fi
+    pcg=$(proc_cgroup "$p") || pcg=""
+    [ "$(proc_start "$p")" = "$ps" ] || continue                     # it ended (its pid maybe reused) while read: gone
+    if [ -n "$cg0" ] && [ -n "$pcg" ] && [ "$pcg" != "$cg0" ]; then outside+=" $p($(proc_comm "$p"))"
+    else report+="; $(holder_line "$p" unread)"; fi
   done
   for p in $holders; do [[ " $fdh " == *" $p "* ]] || { [ -d "/proc/$p" ] && report+="; $(holder_line "$p" argv)"; }; done
   if [ -n "$report" ]; then
     echo "lane-type: $sess ($pane): the Claude (pid $cpid) ended but NOT clean: session ${sid:0:8}: ${report#; }" >&2
     exit 3
   fi
-  echo "lane-type: $sess ($pane): exited: session ${sid:0:8} ended (pid $cpid)$([ "$answered" = 1 ] && echo ', the exit dialog answered 1 (Exit and stop tasks)'); no process carries its id or holds its transcript${older:+ (not read, older than this Claude so not its leftover:$older)}"
+  echo "lane-type: $sess ($pane): exited: session ${sid:0:8} ended (pid $cpid)$([ "$answered" = 1 ] && echo ', the exit dialog answered 1 (Exit and stop tasks)'); no process carries its id or holds its transcript${older:+ (not read, older than this Claude so not its leftover:$older)}${outside:+ (not read, younger but outside the cgroup of this Claude:$outside)}"
   exit 0
 }
 [ "$exitmode" = 1 ] && do_exit
