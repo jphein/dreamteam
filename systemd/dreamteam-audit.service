@@ -8,6 +8,10 @@ Wants=network-online.target
 Type=oneshot
 WorkingDirectory=/home/jp/Projects/dreamteam
 Environment=CLAUDE_PLUGIN_ROOT=/home/jp/Projects/dreamteam
+# The suite's temp dirs go on disk under the home: with no TMPDIR, tests/run.sh's mktemp -d lands on /tmp (a tmpfs
+# without noswap on the fleet host), where srv-wt-stale refuses its checks dir (12-27 04:10, Flow b948ed04).
+Environment=TMPDIR=%h/.cache/tmp
+ExecStartPre=/usr/bin/mkdir -p -m 700 %h/.cache/tmp
 ExecStart=/usr/bin/bash /home/jp/Projects/dreamteam/scripts/self-audit.sh
 NoNewPrivileges=yes
 # Runs the test suite (subshells) — a touch more headroom than the reporters.
