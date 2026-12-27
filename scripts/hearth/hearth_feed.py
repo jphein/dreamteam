@@ -19,6 +19,7 @@ HEARTH_EDGES (command), HEARTH_FLOW_JSON (a file instead of the plan), HEARTH_RE
 import datetime as dt
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -162,6 +163,9 @@ def edge_deltas(prev, cur, info):
             [{"from": f, "to": t, "count": c} for (f, t), c in sorted(hosts.items())])
 
 
+FLIGHT_ERR = re.compile(r"flights: [A-Za-z0-9 ()]{1,80}")    # hearth_collect.flights()'s error lines, nothing else
+
+
 def flight_at(m):
     try:
         return dt.datetime.fromisoformat(m["at"].replace("Z", "+00:00")).timestamp()
@@ -176,15 +180,18 @@ def merge_messages(got, hosts):
     seen, msgs, errs = set(), [], []
     for h in hosts:
         data = got[h][0]
-        if not data:
+        if not isinstance(data, dict):
             continue
-        for m in data.get("messages") or []:
+        items = data.get("messages")
+        for m in items if isinstance(items, list) else []:      # an odd doc never stops the tick (787 r1 M1)
             f = flight(m)
             if f and (f["id"], f["to"]) not in seen:
                 seen.add((f["id"], f["to"]))
                 msgs.append(f)
-        if data.get("messages_error"):
-            errs.append(f"{h}: {str(data['messages_error'])[:120]}")
+        e = data.get("messages_error")
+        if e:
+            # only the collector's own vocabulary reaches the page; any other text is one fixed line (787 r1 Info)
+            errs.append(f"{h}: {e if isinstance(e, str) and FLIGHT_ERR.fullmatch(e) else 'flights: unreadable error'}")
     msgs.sort(key=lambda m: (flight_at(m), m["id"], m["to"]))
     return msgs, ("; ".join(errs) or None)
 

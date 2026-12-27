@@ -241,9 +241,12 @@ def pid_in(pid: str, unit: str, cg: str) -> bool:
                for ln in text.splitlines())
 
 
-FLIGHT_ID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")                     # a raven envelope id (a ULID)
-FLIGHT_WHO = re.compile(r"^[A-Za-z0-9._-]{1,64}@[A-Za-z0-9._-]{1,64}$")   # name@host, as raven flights prints it
-FLIGHT_AT = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(Z|[+-]\d\d:\d\d)$")
+# Whole-string, ASCII-only shapes (fullmatch: `$` would pass a trailing newline; [0-9]: `\d` is any Unicode digit;
+# 787 r1 L1). A shape is what keeps anything but the four values off a page without a login.
+FLIGHT_ID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")                     # a raven envelope id (a ULID)
+FLIGHT_WHO = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9._-]{1,64}")   # name@host, as raven flights prints it
+FLIGHT_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})")
+FLIGHT_TIMEOUT_S = 1      # raven flights answers in 0.02-0.05 s (787 r1, serialhub); the feed bounds familiar at 4 s
 
 
 def flight(m):
@@ -254,8 +257,8 @@ def flight(m):
     out = {k: m.get(k) for k in ("id", "at", "from", "to")}
     if not all(isinstance(v, str) for v in out.values()):
         return None
-    if FLIGHT_ID.match(out["id"]) and FLIGHT_AT.match(out["at"]) and FLIGHT_WHO.match(out["from"]) \
-            and FLIGHT_WHO.match(out["to"]):
+    if FLIGHT_ID.fullmatch(out["id"]) and FLIGHT_AT.fullmatch(out["at"]) and FLIGHT_WHO.fullmatch(out["from"]) \
+            and FLIGHT_WHO.fullmatch(out["to"]):
         return out
     return None
 
@@ -264,28 +267,34 @@ def flights():
     """The raven mail this host's agents received in the last 60 s (`raven flights --json --since 60s`; raven Flow
     6bfed096, hearth/1 "messages"): ([{id, at, from, to}], error or None). A raven that answers its own "unknown
     command" (a bridge older than the verb) is ([], None) (Sen 2026-12-27 03:1x: fail-soft); any other failure is
-    ([], why); a partial answer keeps its messages and says how many mailboxes it could not read."""
+    ([], why); a partial answer keeps its messages and says how many mailboxes it could not read. Nothing raven prints
+    raises out of here (787 r1 M1): an odd answer is this host's messages_error, never its whole doc."""
     default = os.path.expanduser("~/.local/bin/raven")       # ssh's non-login shell may not have ~/.local/bin on PATH
     cmd = tool("HEARTH_RAVEN", default if os.path.exists(default) else "raven") + ["flights", "--json", "--since", "60s"]
     try:
-        rc, out, _ = run(cmd, timeout=3)
+        rc, out, _ = run(cmd, timeout=FLIGHT_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as e:
         return [], f"flights: {type(e).__name__}"
     try:
-        d = json.loads(out)
-    except ValueError:
-        d = None
-    if rc != 0:
-        if isinstance(d, dict) and str(d.get("error", "")).startswith("unknown command"):
-            return [], None
-        return [], f"flights: exit {rc}"
-    if not isinstance(d, dict) or d.get("ok") is not True or not isinstance(d.get("messages"), list):
-        return [], "flights: unreadable answer"
-    msgs = [f for f in (flight(m) for m in d["messages"]) if f]
-    if d.get("partial"):
-        n = len(d.get("unreadable") or [])
-        return msgs, f"flights: partial ({n} mailbox{'' if n == 1 else 'es'} unreadable)"
-    return msgs, None
+        try:
+            d = json.loads(out)
+        except ValueError:
+            d = None
+        if rc != 0:
+            if isinstance(d, dict) and str(d.get("error", "")).startswith("unknown command"):
+                return [], None
+            return [], f"flights: exit {rc}"
+        if not isinstance(d, dict) or d.get("ok") is not True or not isinstance(d.get("messages"), list):
+            return [], "flights: unreadable answer"
+        msgs = [f for f in (flight(m) for m in d["messages"]) if f]
+        if d.get("partial"):
+            u = d.get("unreadable")
+            if not isinstance(u, list):
+                return msgs, "flights: partial (some mailboxes unreadable)"
+            return msgs, f"flights: partial ({len(u)} mailbox{'' if len(u) == 1 else 'es'} unreadable)"
+        return msgs, None
+    except Exception as e:     # RecursionError from a parse past its depth, and anything else odd output can raise
+        return [], f"flights: {type(e).__name__}"
 
 
 def collect(host: str, want_lanes: bool, names=None) -> dict:
