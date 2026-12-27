@@ -1059,6 +1059,31 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
 }
 dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1; capsaid=0
+# THE LANE LOCK (incident 2026-12-26 20:0x: the lane cap did not hold). The cap check below counts this lane's holder files, the
+# slot is taken after it, and a holder file used to be written only after that, with nothing lane-wide between: every waiter of
+# one lane that looked in that gap counted the same units and took a slot. Now a waiter that has taken a slot takes this lane's
+# lock (one path per lane for every class, beside the heavy lock), counts the lane's running units again (its own holder file is
+# not written yet, so it is not among them) and, still under the cap of that look, writes its holder file before it lets the lane
+# lock go; at the cap it lets the slot go and waits again. The next waiter of the lane counts it. Cap 0: no lock, no recount.
+LANELOCK="$(dirname -- "${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}")/heavy-lane.$(clean "$WHO" 64 | LC_ALL=C tr -c 'A-Za-z0-9_-' '_').lock"
+if [ "$LANECAP" != 0 ]; then
+  if [ -L "$LANELOCK" ] || { [ -e "$LANELOCK" ] && [ ! -f "$LANELOCK" ]; }; then echo "heavy-run: $LANELOCK is not a regular file; refusing to lock through it" >&2; exit 22; fi
+  mkdir -p -- "$(dirname -- "$LANELOCK")" || exit 22
+fi
+lane_claim() {   # holding slot $SLOT on fd 9: 0 = ours (our holder file is written, under the lane lock), 1 = the lane is at its cap now
+  [ "$LANECAP" != 0 ] || return 0
+  local lr2
+  exec 8>>"$LANELOCK" || return 1
+  flock -w 30 8 || { exec 8>&-; return 1; }
+  lr2=$(lane_running)
+  if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u 8; exec 8>&-; return 1; fi
+  HOLDER="$(slotlock "$SLOT").holder"; tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
+  printf '%s\n' "who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)" > "$HOLDER.$$" \
+    && mv -f -- "$HOLDER.$$" "$HOLDER" || { flock -u 8; exec 8>&-; return 1; }
+  trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+  flock -u 8; exec 8>&-
+  return 0
+}
 underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
  while :; do
@@ -1109,9 +1134,18 @@ while :; do
   # 0) sleeps like a queued look, at most to the deadline; it used to try again at once, a busy poll to the deadline
   if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ] || [ "$nb" = 1 ]; then nap; fi
  done
- [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
+ [ "$have" = 1 ] || break
+ if underfloor; then why=mem   # memory fell between the look and the lock: let it go at once, wait again
+ elif lane_claim "$@"; then break   # the lane lock: still under the cap, and our holder file is written (see THE LANE LOCK)
+ else why=lane; fi
  flock -u 9; have=0
- before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ if [ "$why" = lane ]; then
+   [ "$marked" = 1 ] || { mark 1; marked=1; }
+   [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) reached its cap of $capnow running units on this host while this job took a slot ($capwhy); the slot is let go, waiting for one to end" >&2; capsaid=$capnow; }
+   before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) was at its cap of $capnow running units each time it took a slot, for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ else
+   before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ fi
  nap   # the retry waits its turn like any other look
 done
 # (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
