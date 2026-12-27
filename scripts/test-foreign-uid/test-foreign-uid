@@ -15,7 +15,7 @@
 #   test-foreign-uid chown-test root PATH --mode 666   gives it to root, mode 0666
 #
 # PORT: 1024-65535, decimal, no leading zero. UUID: lower-case 8-4-4-4-12 hex. PATH: absolute, no empty, . or .. part,
-# no symbolic link anywhere in it, under /var/tmp/, /run/user/<caller uid>/ or <caller home>/.cache/; the caller is
+# no symbolic link anywhere in it, under /tmp/, /var/tmp/, /run/user/<caller uid>/ or <caller home>/.cache/; the caller is
 # the uid sudo puts in SUDO_UID, and the file must be that uid's. Anything else: exit 2, one line, nothing runs.
 #
 # What runs as nobody is always a root-owned fixed file: /usr/bin/id, node with a script from the lib dir, or bash

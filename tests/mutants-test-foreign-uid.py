@@ -32,7 +32,7 @@ M = [
     ("P4-dirs-followed", "py", "os.O_DIRECTORY | os.O_NOFOLLOW |", "os.O_DIRECTORY |"),
     ("P5-file-followed", "py", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
     ("P6-dot-parts-ok", "py", 'if any(p in ("", ".", "..") for p in parts):', "if False:"),
-    ("P7-any-root", "py", 'roots = ["/var/tmp/",', 'roots = ["/",'),
+    ("P7-any-root", "py", 'roots = ["/tmp/", "/var/tmp/",', 'roots = ["/", "/var/tmp/",'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

@@ -30,9 +30,9 @@ def main(argv):
     parts = path.split("/")[1:]
     if any(p in ("", ".", "..") for p in parts):
         no("PATH has an empty, . or .. part")
-    roots = ["/var/tmp/", f"/run/user/{caller}/", home.rstrip("/") + "/.cache/"]
+    roots = ["/tmp/", "/var/tmp/", f"/run/user/{caller}/", home.rstrip("/") + "/.cache/"]
     if not any(path.startswith(r) and len(path) > len(r) for r in roots):
-        no("PATH is not under /var/tmp/, /run/user/<caller uid>/ or <caller home>/.cache/")
+        no("PATH is not under /tmp/, /var/tmp/, /run/user/<caller uid>/ or <caller home>/.cache/")
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         for p in parts[:-1]:
