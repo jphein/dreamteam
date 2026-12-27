@@ -70,6 +70,21 @@ odd="$t/a dir's"; mkdir "$odd"; cp -r "$(dirname "$G")" "$odd/scripts"
 : > "$t/calls"; out2=$(bash "$odd/scripts/pr-gate.sh" o/r 7 2>/dev/null)
 accepted "$out2" && ok "the script path is quoted: a path with a space and a quote runs as printed" || bad "odd path: $mout | $out2"
 
+# the verdict is pasted into public places: a script under the home directory is named from ~, and still runs as printed
+home="$t/ho me"; mkdir -p "$home/my dir"; cp -r "$(dirname "$G")" "$home/my dir/scripts"
+athome(){ HOME=$1 bash "$2/scripts/pr-gate.sh" o/r 7 2>&1; }
+for h in "$home" "$home/"; do
+  out3=$(athome "$h" "$home/my dir")
+  grep -qF -- ': ~/my\ dir/scripts/pr-merge.sh --gated-sha' <<<"$out3" && ! grep -qF -- "${t##*/}" <<<"$out3" && HOME=$h accepted "$(head -1 <<<"$out3")" \
+    && ok "under the home directory (HOME ${h:+ends in ${h: -1}}): the path starts with ~/, shows no home, and runs as printed" || bad "home path, HOME=$h: $mout | $out3"
+done
+# a directory that only starts like the home, no home at all, and a home of /: the path stays whole
+mkdir "${home}2"; cp -r "$(dirname "$G")" "${home}2/scripts"
+for h in "$home" "" /; do
+  out3=$(athome "$h" "${home}2")
+  ! grep -qF '~' <<<"$out3" && HOME=$h accepted "$(head -1 <<<"$out3")" && ok "not under the home directory (HOME=${h/"$t"/T}): the whole path, and it runs" || bad "other path, HOME=$h: $mout | $out3"
+done
+
 # a head with workflows: its checks may still be on their way, so no way past them
 hinted(){ grep -qE -- 'gated-sha|pr-merge' <<<"$out$err"; }
 tree root.json false "README.md:blob:$B" ".github:tree:$DOTGH"; tree dotgithub.json false "workflows:tree:$B"; run
