@@ -117,23 +117,23 @@ done
 #   fail   Sonnet or Haiku: those are for one bounded mechanical item under an Opus lead, never for a lane
 #   warn   a step UP (any other model: a row may name one, so it is not a divergence, but it is not the default either),
 #          or no model recorded (unjudged is not ok)
-# A parked lane runs nothing and is not judged; a record for another host is that host's (list skips it). A registry
-# that cannot be read is warn. Seams: DREAMTEAM_LANE_REGISTRY, DREAMTEAM_PARKED_LANES, DREAMTEAM_CHECK_HOST (the registry's).
+# A parked lane runs nothing and is not judged; a record for another host is that host's (list skips it). A record the
+# registry refuses (list exits non-zero) is warn, and every lane list DID print is still judged: one junk file never hides
+# a Sonnet lane beside it. No registry dir = no lanes. Seams: DREAMTEAM_LANE_REGISTRY, DREAMTEAM_PARKED_LANES,
+# DREAMTEAM_CHECK_HOST (the registry's).
 lok=0; ln=0
-if lst=$(bash "$ROOT/scripts/lane-registry.sh" list 2>/dev/null); then
-  while IFS=$'\t' read -r n _h p _s _c m; do
-    [ -n "$n" ] && [ "$p" != yes ] || continue
-    ln=$((ln + 1))
-    case "$m" in
-      "$EXPECT"|"$EXPECT"\[*) lok=$((lok + 1)) ;;
-      -|"")                bad+=("lane $n no model recorded"); [ "$st" = fail ] || st=warn ;;
-      *sonnet*|*haiku*)    bad+=("lane $n $m"); st=fail ;;
-      *)                   bad+=("lane $n $m (above the default: a step up belongs on its row)"); [ "$st" = fail ] || st=warn ;;
-    esac
-  done <<<"$lst"
-else
-  bad+=("the lane registry could not be read"); [ "$st" = fail ] || st=warn
-fi
+lst=$(bash "$ROOT/scripts/lane-registry.sh" list 2>/dev/null); lrc=$?
+while IFS=$'\t' read -r n _h p _s _c m; do
+  [ -n "$n" ] && [ "$p" != yes ] || continue
+  ln=$((ln + 1))
+  case "$m" in
+    "$EXPECT"|"$EXPECT"\[*) lok=$((lok + 1)) ;;
+    -|"")                bad+=("lane $n no model recorded"); [ "$st" = fail ] || st=warn ;;
+    *sonnet*|*haiku*)    bad+=("lane $n $m"); st=fail ;;
+    *)                   bad+=("lane $n $m (above the default: a step up belongs on its row)"); [ "$st" = fail ] || st=warn ;;
+  esac
+done <<<"$lst"
+[ "$lrc" = 0 ] || { bad+=("a lane record the registry refuses (lane-registry.sh list)"); [ "$st" = fail ] || st=warn; }
 
 join() { local sep="$1" out="" x; shift; for x in "$@"; do out+="${out:+$sep}$x"; done; printf '%s' "$out"; }
 lanes_fact=""; [ "$ln" -eq 0 ] || lanes_fact="; $lok of $ln lanes ok"
