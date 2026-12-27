@@ -9,6 +9,9 @@ holder files. It types nothing and writes nothing.
          name (the raven id: --map SESSION=ID:MAILBOX from the registry, else ALIASES, else the session), pane, model, ctx_pct, state, the last 8
          plain lines (scripts/lib/pane_plain.py), raven_last (the mailbox's newest line: its sender and time only), redactions
   gate   every heavy-run unit on this host: lane, unit, since, class, holding
+  messages  the raven mail this host's agents received in the last 60 s, from `raven flights --json --since 60s`
+         (lane hosts only): id, at, from, to and nothing else; messages_error when it could not be read (a bridge with
+         no flights verb is an empty list and no error)
 
 Mail words never leave the host (Sen 12-26 18:3x: "sender and time only, no raven text on a page without a login;
 redaction is not a login"): raven_last is {at, from}; the mailbox line's text is not read into the output.
@@ -19,7 +22,7 @@ read, no line is judged: every line is dropped and `redaction_error` says why.
 
 Usage: hearth_collect.py [--host NAME] [--no-lanes] [--map SESSION=ID:MAILBOX ...]
 Seams for the tests (never set in production): HEARTH_TMUX, HEARTH_SYSTEMCTL, HEARTH_GITLEAKS (a command line),
-HEARTH_MAILDIR, HEARTH_CACHE (heavy-run lock dir), HEARTH_PROC.
+HEARTH_MAILDIR, HEARTH_CACHE (heavy-run lock dir), HEARTH_PROC, HEARTH_RAVEN (a command line).
 """
 import json
 import os
@@ -238,6 +241,62 @@ def pid_in(pid: str, unit: str, cg: str) -> bool:
                for ln in text.splitlines())
 
 
+# Whole-string, ASCII-only shapes (fullmatch: `$` would pass a trailing newline; [0-9]: `\d` is any Unicode digit;
+# 787 r1 L1). A shape is what keeps anything but the four values off a page without a login.
+FLIGHT_ID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")                     # a raven envelope id (a ULID)
+FLIGHT_WHO = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9._-]{1,64}")   # name@host, as raven flights prints it
+FLIGHT_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})")
+FLIGHT_TIMEOUT_S = 1      # raven flights answers in 0.02-0.05 s (787 r1, serialhub); the feed bounds familiar at 4 s
+
+
+def flight(m):
+    """One raven flights item -> {id, at, from, to}, or None when any of the four is missing or not its shape.
+    Only these four keys ever leave the host: no body, nothing raven may add later."""
+    if not isinstance(m, dict):
+        return None
+    out = {k: m.get(k) for k in ("id", "at", "from", "to")}
+    if not all(isinstance(v, str) for v in out.values()):
+        return None
+    if FLIGHT_ID.fullmatch(out["id"]) and FLIGHT_AT.fullmatch(out["at"]) and FLIGHT_WHO.fullmatch(out["from"]) \
+            and FLIGHT_WHO.fullmatch(out["to"]):
+        return out
+    return None
+
+
+def flights():
+    """The raven mail this host's agents received in the last 60 s (`raven flights --json --since 60s`; raven Flow
+    6bfed096, hearth/1 "messages"): ([{id, at, from, to}], error or None). A raven that answers its own "unknown
+    command" (a bridge older than the verb) is ([], None) (Sen 2026-12-27 03:1x: fail-soft); any other failure is
+    ([], why); a partial answer keeps its messages and says how many mailboxes it could not read. Nothing raven prints
+    raises out of here (787 r1 M1): an odd answer is this host's messages_error, never its whole doc."""
+    default = os.path.expanduser("~/.local/bin/raven")       # ssh's non-login shell may not have ~/.local/bin on PATH
+    cmd = tool("HEARTH_RAVEN", default if os.path.exists(default) else "raven") + ["flights", "--json", "--since", "60s"]
+    try:
+        rc, out, _ = run(cmd, timeout=FLIGHT_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [], f"flights: {type(e).__name__}"
+    try:
+        try:
+            d = json.loads(out)
+        except ValueError:
+            d = None
+        if rc != 0:
+            if isinstance(d, dict) and str(d.get("error", "")).startswith("unknown command"):
+                return [], None
+            return [], f"flights: exit {rc}"
+        if not isinstance(d, dict) or d.get("ok") is not True or not isinstance(d.get("messages"), list):
+            return [], "flights: unreadable answer"
+        msgs = [f for f in (flight(m) for m in d["messages"]) if f]
+        if d.get("partial"):
+            u = d.get("unreadable")
+            if not isinstance(u, list):
+                return msgs, "flights: partial (some mailboxes unreadable)"
+            return msgs, f"flights: partial ({len(u)} mailbox{'' if len(u) == 1 else 'es'} unreadable)"
+        return msgs, None
+    except Exception as e:     # RecursionError from a parse past its depth, and anything else odd output can raise
+        return [], f"flights: {type(e).__name__}"
+
+
 def collect(host: str, want_lanes: bool, names=None) -> dict:
     names = names or {}
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -275,8 +334,12 @@ def collect(host: str, want_lanes: bool, names=None) -> dict:
     for i, lane in enumerate(lanes):
         lane["redactions"] = counts[i]
     units, gerr = gate_units()
-    return {"host": host, "sampled_at": now, "lanes": lanes, "gate": units,
-            "errors": [e for e in (rerr, gerr) if e], "redactions": n}
+    msgs, merr = flights() if want_lanes else ([], None)     # a gate-only host runs no lanes and no user bridge
+    doc = {"host": host, "sampled_at": now, "lanes": lanes, "gate": units,
+           "errors": [e for e in (rerr, gerr) if e], "redactions": n, "messages": msgs}
+    if merr:
+        doc["messages_error"] = merr     # its own key: "errors" is copied onto every lane, and this is no lane's fault
+    return doc
 
 
 def main(argv) -> int:

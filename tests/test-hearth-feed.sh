@@ -36,9 +36,19 @@ cat > "$T/bin/systemctl" <<EOF
 [ "\$2" = show ] && { cat "$T/show.\$3"; exit 0; }
 exit 2
 EOF
+# stub raven: `raven flights` answers as a bridge with no flights verb (raven's own exit 22 envelope) unless
+# $T/flights.ans names an answer file and $T/flights.rc an exit; every call is logged to $T/raven.calls. The host's
+# real raven never answers in this suite.
+cat > "$T/bin/raven" <<EOF
+#!/bin/bash
+echo "\$*" >> "$T/raven.calls"
+[ -e "$T/flights.sleep" ] && sleep "\$(cat "$T/flights.sleep")"
+[ -e "$T/flights.ans" ] && { cat "$T/flights.ans"; exit "\$(cat "$T/flights.rc" 2>/dev/null || echo 0)"; }
+echo '{"code":22,"error":"unknown command \"flights\" (raven help)","ok":false}'; echo 'raven: unknown command "flights" (raven help)' >&2; exit 22
+EOF
 chmod +x "$T/bin/"*
 export HEARTH_TMUX="$T/bin/tmux" HEARTH_SYSTEMCTL="$T/bin/systemctl" HEARTH_MAILDIR="$T/mail" \
-       HEARTH_CACHE="$T/cache" HEARTH_PROC="$T/proc" HEARTH_GITLEAKS="$GL"
+       HEARTH_CACHE="$T/cache" HEARTH_PROC="$T/proc" HEARTH_GITLEAKS="$GL" HEARTH_RAVEN="$T/bin/raven"
 
 frame() { printf '%s\n%s\n%s\n%s\n' "────────────" "❯ $1" "────────────" "  Opus 5.5 · effort:high · ctx 42% (84k/200k)"; }
 printf 'lane-a\t0\t0\t%%1\tclaude\nlane-a\t0\t1\t%%2\tbash\nlane-b\t0\t0\t%%3\t2.1.355\nshell\t0\t0\t%%4\tbash\nplan-62\t1\t0\t%%5\tclaude\nlane-c\t0\t0\t%%6\tclaude\n' > "$T/panes.list"
@@ -194,6 +204,119 @@ import sys, os; sys.path.insert(0, '$H'); import hearth_feed as F
 f = F.Feed(); a = f.tick(); open('$T/down', 'w').close(); b = f.tick()
 print([(l['name'], l['state'], len(l['lines'])) for l in a['lanes']], [(l['name'], l['state'], l['lines'], l['pane'], l['error'][:16]) for l in b['lanes']], b['hosts'][0]['reachable'])")
 is "an unreachable host keeps its last lanes as unknown" "$R" "[('sen', 'busy', 7)] [('sen', 'unknown', [], '%1', 'host unreachable')] False"
+
+# --- ravens in flight (raven Flow 6bfed096 / a842ef11; realmwatch b90d4487): the collector asks `raven flights --json
+# --since 60s` on a lane host and keeps {id, at, from, to} only; the feed merges the hosts into fleet.json "messages"
+# (one per (id, to), by time). A bridge with no flights verb is an empty list and no error (Sen 03:1x: fail-soft);
+# any other failure is an empty list plus messages_error. Never a body, never a key the contract does not name.
+I1=01JZ0000000000000000000001; I2=01JZ0000000000000000000002; I3=01JZ0000000000000000000003
+cat > "$T/fl.good" <<EOF
+{"ok": true, "host": "testhost", "at": "2026-12-27T03:10:00-08:00", "since": "2026-12-27T03:09:00-08:00", "partial": false, "unreadable": [],
+ "messages": [
+  {"id": "$I2", "at": "2026-12-27T03:09:40-08:00", "from": "sen@familiar", "to": "lane-a@testhost", "body": "MAILBODY-9c1d"},
+  {"id": "not-a-ulid", "at": "2026-12-27T03:09:41-08:00", "from": "sen@familiar", "to": "lane-a@testhost"},
+  {"id": "$I3", "at": "2026-12-27T03:09:42-08:00", "from": "a b@familiar", "to": "lane-a@testhost"},
+  {"id": "$I1", "at": "2026-12-27T03:09:30-08:00", "from": "ha@familiar", "to": "plan-chat@testhost"}]}
+EOF
+fl() { rm -f "$T/flights.ans" "$T/flights.rc" "$T/raven.calls"; [ -n "${1:-}" ] && cp "$1" "$T/flights.ans"; [ -n "${2:-}" ] && echo "$2" > "$T/flights.rc"; return 0; }
+fl "$T/fl.good"; OUT=$(collect) || bad "collect (flights) exits 0"
+is "flights: asked as raven flights --json --since 60s" "$(cat "$T/raven.calls" 2>/dev/null)" "flights --json --since 60s"
+is "flights: the valid messages, their four keys only, in raven's order" "$(q 'd.get("messages")')" \
+   "[{'at': '2026-12-27T03:09:40-08:00', 'from': 'sen@familiar', 'id': '$I2', 'to': 'lane-a@testhost'}, {'at': '2026-12-27T03:09:30-08:00', 'from': 'ha@familiar', 'id': '$I1', 'to': 'plan-chat@testhost'}]"
+is "flights: no messages_error on a good answer" "$(q '"messages_error" in d')" "False"
+case "$OUT" in *MAILBODY-9c1d*) bad "a body key in raven's answer left the host" ;; *) ok ;; esac
+fl; OUT=$(collect) || bad "collect (no verb) exits 0"
+is "flights: no flights verb is an empty list" "$(q 'd.get("messages")')" "[]"
+is "flights: no flights verb is no error" "$(q '"messages_error" in d')" "False"
+printf 'raven: boom\n' > "$T/fl.bad"; fl "$T/fl.bad" 1; OUT=$(collect) || bad "collect (raven fails) exits 0"
+is "flights: a failing raven is an empty list" "$(q 'd.get("messages")')" "[]"
+is "flights: a failing raven says so" "$(q 'd.get("messages_error")')" "flights: exit 1"
+is "flights: a failing raven is not a lane error" "$(q '[l["error"] for l in d["lanes"]][:1]')" "[None]"
+sed 's/"partial": false, "unreadable": \[\]/"partial": true, "unreadable": [{"agent": "x@testhost", "error": "unreadable"}]/' "$T/fl.good" > "$T/fl.part"
+fl "$T/fl.part"; OUT=$(collect) || bad "collect (partial) exits 0"
+is "flights: a partial answer keeps its messages" "$(q 'len(d.get("messages") or [])')" "2"
+is "flights: a partial answer names it" "$(q 'd.get("messages_error")')" "flights: partial (1 mailbox unreadable)"
+printf '{"ok": true, "messages": "nope"}\n' > "$T/fl.odd"; fl "$T/fl.odd"; OUT=$(collect) || bad "collect (odd answer) exits 0"
+is "flights: an answer without a messages list is an error" "$(q '(d.get("messages"), d.get("messages_error"))')" "([], 'flights: unreadable answer')"
+fl "$T/fl.good"; OUT=$(collect --no-lanes) || bad "collect --no-lanes exits 0"
+is "flights: a gate-only host does not ask raven" "$([ -e "$T/raven.calls" ] && echo asked || echo not)" "not"
+is "flights: a gate-only host has an empty list" "$(q 'd.get("messages")')" "[]"
+OUT=$(HEARTH_RAVEN="$T/bin/no-such-raven" collect) || bad "collect (no raven) exits 0"
+is "flights: no raven binary is an empty list and an error" "$(q '(d.get("messages"), d.get("messages_error"))')" "([], 'flights: FileNotFoundError')"
+# (787 r1 M1) odd raven output never costs the host's doc: the collector still prints its lanes
+sed 's/"partial": false, "unreadable": \[\]/"partial": true, "unreadable": 3/' "$T/fl.good" > "$T/fl.intu"
+fl "$T/fl.intu"; OUT=$(collect) || bad "collect (int unreadable) exits 0"
+is "flights: an int unreadable keeps the doc and the messages" "$(q '(len(d["lanes"]) > 0, len(d.get("messages") or []), d.get("messages_error"))')" "(True, 2, 'flights: partial (some mailboxes unreadable)')"
+python3 -I -c 'print("[" * 200000 + "]" * 200000)' > "$T/fl.deep"; fl "$T/fl.deep"; OUT=$(collect) || bad "collect (deep answer) exits 0"
+is "flights: an answer past the parser's depth is an error, the doc stays" "$(q '(len(d["lanes"]) > 0, d.get("messages"), d.get("messages_error"))')" "(True, [], 'flights: RecursionError')"
+# (787 r1 M2) a hung raven costs at most 1 s and says so: never the familiar doc's 4 s bound
+fl "$T/fl.good"; echo 5 > "$T/flights.sleep"; t0=$SECONDS; OUT=$(collect) || bad "collect (hung raven) exits 0"; rm -f "$T/flights.sleep"
+is "flights: a hung raven is an empty list and TimeoutExpired" "$(q '(d.get("messages"), d.get("messages_error"))')" "([], 'flights: TimeoutExpired')"
+is "flights: a hung raven costs under 3 s of the collector" "$([ $((SECONDS - t0)) -lt 3 ] && echo yes || echo "no ($((SECONDS - t0)) s)")" "yes"
+# (787 r1 L1) the shapes are whole and ASCII: a trailing newline or a non-ASCII digit is not a raven in flight
+cat > "$T/fl.shape" <<EOF
+{"ok": true, "partial": false, "unreadable": [], "messages": [
+  {"id": "$I1\n", "at": "2026-12-27T03:09:30-08:00", "from": "ha@familiar", "to": "sen@familiar"},
+  {"id": "$I2", "at": "2026-12-27T03:09:30-08:00", "from": "ha@familiar\n", "to": "sen@familiar"},
+  {"id": "$I3", "at": "٢٠٢٦-12-27T03:09:30-08:00", "from": "ha@familiar", "to": "sen@familiar"},
+  {"id": "$I3", "at": "2026-12-27T03:09:31-08:00", "from": "ha@familiar", "to": "sen@familiar"}]}
+EOF
+fl "$T/fl.shape"; OUT=$(collect) || bad "collect (shapes) exits 0"
+is "flights: a trailing newline or a non-ASCII digit is dropped" "$(q '[(m["id"][-1], m["at"][-14:-6]) for m in d.get("messages", [])]')" "[('3', '03:09:31')]"
+
+# the feed: two lane hosts, one message seen by both (the same id and receiver), out of order; a key outside the four
+# (an older or odd collector) never reaches fleet.json; a host's messages_error is named in the feed's
+cat > "$T/bin/fcollect" <<EOF
+#!/bin/bash
+# a collector per host: --host familiar or serialhub picks its canned answer
+case " \$* " in
+  *" familiar "*) echo '{"host": "familiar", "sampled_at": "2026-12-27T03:10:00-08:00", "gate": [], "errors": [], "redactions": 0, "lanes": [], "messages": [{"id": "$I2", "at": "2026-12-27T03:09:40-08:00", "from": "sen@familiar", "to": "lane-a@serialhub", "body": "MAILBODY-4b2a"}, {"id": "$I1", "at": "2026-12-27T03:09:30-08:00", "from": "ha@familiar", "to": "sen@familiar"}]}' ;;
+  *) echo '{"host": "serialhub", "sampled_at": "2026-12-27T03:10:00-08:00", "gate": [], "errors": [], "redactions": 0, "lanes": [], "messages": [{"id": "$I2", "at": "2026-12-27T03:09:40-08:00", "from": "sen@familiar", "to": "lane-a@serialhub"}, {"id": "$I3", "at": "2026-12-27T03:09:35-08:00", "from": "sen@familiar", "to": "lane-b@serialhub"}], "messages_error": "flights: partial (1 mailbox unreadable)"}' ;;
+esac
+EOF
+chmod +x "$T/bin/fcollect"
+cat > "$T/bin/fssh" <<EOF
+#!/bin/bash
+shift 4; host=\$1; shift; exec "$T/bin/fcollect" --host "\$host"
+EOF
+chmod +x "$T/bin/fssh"
+HEARTH_HOSTS=familiar,serialhub HEARTH_COLLECT="$T/bin/fcollect --host familiar" HEARTH_SSH="$T/bin/fssh -o BatchMode=yes -o ConnectTimeout=4" \
+  HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" python3 -I "$H/hearth_feed.py" --once --out "$T/state/fl.json" \
+  || bad "feed --once (flights) exits 0"
+F="$T/state/fl.json"
+is "feed: messages merged, one per (id, to), by time" "$(fq '[(m["id"][-1], m["to"]) for m in d.get("messages", [])]')" \
+   "[('1', 'sen@familiar'), ('3', 'lane-b@serialhub'), ('2', 'lane-a@serialhub')]"
+is "feed: each message carries the four keys only" "$(fq 'sorted({k for m in d.get("messages", []) for k in m})')" "['at', 'from', 'id', 'to']"
+case "$(cat "$F")" in *MAILBODY-4b2a*) bad "a collector's body key reached fleet.json" ;; *) ok ;; esac
+is "feed: a host's messages_error is named" "$(fq 'd.get("messages_error")')" "serialhub: flights: partial (1 mailbox unreadable)"
+is "feed: an older collector (no messages) is an empty list, no error" "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("messages"), "messages_error" in d))' "$T/state/old.json")" "([], False)"
+# (787 r1 M1 feed side, Info) an odd collector doc: messages not a list, an error that is not the collector's own
+# vocabulary. The tick still writes fleet.json, with an empty list and a fixed error line.
+cat > "$T/bin/oddcollect" <<'EOF4'
+#!/bin/bash
+echo '{"host": "familiar", "sampled_at": "2026-12-27T03:10:00-08:00", "gate": [], "errors": [], "redactions": 0, "lanes": [], "messages": 5, "messages_error": "MAILBODY-e81f: <b>hi</b>"}'
+EOF4
+chmod +x "$T/bin/oddcollect"
+HEARTH_HOSTS=familiar HEARTH_COLLECT="$T/bin/oddcollect" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/odd.json" || bad "feed --once (odd collector) exits 0"
+is "feed: an int messages is an empty list; an odd error is a fixed line" \
+   "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("messages"), d.get("messages_error")))' "$T/state/odd.json" 2>&1)" \
+   "([], 'familiar: flights: unreadable error')"
+case "$(cat "$T/state/odd.json" 2>/dev/null)" in *MAILBODY-e81f*) bad "an odd messages_error reached fleet.json" ;; *) ok ;; esac
+# (787 r1 L2, Sen 03:3x) the host half of from and to is kept only for a host in the feed's host list; any other host
+# renders as the bare agent name, and the message still counts, so a stray name never reaches a page and a count never
+# goes missing
+cat > "$T/bin/straycollect" <<EOF
+#!/bin/bash
+echo '{"host": "familiar", "sampled_at": "2026-12-27T03:10:00-08:00", "gate": [], "errors": [], "redactions": 0, "lanes": [], "messages": [{"id": "$I1", "at": "2026-12-27T03:09:30-08:00", "from": "ha@STRAYHOST-5d1e", "to": "sen@familiar"}, {"id": "$I2", "at": "2026-12-27T03:09:40-08:00", "from": "sen@familiar", "to": "lane-x@STRAYHOST-5d1e"}]}'
+EOF
+chmod +x "$T/bin/straycollect"
+HEARTH_HOSTS=familiar HEARTH_COLLECT="$T/bin/straycollect" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/stray.json" || bad "feed --once (stray host) exits 0"
+is "feed: a known host keeps its half; an unknown host is the bare agent name; both messages count" \
+   "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(m["from"], m["to"]) for m in d.get("messages", [])])' "$T/state/stray.json" 2>&1)" \
+   "[('ha', 'sen@familiar'), ('sen@familiar', 'lane-x')]"
+case "$(cat "$T/state/stray.json" 2>/dev/null)" in *STRAYHOST-5d1e*) bad "a host outside the feed's list reached fleet.json" ;; *) ok ;; esac
 
 # the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else
 U="$ROOT/systemd/hearth-feed.service"

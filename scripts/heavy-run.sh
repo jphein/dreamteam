@@ -36,8 +36,8 @@
 # process writes after the run has ended is not kept, and the line says so. --failed LOG prints the failing lines of the
 # last --summary run in LOG (22 when LOG is missing or holds no --summary run). --summary does not go with --detach
 # (whose LOG already holds the run), --probe, --queue or --failed.
-# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (seconds between queue
-# checks while others are ahead, default 2).
+# Env: HEAVY_RUN_LOCK, HEAVY_RUN_POLL (seconds per flock wait, default 60), HEAVY_RUN_QPOLL (the longest a queued waiter
+# sleeps between queue looks, default 30, jittered up to half again; see THE WAIT COSTS NO CPU).
 #
 #   heavy-run.sh --host auto|HOST | --hosts LIST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
 #   heavy-run.sh --detach LOG [any of the above] -- CMD [ARG...]
@@ -132,6 +132,16 @@
 #   THE MARK: the holder line carries `long-after=HH:MM` (HEAVY_RUN_SMALL_WARN seconds, default 900; 0 = no mark), so
 #   every waiting line says when it passes; a mark under 900 s is also warned once in the job's own log. The wrapper
 #   keeps the mark (one sleep it waits on beside the job; bash 5.1+ for wait -n -p, else no mark, said).
+# - THE WAIT COSTS NO CPU (Sen 2026-12-26 16:2x, friction 5f7e122: nyx measured 32 waiters on gpu0 and 23 on gpu1 forking 20-27 times a
+#   second each, 3.5-4 cores per gate host, about 45% of gpu0's load, slowing the very gates the queue held). A queued waiter used to wake
+#   every 2 s and rescan the queue (a python3 per live ticket, twice a look): O(n) forks a look, O(n squared) for n waiters. Now it BLOCKS on a
+#   slot lock (a shared flock, let go at once: the kernel wakes it when a holder ends, no process runs while it waits) for at most
+#   HEAVY_RUN_QPOLL seconds (default 30) plus a jitter of up to half of that, so a queue does not look in step; then it looks once. A release
+#   wakes the whole queue at once; the oldest ticket still alone takes the lock, in arrival order. With several slots it blocks on each in
+#   turn, 5 s a slice (one flock, no queue scan), so a slot that frees while it watches another is noticed within 5 s. A lock that is free but not ours to
+#   take (the oldest ticket has not taken it yet) is not a wake: it sleeps a second before looking again, so it cannot spin. The memory-floor
+#   and lane-cap waits (no lock to block on) look every HEAVY_RUN_QPOLL too. A probe (--probe, --host auto's check) can read busy for the
+#   instant a waiter holds the shared lock: it only picks another host.
 # - LANE CAP (Sen 2026-12-24 12:39, Flow row 61837b19: one lane ran SIX units at once on serialhub, load 72, and the plan's JP-facing gate
 #   waited two hours): a lane (the --who name) may have at most HEAVY_RUN_LANE_CAP units RUNNING on this host (default 2; 0 = no cap; 1-8;
 #   anything else is 22), counted across the heavy, small and long classes from the holder files (who= this lane, pid alive: a stale file
@@ -981,8 +991,8 @@ trap 'rm -f -- "$QDIR/$ME"' EXIT
 TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$(date +%Y-%m-%dT%H:%M:%S%z)"
 printf '%s\n' "$TLINE" > "$QDIR/$ME" \
   || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
-QPOLL=${HEAVY_RUN_QPOLL:-2}
-[[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=2
+QPOLL=${HEAVY_RUN_QPOLL:-30}
+[[ "$QPOLL" =~ ^[1-9][0-9]{0,3}$ ]] || QPOLL=30
 JOBLOG=${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}
 t_in=$SECONDS; q_in=""; h_in=-   # the entry: the clock, the live runs ahead, the live holder (its who=, else -)
 holder_who() {   # the who= of the first slot holder whose pid still runs, else -; for the record only, never a decision
@@ -1015,6 +1025,33 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
   local l; l=$(left_us); [ "$l" -gt 0 ] || return 0
   [ "$l" -gt $((QPOLL * 1000000)) ] && l=$((QPOLL * 1000000))
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
+}
+qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds plus a jitter of up to half of it (the header: THE WAIT COSTS NO CPU)
+  local l us end_us rem slice k fd t0 rc j=0 dead=0
+  l=$(left_us); [ "$l" -gt 0 ] || return 0
+  us=$(( QPOLL * 1000000 + ( (RANDOM * 32768 + RANDOM) % (QPOLL * 500000 + 1) ) ))
+  [ "$us" -gt "$l" ] && us=$l
+  end_us=$(( $(now_us) + us ))
+  while :; do
+    rem=$(( end_us - $(now_us) )); [ "$rem" -gt 0 ] || return 0
+    slice=$rem; [ "$SLOTS" -gt 1 ] && [ "$slice" -gt 5000000 ] && slice=5000000   # several slots: rotate, 5 s on each, so a slot we did not watch is noticed
+    k=$(( ($1 + j) % SLOTS + 1 )); j=$((j + 1))                                  # the first slot follows our place in line
+    if ! exec {fd}<>"$(slotlock "$k")"; then   # (Oracle r1 of 761, F3) a lock we cannot open is skipped, the others are still watched; all dead: nap
+      dead=$((dead + 1)); [ "$dead" -ge "$SLOTS" ] && { nap; return 0; }
+      continue
+    fi
+    dead=0   # only CONSECUTIVE unopenable slots mean "all dead": a rotation that meets the dead one again after a good slice is not
+    t0=$SECONDS
+    flock -s -w "$((slice / 1000000)).$(printf '%06d' $((slice % 1000000)))" "$fd"; rc=$?
+    if [ "$rc" = 0 ]; then
+      flock -u "$fd"; exec {fd}>&-
+      [ "$((SECONDS - t0))" -ge 1 ] || sleep 1   # the lock was free at once: not a wake (the oldest ticket has not taken it yet): do not spin
+      return 0
+    fi
+    exec {fd}>&-
+    [ "$rc" = 1 ] || { nap; return 0; }          # (F2) only 1 is "the slice ran out"; any other code is an error (flock -s on a lock it cannot share): nap, never spin
+    [ "$SLOTS" -gt 1 ] || return 0               # one slot: the whole interval was one blocking wait
+  done
 }
 dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1; capsaid=0
 underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
@@ -1058,11 +1095,12 @@ while :; do
   before_dl || break
   # (xreview r4 of 571, finding 1) a non-blocking try after the first look (under a second left: the step truncates to
   # 0) sleeps like a queued look, at most to the deadline; it used to try again at once, a busy poll to the deadline
-  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ] || [ "$nb" = 1 ]; then nap; fi
+  if [ "$n" != 0 ] || [ "$SLOTS" -gt 1 ] || [ "$nb" = 1 ]; then qwait "$n"; fi
  done
  [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
  flock -u 9; have=0
  before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ [ "$marked" = 1 ] || { mark 1; marked=1; }   # (Oracle r1 of 761, F1) it naps up to QPOLL now: marked, so the queue behind it does not sit behind a FREE lock
  nap   # the retry waits its turn like any other look
 done
 # (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
