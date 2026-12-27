@@ -53,7 +53,7 @@ ran_nothing() { [ ! -s "$T/setpriv.log" ] && [ ! -s "$T/pkill.log" ]; }
 # refused <label> <message ERE> ARGS...: exit 2, the message, one line, nothing run
 refused() {
   local label=$1 want=$2 out rc; shift 2; reset
-  out=$(env -u SUDO_UID SUDO_UID="${CALLER:-$ME}" "$TOOL" "$@" 2>&1); rc=$?
+  out=$(env -u SUDO_UID SUDO_UID="${CALLER:-$ME}" "${TOOLV:-$TOOL}" "$@" 2>&1); rc=$?
   if [ "$rc" = 2 ] && grep -qE "^test-foreign-uid: refused: .*$want" <<<"$out" && [ "$(wc -l <<<"$out")" = 1 ] && ran_nothing; then ok "refused: $label"
   else bad "refused: $label: rc=$rc out=$out setpriv=$(cat "$T/setpriv.log") pkill=$(cat "$T/pkill.log")"; fi
 }
@@ -128,42 +128,46 @@ refused "PATH under a look-alike of the caller's /run/user" "PATH is not under" 
 refused "PATH with a NUL-free newline trick" "PATH is not under|empty, . or .. part" chown-test nobody "/etc/passwd
 /tmp/x"
 CALLER=65534 refused "PATH under another uid's /run/user" "PATH is not under" chown-test nobody "$T/d/f"
-# a file this user owns in /var/tmp that another caller names
-VT=$(mktemp /var/tmp/test-foreign-uid.XXXXXX)
-# /tmp too: tests/run.sh puts each suite's TMPDIR under its own mktemp -d, which is /tmp when no TMPDIR is set (TT, made above)
-CALLER=65534 refused "PATH: a file that is not the caller's" "not the caller's own file" chown-test nobody "$VT"
-# /tmp is sticky and world-writable: another user can plant a name there. The walk never follows a link and the file must be
-# SUDO_UID's own; a second name made before the check is refused (one made later is not: the uid and the private-directory
-# checks are the guards, r1 row 2).
-TT=$(mktemp /tmp/test-foreign-uid.XXXXXX)
+# --- r3 (fix A): the file sits in the caller's runtime dir, /run/user/<uid>, a filesystem of its own. Any name the caller
+# makes for the file later (a link before the chown, a rename after it) stays on that filesystem: never in /tmp, /var/tmp
+# or /dev/shm, nor on the home's filesystem, where such a name in a sticky world-writable directory passes
+# fs.protected_regular for the file's new owner (r2 self-check: a rename out of a private directory under /tmp did)
+VT=$(mktemp /var/tmp/test-foreign-uid.XXXXXX); TT=$(mktemp /tmp/test-foreign-uid.XXXXXX)
 TL=$(mktemp -u /tmp/test-foreign-uid-link.XXXXXX); ln -s /etc/passwd "$TL"
-refused "/tmp: a planted link to another user's file (/etc/passwd)" "without following a link" chown-test nobody "$TL"
-TL2=$(mktemp -u /tmp/test-foreign-uid-link.XXXXXX); ln -s "$TT" "$TL2"
-refused "/tmp: a link to the caller's own file" "without following a link" chown-test nobody "$TL2"
-TH=$(mktemp -u /tmp/test-foreign-uid-hard.XXXXXX); ln "$TT" "$TH"
-refused "/tmp: a hard link (two names for one file)" "more than one link" chown-test nobody "$TH"
-rm -f -- "$TH"; TH=""
-CALLER=65534 refused "/tmp: a file that is not SUDO_UID's" "not the caller's own file" chown-test nobody "$TT"
-other=""; for c in /tmp/* /tmp/.[!.]*; do [ -f "$c" ] && [ ! -L "$c" ] && [ "$(stat -c %u -- "$c" 2>/dev/null)" != "$ME" ] && { other=$c; break; }; done
-if [ -n "$other" ]; then refused "/tmp: another user's real file ($(stat -c %U -- "$other"))" "not the caller's own file|without following a link|Permission denied" chown-test nobody "$other"
-else echo "note: no regular file of another user in /tmp here; the SUDO_UID row above stands in for it"; fi
-# the file's directory must be the caller's own and writable by no one else (r1 row 1): /tmp and /var/tmp are root's, so
-# a root-owned file directly in them passes fs.protected_regular for root's O_CREAT open of that name (the file is the
-# directory owner's), and a nobody-owned one passes for any 65534 process: a name the caller planted would then be opened
-refused "/tmp: a file directly in /tmp (root's sticky directory)" "directory is not the caller's own" chown-test nobody "$TT"
-refused "/var/tmp: a file directly in /var/tmp" "directory is not the caller's own" chown-test nobody "$VT"
-refused "/tmp: root --mode 644 on a file directly in /tmp" "directory is not the caller's own" chown-test root "$TT" --mode 644
 TD=$(mktemp -d /tmp/test-foreign-uid-d.XXXXXX); VD=$(mktemp -d /var/tmp/test-foreign-uid-d.XXXXXX)
 : > "$TD/f"; : > "$VD/f"; chmod 644 "$TD/f" "$VD/f"
-mkdir -m 770 "$TD/gw"; chmod 770 "$TD/gw"; : > "$TD/gw/f"
-mkdir "$TD/ow"; chmod 1777 "$TD/ow"; : > "$TD/ow/f"
-refused "a file in a private directory that its group can write" "others can write it" chown-test nobody "$TD/gw/f"
-refused "a file in a sticky directory of the caller's that anyone can write" "others can write it" chown-test root "$TD/ow/f" --mode 644
+refused "a file directly in /var/tmp" "PATH is not under" chown-test nobody "$VT"
+refused "a file directly in /tmp" "PATH is not under" chown-test nobody "$TT"
+refused "root --mode 644 on a file directly in /tmp" "PATH is not under" chown-test root "$TT" --mode 644
+refused "/tmp: a planted link to another user's file (/etc/passwd)" "PATH is not under" chown-test nobody "$TL"
+refused "a file in a private directory of the caller's under /tmp (a rename takes it out)" "PATH is not under" chown-test nobody "$TD/f"
+refused "a file in a private directory of the caller's under /var/tmp" "PATH is not under" chown-test root "$VD/f" --mode 644
+CD=$(mktemp -d "$HREAL/.cache/test-foreign-uid-d.XXXXXX"); : > "$CD/f"; chmod 644 "$CD/f"
+refused "a file in a private directory under the caller's .cache" "PATH is not under" chown-test nobody "$CD/f"
+rm -rf -- "$CD"
+# RUNTIME (a CONSTANTS line) is where the runtime dirs are; copies point it at a base this test makes
+grep -qx 'RUNTIME=/run/user' "$TOOL_SRC" && ok "the tool's runtime dirs are /run/user/<uid> (RUNTIME)" || bad "no RUNTIME=/run/user constant in the tool"
+rtool() { sed -e "s|^RUNTIME=.*|RUNTIME=$2|" "$TOOL" > "$T/tool-$1"; chmod 755 "$T/tool-$1"; }
+VB=$(mktemp -d /var/tmp/test-foreign-uid-rt.XXXXXX); mkdir -m 700 "$VB/$ME" "$VB/$ME/d"; : > "$VB/$ME/d/f"; chmod 644 "$VB/$ME/d/f"; rtool rv "$VB"
+TOOLV="$T/tool-rv" refused "a runtime dir on the filesystem of /var/tmp" "on the filesystem of (/tmp|/var/tmp|/dev/shm)" chown-test nobody "$VB/$ME/d/f"
+rm -rf -- "$VB"
+mkdir -p "$T/rb/$ME/d"; chmod 750 "$T/rb/$ME"; chmod 700 "$T/rb/$ME/d"; : > "$T/rb/$ME/d/f"; chmod 644 "$T/rb/$ME/d/f"; rtool rg "$T/rb"
+TOOLV="$T/tool-rg" refused "a runtime dir its group can read (not the caller's private dir)" "runtime dir .* is not the caller's own private" chown-test nobody "$T/rb/$ME/d/f"
+chmod 700 "$T/rb/$ME"; reset; out=$(SUDO_UID=$ME "$T/tool-rg" chown-test nobody "$T/rb/$ME/d/f" 2>&1); rc=$?
+[ "$rc" = 1 ] && grep -q 'chown-test failed: Operation not permitted' <<<"$out" \
+  && ok "the same runtime dir at 0700 passes every check and reaches fchown" || bad "runtime dir 0700: rc=$rc $out"
+mkdir -p "$T/rb2/65534/d"; chmod 700 "$T/rb2/65534" "$T/rb2/65534/d"; : > "$T/rb2/65534/d/f"; chmod 644 "$T/rb2/65534/d/f"; rtool ro "$T/rb2"
+CALLER=65534 TOOLV="$T/tool-ro" refused "a file that is not SUDO_UID's (in that uid's runtime dir)" "not the caller's own file" chown-test nobody "$T/rb2/65534/d/f"
+# the file's directory must be the caller's own and writable by no one else (r1 row 1)
+mkdir -m 770 "$T/gw"; chmod 770 "$T/gw"; : > "$T/gw/f"; chmod 644 "$T/gw/f"
+mkdir "$T/ow"; chmod 1777 "$T/ow"; : > "$T/ow/f"; chmod 644 "$T/ow/f"
+refused "a file in a private directory that its group can write" "others can write it" chown-test nobody "$T/gw/f"
+refused "a file in a sticky directory of the caller's that anyone can write" "others can write it" chown-test root "$T/ow/f" --mode 644
 # --- chown-test reaches fchown for a PATH it may change (a non-root caller then gets EPERM; nothing else runs)
-for p in "$T/d/f" "$VD/f" "$TD/f"; do
+for p in "$T/d/f"; do
   reset; out=$(SUDO_UID=$ME "$TOOL" chown-test nobody "$p" 2>&1); rc=$?
   [ "$rc" = 1 ] && grep -q '^test-foreign-uid: chown-test failed: Operation not permitted$' <<<"$out" && [ "$(stat -c %u "$p")" = "$ME" ] \
-    && ok "chown-test nobody ${p%%/test-foreign-uid*}/…: every check passes and it reaches fchown" || bad "chown-test nobody $p: rc=$rc $out"
+    && ok "chown-test nobody in the caller's runtime dir: every check passes and it reaches fchown" || bad "chown-test nobody $p: rc=$rc $out"
 done
 for md in 644 600; do
 m0=$(stat -c %a "$T/d/f"); reset; out=$(SUDO_UID=$ME "$TOOL" chown-test root "$T/d/f" --mode $md 2>&1); rc=$?
@@ -259,7 +263,7 @@ exec -c "$NODE" "$LIB/$job.cjs" "$@"
 exec -c "${DROP[@]}" "$NODE" "$LIB/$job.cjs" "$@"
 exec -c "${DROP[@]}" "$SETSID" "$BASHBIN" "$LIB/hold.sh" lw-other "--resume=$2" "$3"
 exec -c "$PKILL" -u "$NOBODY" -f -- "lw-other --resume=$2"
-exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$home" "$target" "$mode" "$2"
+exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$RUNTIME" "$target" "$mode" "$2"
 EOF
 diff "$T/exec.want" "$T/exec.now" > "$T/exec.diff" && ok "the tool's 7 exec lines run constants only; the caller's words reach them as a checked port, UUID or SECONDS, or chown-test's PATH as data" || bad "exec lines changed: $(tr '\n' ' ' < "$T/exec.diff")"
 grep -n '"\$@"' "$TOOL_SRC" | grep -v 'exec -c' > "$T/at"; n_at=$(grep -c 'exec -c.*"\$@"' "$TOOL_SRC")
