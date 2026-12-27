@@ -52,6 +52,7 @@ case "$*" in
     exit 0 ;;
   *"-X PUT"*"/pulls/7/merge"*) echo true ;;   # the --jq .merged answer of a merged PR
   *"--jq .changed_files"*) if [ -f "$T/refreshed" ]; then echo "${REFRESHED_CHANGED-${CHANGED-2}}"; else echo "${CHANGED-2}"; fi ;;
+  *"--jq .base.ref"*) echo "${BASE2-main}" ;;   # the base read again just before a refresh (dt#810 N1)
   *"--jq .head.sha"*) if [ -f "$T/head-moved" ]; then echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; else echo "${HEAD2-$HEAD}"; fi ;;
   *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the big-PR path (over 300 files)
   *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
@@ -176,6 +177,10 @@ CHANGED=2 REFRESHED_CHANGED=1 PATCH_FAIL=1 COMPARE_PAGES=1 run
 [ "$rc" = 3 ] && ! merged && ok "a refresh that fails refuses (exit 3)" || bad "stale-patchfail [$rc $out]"
 CHANGED=2 REFRESHED_CHANGED=1 HEAD2=ffffffffffffffffffffffffffffffffffffffff COMPARE_PAGES=1 run
 [ "$rc" = 3 ] && ! merged && ok "a head that moved across the refresh refuses (exit 3)" || bad "stale-moved [$rc $out]"
+# dreamteam#810 Oracle N1: a PR retargeted after the first read must not be PATCHed back to the old base
+CHANGED=2 REFRESHED_CHANGED=1 BASE2=release COMPARE_PAGES=1 run
+[ "$rc" = 3 ] && ! merged && ! patched && grep -q "retargeted" <<<"$out" \
+  && ok "a base retargeted before the refresh is never PATCHed back: it refuses (exit 3)" || bad "stale-retargeted [$rc $out]"
 printf '%s' '{"files":[{"filename":"src/app.py"},{"filename":"systemd/x.service"}]}' > "$t/page.1.json"; : > "$t/comments"
 CHANGED=5 REFRESHED_CHANGED=2 COMPARE_PAGES=1 run
 [ "$rc" = 4 ] && ! merged && grep -q "systemd/x.service" <<<"$out" \
