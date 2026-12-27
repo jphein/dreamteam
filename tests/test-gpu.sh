@@ -965,9 +965,35 @@ check "$b" "None None" "absent: the board shows no VRAM for a card nvidia-smi do
 gpu_probe gpu1 "GPU,0,00000000:04:00.0,0,10240,0"
 out=$(G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
 case "$r:$out" in 0:*"--gpu 0 "*) pass "control: the real gpu1 (04:00.0 at index 0) launches as --gpu 0" ;; *) fail "control real: rc=$r $out" ;; esac
+# dt#803 r1 row 1: a launch never falls back to fleet.json's snapshot index. When nvidia-smi on the host cannot be
+# read (no GPU rows, or the probe's 12 s ran out on a loaded host while the launch's own ssh still gets through), the
+# CUDA index of a card with a pci is unknown, so run refuses; the board keeps its fallback (it only shows)
 gpu_probe gpu1
 out=$(G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
-case "$r:$out" in 0:*"--gpu 0 "*) pass "control: no nvidia-smi rows (unreadable) keeps fleet.json's index, as before" ;; *) fail "control unreadable: rc=$r $out" ;; esac
+case "$r:$out" in 75:*"cannot read nvidia-smi on gpu1"*) pass "no nvidia-smi rows: run refuses (the CUDA index is unknown), never launches at fleet.json's snapshot index" ;; *) fail "run unreadable: rc=$r $out" ;; esac
+b=$(G "$ORCH" board --json 2>/dev/null | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin)["cards"] if x["card"]=="gpu1:1"][0]; print(c.get("cuda_index"))')
+check "$b" "0" "no nvidia-smi rows: the board still shows fleet.json's index (it only shows)"
+# r1 row 4a: one probe per run, so the VRAM read and the launch see the same numbering (C9)
+gpu_probe gpu1 "GPU,0,00000000:04:00.0,0,10240,0"; rm -f "$PROBES/gpu1.seq"
+G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh >/dev/null 2>&1
+check "$(grep -c '^PROBE' "$PROBES/gpu1.seq" 2>/dev/null)" "1" "one nvidia-smi probe per run: VRAM check and launch index come from the same read"
+# r1 rows 3 and 4b: a fleet pci written with a domain or in upper case, and an upper-case nvidia-smi bus, still match
+python3 - "$ROOT/gpu/fleet.json" "$TMP/fleet-dom.json" "$TMP/fleet-hex.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1])); f["cards"]["gpu1:1"]["pci"] = "0000:04:00.0"; json.dump(f, open(sys.argv[2], "w"))
+f["cards"]["gpu1:1"]["pci"] = "0A:00.0"; json.dump(f, open(sys.argv[3], "w"))
+PY
+out=$(DREAMTEAM_GPU_FLEET="$TMP/fleet-dom.json" G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 0:*"--gpu 0 "*) pass "a fleet pci with a domain (lspci -D form) matches nvidia-smi's bus" ;; *) fail "domain run: rc=$r $out" ;; esac
+out=$(DREAMTEAM_GPU_FLEET="$TMP/fleet-dom.json" G "$ORCH" inventory --check gpu1 2>&1); r=$?
+case "$r:$out" in 0:*"no drift"*) pass "inventory --check: a fleet pci with a domain is not ABSENT" ;; *) fail "domain check: rc=$r $out" ;; esac
+gpu_probe gpu1 "GPU,0,00000000:0A:00.0,0,10240,0"
+out=$(DREAMTEAM_GPU_FLEET="$TMP/fleet-hex.json" G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 0:*"--gpu 0 "*) pass "an upper-case hex bus (0A:00.0) from nvidia-smi matches the fleet's pci" ;; *) fail "hex run: rc=$r $out" ;; esac
+# r1 row 2: the guard maps CUDA_VISIBLE_DEVICES=N to the card whose fleet.json index is N, not the card NAMED host:N
+# (on the real fleet index 0 is gpu1:1 at 04:00.0; gpu1:0 is the dead card off the bus)
+check "$(DREAMTEAM_AGENT_ID=x python3 "$LIB" detect 'ssh gpu1 "CUDA_VISIBLE_DEVICES=0 python x.py"' | jq -r '.cards | join(",")')" "gpu1:1" "detect: on the real fleet CUDA_VISIBLE_DEVICES=0 on gpu1 is gpu1:1 (index 0), not the dead gpu1:0"
+check "$(DREAMTEAM_AGENT_ID=x python3 "$LIB" detect 'ssh gpu1 "CUDA_VISIBLE_DEVICES=1 python x.py"' | jq -r '.cards | join(",")')" "" "detect: on the real fleet gpu1 has no CUDA index 1: the process sees no GPU, not a launch"
 probe_fixture gpu1 1 0 10240
 
 echo ""
