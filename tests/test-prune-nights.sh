@@ -674,5 +674,25 @@ pruned "$W/.pruning-proj-0123456789ab.home" && [ ! -e "$(cw .pruning-proj-012345
 [ -f "$(cw .pruning-held-0123456789ab.home)" ] && ok || bad "r2 #3 control: a record whose directory exists was removed"
 kept_as "$W/.pruning-held-0123456789ab" "untracked"
 
+# ── #250 C: an agent worktree whose only ignored files are regenerable caches does not keep its clone ────────────
+# (measured 12-25: 5 of the 17 clones rule 5b kept held only __pycache__/.pytest_cache/.ruff_cache/.hypothesis/.venv)
+W=2026-10-09; cw() { echo "$B/$W/$1"; }
+IGN=$'__pycache__/\n.pytest_cache/\n.ruff_cache/\n.mypy_cache/\n.hypothesis/\n.venv/\nnode_modules/\nnotes/\npycache-notes/'
+mkwt wtcache -b fix/cc .claude/worktrees/wf_cc; wtcommit wtcache .claude/worktrees/wf_cc fix/cc .gitignore "$IGN"
+d="$(cw wtcache)/.claude/worktrees/wf_cc"
+mkdir -p "$d/__pycache__" "$d/pkg/sub/__pycache__" "$d/.pytest_cache/v" "$d/.ruff_cache" "$d/.mypy_cache" "$d/.hypothesis" "$d/.venv/bin" "$d/node_modules/x"
+for f in __pycache__/a.pyc pkg/sub/__pycache__/b.pyc .pytest_cache/v/c .ruff_cache/d .mypy_cache/e .hypothesis/f .venv/bin/g node_modules/x/h; do echo c > "$d/$f"; done
+#   the same caches plus one ignored notes file: that note may be the only copy, so the clone stays
+mkwt wtcachenote -b fix/cn .claude/worktrees/wf_cn; wtcommit wtcachenote .claude/worktrees/wf_cn fix/cn .gitignore "$IGN"
+d="$(cw wtcachenote)/.claude/worktrees/wf_cn"; mkdir -p "$d/__pycache__" "$d/notes"; echo c > "$d/__pycache__/a.pyc"; echo draft > "$d/notes/n.txt"
+#   a directory whose name only CONTAINS a cache name is not a cache
+mkwt wtcachelike -b fix/cl .claude/worktrees/wf_cl; wtcommit wtcachelike .claude/worktrees/wf_cl fix/cl .gitignore "$IGN"
+d="$(cw wtcachelike)/.claude/worktrees/wf_cl"; mkdir -p "$d/pycache-notes"; echo draft > "$d/pycache-notes/n.txt"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 C run: rc $rc $(head -3 "$T/out/err")"
+goes $W/wtcache
+kept_as $W/wtcachenote "ignored"
+kept_as $W/wtcachelike "ignored"
+
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]
