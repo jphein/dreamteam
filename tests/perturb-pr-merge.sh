@@ -56,12 +56,18 @@ M = {
  "M34 empty list answer accepted":      (G, '    && [ -n "$list" ] \\\n', ''),
  "M35 list answer's shape unchecked":   (G, 'then "page", (.[] | [.number, .base.ref] | @tsv) else error("unexpected pulls answer") end', 'then "page", (.[] | [.number, .base.ref] | @tsv) else "page" end'),
  "M36 kept branch exits 0":             (G, '    XRC=5\n', ''),
- "M37 retargeted to a literal main":    (G, '-f "base=$base" --jq \'.base.ref\'', '-f "base=main" --jq \'.base.ref\''),
+ "M37 retargeted to a literal main":    (G, 'pulls/$n" -f "base=$base" --jq \'.base.ref\'', 'pulls/$n" -f "base=main" --jq \'.base.ref\''),
  "M38 cascade calls it a failed merge": ("scripts/cascade.sh", 'if [ "$mrc" -eq 5 ]; then', 'if false; then'),
  # Flow 343a0ea8 (2026-12-25): on a sensitive PR, --gated-sha needs --gate-rc 0 --suite (the full-suite line)
  "M39 sensitive --gated-sha alone merges": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if false; then'),
  "M40 every --gated-sha needs the suite":  (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ "$HAS_SUITE" != 1 ]; then'),
  "M41 the suite flag not required":        (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && false; then'),
+ # friction line 1288 (car-coop#28): a stale changed_files is refreshed once, by a PATCH of the base to itself
+ "M42 the refresh PATCH dropped":          (G, 'now=$("$GH" api -X PATCH "repos/$repo/pulls/$pr" -f "base=$base" --jq \'.base.ref\' 2>/dev/null) || now=""\n  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh', 'now=$base\n  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh'),
+ "M43 head not re-read across refresh":    (G, '[ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh', 'true || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh'),
+ "M44 a dry run refreshes too":            (G, 'if [ "$DRY" -eq 1 ]; then\n    echo "NOT MERGED: $repo#$pr says', 'if false; then\n    echo "NOT MERGED: $repo#$pr says'),
+ "M45 any failed read refreshes":          (G, 'if ! [[ "$cmp_n" =~ ^[0-9]+$ ]] || [ "$cmp_n" = "$nchanged" ]; then', 'if false; then'),
+ "M46 no validated read after refresh":    (G, '  read_files || { echo "NOT MERGED: still not', '  true || { echo "NOT MERGED: still not'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
@@ -99,6 +105,10 @@ if [ "$RC" -ne 0 ]; then echo "BASELINE: FAILED (rc $RC); no mutant can be judge
 echo "BASELINE: $(printf '%s\n' "$OUT" | grep -E '^SUMMARY|pr-merge-stamp:' | tr '\n' ' ')"
 red=0 problems=0 n=0
 names="$(python3 -B "$WORK/apply.py" --list)" && [ -n "$names" ] || { echo "MUTANT LIST: unreadable or empty; nothing was judged"; exit 2; }
+# PERTURB_ONLY=<ERE> reruns only the mutants whose name matches (the whole list takes ~25 min on a loaded host)
+if [ -n "${PERTURB_ONLY:-}" ]; then
+  names="$(grep -E -- "$PERTURB_ONLY" <<<"$names")" || { echo "PERTURB_ONLY: no mutant matches '$PERTURB_ONLY'; nothing was judged"; exit 2; }
+fi
 while IFS= read -r name; do
   n=$((n+1)); mk
   why="$(python3 -B "$WORK/apply.py" "$WORK/t" "$name")"; arc=$?

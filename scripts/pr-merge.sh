@@ -167,10 +167,15 @@ SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)t
 # metadata read and this read cannot show another revision; the compare endpoint lists at most 300 files). Above 300 the PR files endpoint
 # is the only complete list (3000 cap), and the head is re-read afterwards and must not have moved. Over 3000, or any unreadable answer,
 # refuses (xreview #457 r1-r3).
+read_nchanged() {
 nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
+}
+# read_files: sets $files, or returns 1 when the compare (up to 300 files) is not a file array of exactly $nchanged
+# named files; the caller decides. Over 300 it refuses by itself, as before.
+read_files() {
 if [ "$nchanged" -le 300 ]; then
   # ONE request, validated and read by one jq program (xreview #585 r1+r2). The compare endpoint lists the whole
   # diff (at most 300 files) on its first page; --paginate pages the COMMITS, and a later page carries no .files
@@ -179,12 +184,38 @@ if [ "$nchanged" -le 300 ]; then
   # non-empty string filename (and previous_filename, when present, a non-empty string); any other shape is a jq
   # error and refuses. A probe and a second read would be two answers: the one validated must be the one used.
   files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)" >&2; exit 3; }
+    || return 1
 else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
     || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
   head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
   [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
+fi
+}
+# A STALE COUNT (friction line 1288, car-coop#28 2026-12-26): a PR stacked on another keeps the changed_files of its old
+# base after that one merges (68 there, while the compare by sha listed 29), so a stamped PR was refused. When the
+# validated read fails, the compare's own count is asked for; only a readable count that differs from changed_files
+# leads to ONE refresh: a PATCH of the PR's base to the base it already has, which makes GitHub count again (measured on
+# #28). Then the head must not have moved, changed_files is read again and the same validated read runs once more; any
+# failure there refuses as before. The count probe only decides whether to refresh: the list judged is still the one
+# the validating read returned. A dry run writes nothing: it refuses and names the refresh command.
+read_nchanged
+if ! read_files; then
+  cmp_n=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq '.files | if type == "array" then length else error("no file array") end' 2>/dev/null) || cmp_n=""
+  if ! [[ "$cmp_n" =~ ^[0-9]+$ ]] || [ "$cmp_n" = "$nchanged" ]; then
+    echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)" >&2; exit 3
+  fi
+  refresh="gh api -X PATCH repos/$repo/pulls/$pr -f base=$base"
+  if [ "$DRY" -eq 1 ]; then
+    echo "NOT MERGED: $repo#$pr says $nchanged changed files, the compare of ${headsha:0:8} lists $cmp_n: GitHub's count looks stale (a stacked PR whose base merged). A real run refreshes it once; by hand: $refresh" >&2; exit 3
+  fi
+  echo "file count: $repo#$pr says $nchanged changed files, the compare of ${headsha:0:8} lists $cmp_n; refreshing the PR (PATCH base=$base, the base it has) and reading again"
+  now=$("$GH" api -X PATCH "repos/$repo/pulls/$pr" -f "base=$base" --jq '.base.ref' 2>/dev/null) || now=""
+  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh $repo#$pr ($refresh); the stamp gate fails closed" >&2; exit 3; }
+  head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
+  [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh (fails closed)" >&2; exit 3; }
+  read_nchanged
+  read_files || { echo "NOT MERGED: still not a complete file list of $repo#$pr at ${headsha:0:8} after a refresh (changed_files now $nchanged; the stamp gate fails closed)" >&2; exit 3; }
 fi
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 # Flow 343a0ea8 (a guard PR, 2026-12-25 03:24): the stamp's condition was the full suite's line at the head, and the
