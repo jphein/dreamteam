@@ -78,12 +78,24 @@ run --gate-rc 7=1 --suite "7=make check" o/r 7
 [ "$rc" = 2 ] && ! api_calls && ok "a failing local gate (--gate-rc 7=1) never merges: usage error before any API call" \
   || bad "rc 1 [$rc]"
 
-for b in "--gate-rc 7" "--gate-rc =0" "--gate-rc x=0" "--gate-rc 07=0" "--suite 7=" "--suite 7=   " "--suite 7=-x" "--suite 7=again" "--ran-on 7=-x"; do
-  read -r f v <<<"$b"
-  run --gate-rc 7=0 --suite "7=make check" "$f" "$v" o/r 7
-  [ "$rc" = 2 ] && ! api_calls || bad "malformed '$b' [$rc]"
-done
-ok "malformed or repeated pass-through values are usage errors before any API call"
+# each value is given once and its other half is good, so only that value's own check can refuse it
+G=(--gate-rc 7=0) U=(--suite "7=make check")
+refused(){ local why=$1; shift; run "$@" o/r 7; [ "$rc" = 2 ] && ! api_calls && ok "refused before any API call: $why" || bad "$why [$rc]"; }
+refused "--gate-rc with no =" "${U[@]}" --gate-rc 7
+refused "--gate-rc with no PR" "${U[@]}" "${G[@]}" --gate-rc =0
+refused "--gate-rc with a PR that is not a number" "${U[@]}" "${G[@]}" --gate-rc x=0
+refused "--gate-rc with a leading zero" "${U[@]}" "${G[@]}" --gate-rc 07=0
+refused "--gate-rc with no value" "${U[@]}" --gate-rc 7=
+refused "--gate-rc with a word" "${U[@]}" --gate-rc 7=ok
+refused "--suite with no =" "${G[@]}" --suite 7
+refused "--suite empty" "${G[@]}" --suite 7=
+refused "--suite blank" "${G[@]}" --suite "7=   "
+refused "--suite that is a flag" "${G[@]}" --suite 7=-x
+refused "--suite of two lines" "${G[@]}" --suite $'7=make\ncheck'
+refused "--ran-on that is not a host name" "${G[@]}" "${U[@]}" --ran-on 7=-x
+refused "--gate-rc twice" "${U[@]}" "${G[@]}" "${G[@]}"
+refused "--suite twice" "${G[@]}" "${U[@]}" --suite 7=again
+refused "--ran-on twice" "${G[@]}" "${U[@]}" --ran-on 7=a --ran-on 7=b
 
 printf 'src/app.py\n' > "$t/files"                                   # an ordinary path
 run o/r 7

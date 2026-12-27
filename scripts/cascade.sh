@@ -91,7 +91,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --gate-rc)       [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
                      [ -z "${LG_RC[$KV_PR]+x}" ] || usage                       # once per PR
-                     case "$KV_VAL" in ''|*[!0-9]*) usage ;; esac
                      [ "$KV_VAL" = 0 ] || { echo "cascade: --gate-rc $KV_PR=$KV_VAL is not a pass; a failing local gate does not merge" >&2; exit 2; }
                      LG_RC[$KV_PR]=0 ;;
     --suite)         [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
