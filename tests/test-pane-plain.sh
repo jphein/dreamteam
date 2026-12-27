@@ -335,6 +335,8 @@ is "501 r1 #2 control: nine output lines under a completion line in the window: 
 # xreview 501 r1 #3: a completion is PAST tense; a present-progressive line above a live spinner is not one
 is "501 r1 #3: '● Searching for 3 matches' above a live spinner is busy" "$(busyw "$(printf '✻ Thinking… (12s)\n● Searching for 3 matches\n%s\nctx 50%%' "$(boxed '❯ ')")")" "busy"
 is "501 r1 #3: any word + 'for <digit>' is no completion ('● Ran for 3 minutes'): the live spinner above wins" "$(busyw "$(printf '✻ Thinking… (12s)\n● Ran for 3 minutes\n%s' "$(boxed '❯ ')")")" "busy"
+is "--busy with PR 502: a frame holding only a sent echo has no input box: none" "$(busyw "$(printf '● out\n%s\n  ctx 50%%' "$(boxed "$SENT")")")" "none"
+is "--busy with PR 502 control: the live box under an echo in its frame is still read: idle" "$(busyw "$(printf '● out\n%s\n  ctx 50%%' "$ECHOABOVE")")" "idle"
 is "501 r1 #3 control: an accented past-tense completion ('✻ Sautéed for 1m 2s') is idle" "$(busyw "$(printf '● out\n✻ Sautéed for 1m 2s\n%s' "$(boxed '❯ ')")")" "idle"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]
