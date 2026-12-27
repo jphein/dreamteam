@@ -164,6 +164,12 @@ CHECK_LINE_JSON=1 CHECK_LINE_ITEMS="$TMP/bad.tsv" check_line demo-check warn "2 
 rm -rf "$TMP/checks"; CHECK_LINE_JSON=1 check_line demo-check ok same n >/dev/null; before=$(cat "$J"); check_line demo-check ok same n >/dev/null
 [ "$(cat "$J")" = "$before" ] && [ "$(jq -r .line "$J")" = "$(cat "$L")" ] && grep -q "No freshness rule" "$ROOT/docs/CHECKS.md" && ! grep -q "Reader's rule" "$ROOT/docs/CHECKS.md" \
   && ok "known limit: a same-text run without the switch leaves the older sidecar; the docs state no freshness rule" || bad "freshness limit not as documented"
+# stdout is the line byte for byte, whatever the shell's echo does: under xpg_echo, echo decodes \x1b and \x0a that a
+# caller escaped on purpose (dreamteam#640 r2); both the published and the refused paths print with printf
+out=$(shopt -s xpg_echo; check_line demo-check ok 'a\x1bb \x0a c' n); [ "$out" = "$(cat "$L")" ] && [[ "$out" == *'a\x1bb \x0a c'* ]] \
+  && ok "under xpg_echo stdout keeps a fact's \\x escapes, equal to the published line" || bad "xpg_echo decoded stdout: $(printf '%q' "$out")"
+out=$(shopt -s xpg_echo; check_line BAD ok 'a\x1bb' n 2>/dev/null); [[ "$out" == *'a\x1bb'* ]] && [[ "$out" != *$'\e'* ]] \
+  && ok "under xpg_echo a refused name's stdout keeps the escapes too" || bad "xpg_echo decoded the refused line: $(printf '%q' "$out")"
 
 echo "─────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
