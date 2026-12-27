@@ -25,9 +25,9 @@
 # dedupes too, but this script kills it right after the first line, sometimes before it
 # saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
 # 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
-# "Identical" ignores DURATIONS (12-19 09:5x: the quota-resume warn line counts down, "tried 3 min ago, next try in
-# 7 min", so no two of its lines matched and it woke the lead every 2 min for one unchanged state): before hashing,
-# every number followed by a time unit (s, sec, second, m, min, minute, h, hr, hour; plurals; a space or none) becomes
+# For a [check-fail] line, "identical" ignores DURATIONS (12-19 09:5x: the quota-resume warn line counts down, "tried
+# 3 min ago, next try in 7 min", so no two of its lines matched and it woke the lead every 2 min for one unchanged
+# state): before hashing, every number followed by a time unit (s, sec, second, m, min, minute, h, hr, hour; plurals; a space or none) becomes
 # one token. Every other number still counts: "1 of 2 lanes" and "2 of 2 lanes" are two lines.
 # When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
 # AGENTS PANES (Sen 12-25 20:40): sen-sweep's "[sweep] pane <lane>/agents %N: ctx N% (not the lane's own pane %M: no
@@ -88,10 +88,13 @@ seen_recently() {
   case "$key" in
     "[sweep] "*) key=$(printf '%s' "$key" | sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/') ;;
   esac
-  # Every source (friction 12-19 09:53): a DURATION in the key, a number followed by a time unit (s, sec, second, m, min,
-  # minute, h, hr, hour; plurals; a space or none), becomes one token, so a countdown ("tried 3 min ago, next try in
-  # 7 min") makes no new key. Every other number still counts: "1 of 2 lanes" and "2 of 2 lanes" are two lines.
-  key=$(printf '%s' "$key" | sed -E 's/[0-9]+ ?(seconds?|secs?|minutes?|mins?|hours?|hrs?|[smh])\b/<dur>/g')
+  # A [check-fail] line (friction 12-19 09:53): a DURATION in its key, a number followed by a time unit (s, sec, second,
+  # m, min, minute, h, hr, hour; plurals; a space or none), becomes one token, so the quota-resume countdown ("tried 3 min
+  # ago, next try in 7 min") makes no new key. Every other number still counts ("1 of 2 lanes", "2 of 2 lanes"), and
+  # another source's age or countdown is still a new line (an agent-mail wait, typed text: the [sweep] scope above).
+  case "$key" in
+    "[check-fail] "*) key=$(printf '%s' "$key" | sed -E 's/[0-9]+ ?(seconds?|secs?|minutes?|mins?|hours?|hrs?|[smh])\b/<dur>/g') ;;
+  esac
   h=$(printf '%s' "$key" | sha256sum | cut -c1-32)
   now=$(date +%s)
   if [ -r "$SEEN" ]; then
