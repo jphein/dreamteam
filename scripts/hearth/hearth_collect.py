@@ -7,10 +7,13 @@ holder files. It types nothing and writes nothing.
 
   lanes  one per tmux session that runs Claude Code (its first pane whose command is `claude` or a version number):
          name (the raven id: --map SESSION=ID:MAILBOX from the registry, else ALIASES, else the session), pane, model, ctx_pct, state, the last 8
-         plain lines (scripts/lib/pane_plain.py), raven_last (the mailbox's newest line), redactions
+         plain lines (scripts/lib/pane_plain.py), raven_last (the mailbox's newest line: its sender and time only), redactions
   gate   every heavy-run unit on this host: lane, unit, since, class, holding
 
-Redaction (contract "Redaction"): every pane line and every mailbox text goes through gitleaks 8.30.1's rules
+Mail words never leave the host (Sen 12-26 18:3x: "sender and time only, no raven text on a page without a login;
+redaction is not a login"): raven_last is {at, from}; the mailbox line's text is not read into the output.
+
+Redaction (contract "Redaction"): every pane line goes through gitleaks 8.30.1's rules
 (`gitleaks stdin`), each finding's secret replaced by [redacted]. When the pass cannot run or its report cannot be
 read, no line is judged: every line is dropped and `redaction_error` says why.
 
@@ -34,10 +37,13 @@ import pane_plain  # noqa: E402  (the one reader of a capture: a faint suggestio
 ALIASES = {"spire": "sen"}               # session name -> raven agent name, beside the builder's --map
 MAX_LINES = 8
 MAX_LINE = 240
-MAX_RAVEN = 160
 REDACTED = "[redacted]"
 WALL = re.compile(r"usage limit|limit reached|Continuing automatically|429|temporarily limiting|Resend your message",
                   re.I)
+# A wall under the input frame (Claude Code's "⚠ Usage limit reached … Continuing automatically"). With an agent team the
+# teammate list sits below it, so it is never in the last 3 lines (e059705e). Phrases only: the status line's numbers
+# ("8429MiB free") can hold WALL's "429".
+FOOT_WALL = pane_plain.FOOT_WALL   # one definition: the sweep and Hearth read a wall the same way (oracle dt766 r2 #3)
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 CTX = re.compile(r"\bctx (\d{1,3})%")
 MODEL = re.compile(r"\b(Opus|Sonnet|Haiku|Fable|Mythos) (\d+(?:\.\d+)?)\b")
@@ -89,11 +95,26 @@ def classify(capture: str, plain_lines):
         b = "unknown"
     if b == "busy":
         return "busy"
-    if any(WALL.search(ln) for ln in nonempty[-3:]):
+    if any(WALL.search(ln) for ln in nonempty[-3:]) or wall_under_frame(capture):
         return "walled"
     if b == "idle":
         return "idle"
     return "unknown"
+
+
+def wall_under_frame(capture: str) -> bool:
+    try:
+        raws = capture.split("\n")
+        wholes = [pane_plain.split_line_plain(r) for r in raws]
+        box = pane_plain.box_index(wholes)
+        if box is None:
+            box = pane_plain.hint_box(raws, wholes)
+        if box is None:
+            return False
+        bottom = min((i for i, w in enumerate(wholes) if i > box and pane_plain.RULE.match(w)), default=box)
+        return any(FOOT_WALL.search(w) for w in wholes[bottom + 1:])
+    except Exception:
+        return False
 
 
 def status_bits(plain_lines):
@@ -241,9 +262,7 @@ def collect(host: str, want_lanes: bool, names=None) -> dict:
                     texts.append(ln)
             mail = last_mail(mailbox)
             if mail:
-                lane["raven_last"] = {"at": mail["at"], "from": mail["from"], "text": None}
-                where.append((len(lanes), "raven"))
-                texts.append(mail["text"])
+                lane["raven_last"] = {"at": mail["at"], "from": mail["from"]}     # never its words (Sen 12-26)
             lanes.append(lane)
     judged, n, rerr = redact(texts)
     counts = [0] * len(lanes)
@@ -252,14 +271,9 @@ def collect(host: str, want_lanes: bool, names=None) -> dict:
             continue
         hits = out.count(REDACTED) - orig.count(REDACTED)
         counts[i] += max(0, hits)
-        if kind == "line":
-            lanes[i]["lines"].append(out)
-        else:
-            lanes[i]["raven_last"]["text"] = out[:MAX_RAVEN]
+        lanes[i]["lines"].append(out)
     for i, lane in enumerate(lanes):
         lane["redactions"] = counts[i]
-        if lane["raven_last"] and lane["raven_last"]["text"] is None:
-            lane["raven_last"] = None
     units, gerr = gate_units()
     return {"host": host, "sampled_at": now, "lanes": lanes, "gate": units,
             "errors": [e for e in (rerr, gerr) if e], "redactions": n}
