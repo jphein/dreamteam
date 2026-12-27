@@ -62,6 +62,10 @@ M = {
  "M39 sensitive --gated-sha alone merges": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if false; then'),
  "M40 every --gated-sha needs the suite":  (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ "$HAS_SUITE" != 1 ]; then'),
  "M41 the suite flag not required":        (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && false; then'),
+ # Flow 08af72fa (2026-12-27): on a sensitive PR the suite line counts for the head it ran on only
+ "M42 a suite line for another head passes": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if false; then'),
+ "M43 every moved head refused":             (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" != "$headsha" ]; then'),
+ "M44 a dry run lets it pass":               (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ] && [ "$DRY" -eq 0 ]; then'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
