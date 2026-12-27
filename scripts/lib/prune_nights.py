@@ -84,6 +84,10 @@ not on the remote any more); a clone whose history was amended or rebased (the r
 Ignored files (build output) in the clone's own tree are not looked at: these are the nightly's own fresh clones.
 In a linked worktree any ignored file keeps the clone (5b), except one under a tool-cache directory (REGENERABLE:
 __pycache__, .pytest_cache, .ruff_cache, .mypy_cache, .hypothesis, .venv, node_modules), which the next run rebuilds.
+Such a cache counts only as a DIRECTORY (an ignored regular file named `.venv` is somebody's file), and only when it
+holds no `.git` anywhere below it (pip -e checks a repository out under .venv/src, perhaps with unpushed commits) and
+nothing at its top that its tool does not write there (CACHE_LAYOUT: a hand-made .venv/NOTES.md keeps the clone).
+Below the top of a cache only a `.git` is looked for: a hand-made file deep inside a package is not seen.
 A limit of rule 5b, stated plainly: it judges the worktrees as they are during the second judgment. Between that
 judgment and the rename into the quarantine nothing is locked (nothing in the fleet locks a clone or its worktrees),
 so a file a short-lived writer creates in an internal worktree there, or a `git worktree add` that links a new
@@ -473,13 +477,74 @@ REGENERABLE = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_c
                          "node_modules"})
 
 
-def regenerable(entry):
-    return any(part in REGENERABLE for part in entry.rstrip("/").split("/"))
+def cache_dir(entry):
+    """The tool-cache directory an ignored status entry is in (its path in the work tree), or None. A component
+    counts only as a DIRECTORY (#762 r1 row 1): git ends a directory's entry with "/", and every component before
+    the last is one; a last component without "/" is a file, which may be the only copy of someone's notes."""
+    parts = entry.rstrip("/").split("/")
+    for i in range(len(parts) if entry.endswith("/") else len(parts) - 1):
+        if parts[i] in REGENERABLE:
+            return "/".join(parts[:i + 1])
+    return None
 
 
-def tree_clean(path, *pre, ignored=False):
+VERSION_DIR = re.compile(r"^[0-9]+(\.[0-9]+)*$").match
+# What each tool writes at the top of its cache directory (#762 r1 row 2): (names allowed for a file or symlink there,
+# test for a directory's name there). None: only *.pyc / *.pyo files. Any other name keeps the clone.
+CACHE_LAYOUT = {
+    "__pycache__": (None, lambda n: False),
+    ".pytest_cache": ({"README.md", "CACHEDIR.TAG", ".gitignore"}, {"v"}.__contains__),
+    ".ruff_cache": ({"CACHEDIR.TAG", ".gitignore"}, VERSION_DIR),
+    ".mypy_cache": ({"CACHEDIR.TAG", ".gitignore", "missing_stubs"}, VERSION_DIR),
+    ".hypothesis": ({".gitignore"}, lambda n: True),
+    ".venv": ({"pyvenv.cfg", ".gitignore", "CACHEDIR.TAG", ".lock", "lib64"},
+              {"bin", "Scripts", "lib", "lib64", "Lib", "include", "Include", "share", "etc"}.__contains__),
+    "node_modules": ({".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml"}, lambda n: True),
+}
+CACHE_WALK_MAX = 500000   # entries looked at below one cache before it counts as too large to check (it keeps)
+
+
+def cache_alien(wt_fd, rel):
+    """None when the tool-cache directory <rel> under the held work tree holds only its tool's output, else why the
+    clone stays (#762 r1 row 2). Every component is opened without following a link; nothing is followed below."""
+    fd, why = open_below(wt_fd, rel)
+    if why:
+        return "a cache directory that could not be opened"
+    try:
+        errors, seen = [], 0
+        for _top, dirs, fls, _dfd in os.fwalk(".", dir_fd=fd, follow_symlinks=False, onerror=errors.append):
+            if ".git" in dirs or ".git" in fls:
+                return "a git repository inside a cache directory (it may hold unpushed commits)"
+            seen += len(dirs) + len(fls)
+            if seen > CACHE_WALK_MAX:
+                return "a cache directory too large to check"
+        if errors:
+            return "a cache directory that could not be read whole"
+        files, dir_ok = CACHE_LAYOUT[rel.rsplit("/", 1)[-1]]
+        names = os.listdir(fd)
+        if rel.rsplit("/", 1)[-1] == ".venv" and "pyvenv.cfg" not in names:
+            return "a cache directory holding what its tool does not write (a .venv without pyvenv.cfg)"
+        for n in names:
+            m = os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(m):
+                good = dir_ok(n)
+            elif stat.S_ISREG(m) or stat.S_ISLNK(m):
+                good = n.endswith((".pyc", ".pyo")) if files is None else n in files
+            else:
+                good = False
+            if not good:
+                return "a cache directory holding what its tool does not write (it may be the only copy)"
+        return None
+    except OSError:
+        return "a cache directory that could not be read whole"
+    finally:
+        os.close(fd)
+
+
+def tree_clean(path, *pre, ignored=False, wt_fd=None):
     """Rule 5's tree checks for one work tree, None or why not. `pre`: git options naming a linked worktree.
-    `ignored`: an ignored file counts too (a linked worktree, rule 5b)."""
+    `ignored`: an ignored file counts too (a linked worktree, rule 5b), unless it is in a tool cache that `wt_fd`
+    (the held work tree) shows holds only its tool's output."""
     # BEFORE status: the index, read without touching the work tree. A gitlink (mode 160000) is a submodule; a
     # populated one has its OWN .git and config, which this tool has not read, and `status` would recurse into it
     # and could run a filter defined there. So a clone with any gitlink is not selected, and status never sees one.
@@ -496,8 +561,13 @@ def tree_clean(path, *pre, ignored=False):
     entries = [e for e in out.split("\0") if e]
     if any(not e.startswith("!! ") for e in entries):
         return "uncommitted or untracked files"
-    if any(not regenerable(e[3:]) for e in entries):
+    caches = {cache_dir(e[3:]) for e in entries}
+    if None in caches or (caches and wt_fd is None):
         return "ignored files (in a worktree they may be the only copy of its work)"
+    for c in sorted(caches):
+        why = cache_alien(wt_fd, c)
+        if why:
+            return f"ignored files: {why}"
     rc, out = git(path, *pre, "ls-files", "-v", "-z")
     if rc != 0:
         return "git could not list the index"
@@ -570,7 +640,8 @@ def worktree_clean(path, clone_fd, home, i, ent, rel, wt_fd):
             return "git could not compare a worktree's HEAD with the remote"
         if int(out.strip()) != 0:
             return "a worktree detached on a commit no remote branch holds"
-    why = tree_clean(path, f"--git-dir={ent}", f"--work-tree=/proc/{os.getpid()}/fd/{wt_fd}", ignored=True)
+    why = tree_clean(path, f"--git-dir={ent}", f"--work-tree=/proc/{os.getpid()}/fd/{wt_fd}", ignored=True,
+                     wt_fd=wt_fd)
     if why:
         return f"a worktree ({rel[:80]}): {why}" if re.match(r"^[A-Za-z0-9._/-]+$", rel[:80]) else f"a worktree: {why}"
     # the path walked again: it must still lead, without a link, to the directory that was read
