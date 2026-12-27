@@ -127,6 +127,34 @@ is "failed pass: still no raven words" "$(q '[sorted(l["raven_last"] or []) for 
 is "failed pass: named in errors" "$(q 'd["errors"][0].startswith("redaction pass failed")')" "True"
 OUT=$(HEARTH_GITLEAKS="echo not-json" collect)
 is "an unreadable report drops the lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+# The pass writes its report to stdout and prints "[]" when it finds nothing, so an exit 0 with NO output (a wrong
+# binary, a wrapper that swallowed it) is a pass that did not report: fail closed, never "no findings".
+OUT=$(HEARTH_GITLEAKS=true collect)
+case "$OUT" in *"$TOKEN"*) bad "an empty report let the token through" ;; *) ok ;; esac
+is "empty report: no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+is "empty report: named in errors" "$(q '"empty report" in (d["errors"] or [""])[0]')" "True"
+# A finding whose secret is not on its stated StartLine..EndLine (gitleaks numbers stdin lines from 1, as the
+# collector joins them) cannot be redacted where it says: fail closed, never skip it. The stand-in reports the token one
+# line below where it is (past the last line, too).
+cat > "$T/bin/gitleaks-offline" <<EOF
+#!/bin/bash
+exec awk -v t="$TOKEN" 'BEGIN { printf "[" } index(\$0, t) { printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR + 1, NR + 1 } END { print "]" }'
+EOF
+chmod +x "$T/bin/gitleaks-offline"
+OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-offline" collect)
+case "$OUT" in *"$TOKEN"*) bad "a finding off its stated line let the token through" ;; *) ok ;; esac
+is "finding off its line: no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+is "finding off its line: named in errors" "$(q '"not on its stated line" in (d["errors"] or [""])[0]')" "True"
+# Two findings on one secret (two rules): the second is judged against the line as read, not after the first redacted
+# it, so a working pass is not taken for an off-line one.
+cat > "$T/bin/gitleaks-twice" <<EOF
+#!/bin/bash
+exec awk -v t="$TOKEN" 'BEGIN { printf "[" } index(\$0, t) { for (k = 0; k < 2; k++) printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR, NR } END { print "]" }'
+EOF
+chmod +x "$T/bin/gitleaks-twice"
+OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-twice" collect)
+is "two findings on one secret: no error" "$(q 'd["errors"]')" "[]"
+is "two findings on one secret: the line keeps its words around [redacted]" "$(q '[l for l in d["lanes"][0]["lines"] if "GH_TOKEN" in l][0]')" "  ran: export GH_TOKEN=[redacted]"
 
 # --- gate: unit names, class from ExecStart, holding = the holder's pid is in that unit's cgroup
 U1=heavy-run-lane-a-1797973459-1187009.service; U2=heavy-run-lane-a-1797973500-1190000.service
