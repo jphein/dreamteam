@@ -52,7 +52,7 @@ L="$T/lock"; H="$T/lock.holder"
 unset AGENT_MAIL_FROM ASK_WHO
 unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it where it means to
 # one slot, whatever host runs the suite: the gate hosts default to two (tests/test-heavy-run-capacity.sh covers slots)
-unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD; export HEAVY_RUN_SLOTS=1
+unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_LANE_CAP; export HEAVY_RUN_SLOTS=1   # a gate submitter's lane cap (cap 1 serial gates) reaches the suite through the unit; the order rows assume the default
 export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run-capacity.sh's; here the host's memory never decides
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
