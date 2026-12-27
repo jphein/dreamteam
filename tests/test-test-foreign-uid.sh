@@ -86,11 +86,18 @@ refused "hold: too few" "hold takes nobody" hold nobody "$U"
 refused "release as root" "nobody's processes only" release root "$U"
 refused "release: a bad UUID" "a UUID is lower-case" release nobody 'lw-other.*'
 refused "release: too many" "release takes nobody and a UUID" release nobody "$U" extra
-: > "$T/d/f"
-refused "chown-test nobody with --mode" "chown-test is 'nobody PATH' or 'root PATH --mode 666'" chown-test nobody "$T/d/f" --mode 666
-refused "chown-test root without --mode" "chown-test root takes --mode 666" chown-test root "$T/d/f"
-refused "chown-test root --mode 644" "chown-test is" chown-test root "$T/d/f" --mode 644
-refused "chown-test root --mode 4666" "chown-test is" chown-test root "$T/d/f" --mode 4666
+: > "$T/d/f"; chmod 644 "$T/d/f"   # no group or other write (a umask of 002 would leave 664)
+refused "chown-test nobody with --mode" "chown-test is 'nobody PATH' or 'root PATH --mode 644|600'" chown-test nobody "$T/d/f" --mode 644
+refused "chown-test root without --mode" "chown-test root takes --mode 644 or 600" chown-test root "$T/d/f"
+# r2 item 1: no mode with group or other write. With fs.protected_hardlinks=1 a user links only a file they own or can read
+# AND write, so a root-owned 644 or 600 file can be linked by no one else once the tool is done; a 666 one by anyone
+refused "chown-test root --mode 666 (others could link the root-owned file)" "no group or other write" chown-test root "$T/d/f" --mode 666
+refused "chown-test root --mode 664" "no group or other write" chown-test root "$T/d/f" --mode 664
+refused "chown-test root --mode 0644 (a leading zero)" "no group or other write" chown-test root "$T/d/f" --mode 0644
+refused "chown-test root --mode 4666" "no group or other write" chown-test root "$T/d/f" --mode 4666
+chmod 666 "$T/d/f"
+refused "chown-test nobody on a file others can write (they could link it once it is nobody's)" "writable by group or others" chown-test nobody "$T/d/f"
+chmod 644 "$T/d/f"
 refused "chown-test: another account" "nobody or root, not 'daemon'" chown-test daemon "$T/d/f"
 CALLER=0 refused "chown-test: SUDO_UID 0" "SUDO_UID" chown-test nobody "$T/d/f"
 CALLER=abc refused "chown-test: SUDO_UID not a number" "SUDO_UID" chown-test nobody "$T/d/f"
@@ -145,22 +152,24 @@ else echo "note: no regular file of another user in /tmp here; the SUDO_UID row 
 # directory owner's), and a nobody-owned one passes for any 65534 process: a name the caller planted would then be opened
 refused "/tmp: a file directly in /tmp (root's sticky directory)" "directory is not the caller's own" chown-test nobody "$TT"
 refused "/var/tmp: a file directly in /var/tmp" "directory is not the caller's own" chown-test nobody "$VT"
-refused "/tmp: root --mode 666 on a file directly in /tmp" "directory is not the caller's own" chown-test root "$TT" --mode 666
+refused "/tmp: root --mode 644 on a file directly in /tmp" "directory is not the caller's own" chown-test root "$TT" --mode 644
 TD=$(mktemp -d /tmp/test-foreign-uid-d.XXXXXX); VD=$(mktemp -d /var/tmp/test-foreign-uid-d.XXXXXX)
-: > "$TD/f"; : > "$VD/f"
+: > "$TD/f"; : > "$VD/f"; chmod 644 "$TD/f" "$VD/f"
 mkdir -m 770 "$TD/gw"; chmod 770 "$TD/gw"; : > "$TD/gw/f"
 mkdir "$TD/ow"; chmod 1777 "$TD/ow"; : > "$TD/ow/f"
 refused "a file in a private directory that its group can write" "others can write it" chown-test nobody "$TD/gw/f"
-refused "a file in a sticky directory of the caller's that anyone can write" "others can write it" chown-test root "$TD/ow/f" --mode 666
+refused "a file in a sticky directory of the caller's that anyone can write" "others can write it" chown-test root "$TD/ow/f" --mode 644
 # --- chown-test reaches fchown for a PATH it may change (a non-root caller then gets EPERM; nothing else runs)
 for p in "$T/d/f" "$VD/f" "$TD/f"; do
   reset; out=$(SUDO_UID=$ME "$TOOL" chown-test nobody "$p" 2>&1); rc=$?
   [ "$rc" = 1 ] && grep -q '^test-foreign-uid: chown-test failed: Operation not permitted$' <<<"$out" && [ "$(stat -c %u "$p")" = "$ME" ] \
     && ok "chown-test nobody ${p%%/test-foreign-uid*}/…: every check passes and it reaches fchown" || bad "chown-test nobody $p: rc=$rc $out"
 done
-m0=$(stat -c %a "$T/d/f"); reset; out=$(SUDO_UID=$ME "$TOOL" chown-test root "$T/d/f" --mode 666 2>&1); rc=$?
+for md in 644 600; do
+m0=$(stat -c %a "$T/d/f"); reset; out=$(SUDO_UID=$ME "$TOOL" chown-test root "$T/d/f" --mode $md 2>&1); rc=$?
 [ "$rc" = 1 ] && grep -q 'chown-test failed: Operation not permitted' <<<"$out" && [ "$(stat -c %a "$T/d/f")" = "$m0" ] \
-  && ok "chown-test root --mode 666: reaches fchown, and the mode is not changed when the chown fails" || bad "chown-test root: rc=$rc $out mode $(stat -c %a "$T/d/f")"
+  && ok "chown-test root --mode $md: reaches fchown, and the mode is not changed when the chown fails" || bad "chown-test root --mode $md: rc=$rc $out mode $(stat -c %a "$T/d/f")"
+done
 # --- probe
 reset; out=$("$TOOL" probe nobody 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$out" = "$ME" ] && [ "$(cat "$T/setpriv.log")" = "--reuid=65534 --regid=65534 --clear-groups --no-new-privs -- /usr/bin/id -u" ] \
