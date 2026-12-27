@@ -255,7 +255,7 @@ else
   fact="$ahead of $repos repos ahead for a day or more"
   if [ "$ahead" -gt 0 ]; then
     # the oldest: smallest epoch among the `ahead` rows
-    IFS=$'\t' read -r _ opath _ oepoch < <(grep $'^ahead\t' "$listf" | sort -t $'\t' -k4,4n | head -n 1)
+    IFS=$'\t' read -r _ opath _ oepoch < <(grep $'^ahead\t' "$listf" | sort -t $'\t' -k4,4n | sed -n 1p)
     fact="$fact (oldest: $(basename -- "$opath"), $(( (now - oepoch) / 86400 )) d)"
   fi
   fact="$fact, $noremote without a remote"
