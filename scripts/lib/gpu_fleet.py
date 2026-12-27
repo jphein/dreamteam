@@ -535,7 +535,7 @@ def resolve_index(fleet: dict, card: str, p: dict | None = None) -> tuple[int, d
     p = probe(fleet, c["host"]) if p is None else p
     if not p.get("reachable") or not p.get("gpus"):
         return c["index"], p
-    idx = p.get("pci_to_idx", {}).get(c["pci"].lower())
+    idx = p.get("pci_to_idx", {}).get(short_pci(c["pci"]))   # a fleet pci with a domain matches too (dt#803 r1)
     if idx is None:
         raise Refused(f"{card}: nvidia-smi on {c['host']} lists no GPU at {c['pci']} (off the bus? mark it in fleet.json; "
                       f"inventory --check {c['host']} shows what it lists)")
@@ -953,7 +953,7 @@ def cmd_inventory(a, fleet, cfg) -> int:
                 continue
             idx = c["index"]
             if c.get("pci"):      # match by PCI address: CUDA renumbers when a card leaves the bus (Flow eb9d9f0e)
-                pci = c["pci"].lower()
+                pci = short_pci(c["pci"])
                 idx = p.get("pci_to_idx", {}).get(pci)
                 if idx is None:
                     drift += 1
@@ -1070,6 +1070,9 @@ def cmd_run(a, fleet, cfg) -> int:
         _recheck_peak(a, fleet, L, t, claim, peak, grows)
     c = fleet["cards"][a.card]
     p = probe(fleet, c["host"]) if c.get("caps", {}).get("cuda") and c.get("pci") else None   # one probe for both reads
+    if p is not None and (not p.get("reachable") or not p.get("gpus")):   # dt#803 r1: no snapshot index for a launch
+        raise Refused(f"{a.card}: cannot read nvidia-smi on {c['host']}: its CUDA index is unknown (fleet.json's is a "
+                      f"snapshot, and CUDA renumbers); retry, or claim another card")
     vram_line = live_vram_check(fleet, a.card, claim.get("peak_vram_mib", 0), p)
     idx, _ = resolve_index(fleet, a.card, p)
     host, launcher, env, args, log, cap = build_launch(a, fleet, claim, idx)

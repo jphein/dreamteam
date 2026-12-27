@@ -626,14 +626,14 @@ P="$TMP/proj/-work-lane"; mkdir -p "$P"
 line() { jq -nc --arg who "$1" --arg c "$2" --arg id "$3" \
   '{type:"assistant", agentName:(if $who == "" then null else $who end), teamName:"t", cwd:"/work",
     timestamp:"2026-09-29T12:00:00Z", message:{content:[{type:"tool_use", id:$id, name:"Bash", input:{command:$c}}]}}'; }
-{ line fixture-lane "ssh gpu1 'CUDA_VISIBLE_DEVICES=1 nohup python train.py > t.log 2>&1 &'" a1
+{ line fixture-lane "ssh gpu1 'CUDA_VISIBLE_DEVICES=0 nohup python train.py > t.log 2>&1 &'" a1   # the real fleet: index 0 is gpu1:1
   line fixture-lane 'cat tools/gpu1_launch.sh' a2
   line fixture-lane 'cat tools/gpu1_launch.sh' a2                      # a resumed transcript repeats a line
   line "" "CUDA_VISIBLE_DEVICES=0 python train.py" a3; } > "$P/s.jsonl"   # an orchestrator: passes by design
 out=$(python3 "$ROOT/scripts/lib/gpu_replay.py" --projects "$TMP/proj" --since '2026-09-29 00:00' --until '2026-09-30 00:00' --plugin "$ROOT" 2>&1)
 case "$out" in *"calls in the window: **2**"*) pass "replay: counts the lane's 2 calls once each, skips the orchestrator" ;; *) fail "replay calls: $(echo "$out" | sed -n 3p)" ;; esac
 case "$out" in *"would-block with no claims seeded): **1**"*) pass "replay: the one launch is a would-block, the read is not" ;; *) fail "replay launches: $(echo "$out" | sed -n 5p)" ;; esac
-case "$out" in *"[gpu1:1] (CUDA_VISIBLE_DEVICES=1"*) pass "replay: names the lane's card" ;; *) fail "replay card: $out" ;; esac
+case "$out" in *"[gpu1:1] (CUDA_VISIBLE_DEVICES=0"*) pass "replay: names the lane's card (index 0 on the real fleet is gpu1:1)" ;; *) fail "replay card: $out" ;; esac
 # the replay's copy of the pre-filter honours bash quoting (*"source "*): a launch only that line lets through is no miss
 mkdir -p "$TMP/g2" "$TMP/proj3/-w"; printf '%s\n' 'CUDA_VISIBLE_DEVICES=0 python train.py' > "$TMP/g2/gpujob"
 jq -nc --arg c "source gpujob" --arg cwd "$TMP/g2" '{type:"assistant", agentName:"fixture-lane", teamName:"t", cwd:$cwd,
@@ -981,7 +981,7 @@ check "$(grep -c '^PROBE' "$PROBES/gpu1.seq" 2>/dev/null)" "1" "one nvidia-smi p
 python3 - "$ROOT/gpu/fleet.json" "$TMP/fleet-dom.json" "$TMP/fleet-hex.json" <<'PY'
 import json, sys
 f = json.load(open(sys.argv[1])); f["cards"]["gpu1:1"]["pci"] = "0000:04:00.0"; json.dump(f, open(sys.argv[2], "w"))
-f["cards"]["gpu1:1"]["pci"] = "0A:00.0"; json.dump(f, open(sys.argv[3], "w"))
+f["cards"]["gpu1:1"]["pci"] = "0a:00.0"; json.dump(f, open(sys.argv[3], "w"))   # fleet lower case, nvidia-smi upper
 PY
 out=$(DREAMTEAM_GPU_FLEET="$TMP/fleet-dom.json" G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
 case "$r:$out" in 0:*"--gpu 0 "*) pass "a fleet pci with a domain (lspci -D form) matches nvidia-smi's bus" ;; *) fail "domain run: rc=$r $out" ;; esac
