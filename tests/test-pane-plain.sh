@@ -306,6 +306,7 @@ is "r2 #2 control: 38;2;58;58;58 is a foreground: typed text" "$(typed "$(boxed 
 BIG=$(head -c 5000 /dev/zero | tr '\0' 9); ZBIG=$(head -c 5000 /dev/zero | tr '\0' 0)
 is "r2 #3: a 5000-digit SGR number before typed text: the typed text, no crash" "$(typed "$(boxed "❯ ${E}[${BIG}mreal")")" "real"
 is "r2 #3: and its state is typed" "$(state "$(boxed "❯ ${E}[${BIG}mreal")")" "typed"
+is "r2 #3: a bare 5000-digit SGR number before ❯ (the background walk's range check): typed text" "$(typed "$(boxed "${E}[${BIG}m❯ real")")" "real"
 is "r2 #3: a 5000-digit palette index is not the echo: typed text" "$(typed "$(boxed "${E}[48;5;${BIG}m❯ real${E}[49m")")" "real"
 is "r2 #3: 5000 zeros then 237 is palette 237 by value: the echo" "$(typed "$(boxed "${E}[48;5;${ZBIG}237m❯ sent line${E}[49m")")" ""
 is "r2 #3: a 5000-digit number in the faint walk does not crash --ghost" "$(ghost "$(boxed "❯ ${E}[2;${BIG}mghost${E}[0m")")" "ghost"
