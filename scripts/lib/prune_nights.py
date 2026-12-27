@@ -468,7 +468,7 @@ def open_below(clone_fd, rel):
 
 # Ignored entries that are only ever tool caches, rebuilt by the next run (#250 C): a linked worktree whose ignored
 # files all sit under one of these directory names does not keep its clone. Matched as a WHOLE path component, so
-# `pycache-notes/` is not one; an entry below such a directory (`.venv/bin/x`) is.
+# `.venv-notes/` is not one; an entry below such a directory (`.venv/bin/x`) is.
 REGENERABLE = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis", ".venv",
                          "node_modules"})
 
