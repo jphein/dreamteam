@@ -15,7 +15,7 @@ M = [
     ("T9-abs-paths-unchecked", '  mtree_paths "$text" || { MT=""; return 1; }', '  true'),
     ("T10-dotdot-unchecked", "if grep -qE '(^|[/[:space:]", "if false && grep -qE '(^|[/[:space:]"),
     ("T11-tilde-unchecked", """if grep -qE '(^|[[:space:]"'"'"'=(<>|;&`:])~' <<<"$t"; then""", 'if false; then'),
-    ("T12-tmp-allowed", '/etc/*|/opt/*) continue ;;', '/etc/*|/opt/*|/tmp/*) continue ;;'),
+    ("T12-tmp-allowed", '/etc/*|/opt/*) return 0 ;;', '/etc/*|/opt/*|/tmp/*) return 0 ;;'),
     # no mutant for the O_EXCL claim: a held tree is already not empty, so the claim only decides a race of two admissions
     ("T14-home-real", '"HOME=$mh"', '"HOME=$RH"'),
     ("T15-heavy-run-vars-kept", 'for v in ${!HEAVY_RUN_@}; do mtenv+=(-u "$v"); done', ':'),
@@ -42,6 +42,9 @@ M = [
     ("T31-backslash-allowed", "if grep -qE '\\\\.' <<<\"$t\"; then", 'if false; then'),
     ("T32-brace-allowed", "| grep -qvxE '[{}]'; then", '| grep -qvxE ".*"; then'),
     ("T33-glued-option-allowed", "-+[A-Za-z0-9_-]*=?/[^[:space:]", "-+[A-Za-z0-9_-]*=?/[^[:print:][:space:]"),
+    # 768 r2 row 3: a read-only tool path only where this user can write neither it nor a directory up to its root
+    ("T34-writable-ro-allowed", '      if mt_writable "$p"; then', '      if false; then'),
+    ("T35-new-name-not-walked", 'mt_ro "$p" && [ "$p" != / ] || return 1', 'return 1'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

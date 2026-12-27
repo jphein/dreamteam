@@ -123,7 +123,9 @@
 #   . The ticket dir must be inside no git work tree: a tree is a fresh extract, not a worktree of a shared clone.
 #   . The job script (found as for the bar) must sit in the ticket dir. It and the CMD words, read past their
 #     comments, may name no path outside the ticket dir: an absolute path, .., or ~. Read-only tool paths are allowed
-#     (/usr, /bin, /sbin, /lib*, /etc, /opt, /dev/null and the like, /dev/fd/N alone). The tools under the real HOME
+#     (/usr, /bin, /sbin, /lib*, /etc, /opt, /dev/null and the like, /dev/fd/N alone), but a tool path only while
+#     this user can write neither it nor a directory above it up to its root's (768 r2 row 3: an /opt/<dir> was the
+#     user's on a gate host; a name not made yet is judged by its nearest existing directory). The tools under the real HOME
 #     (~/.local/bin, ~/.cargo/bin, mise installs and shims) are on the job's PATH by command name and never a name the
 #     job may write: naming them is refused (768 r1: a write through ~/.local/bin/<tool> was admitted and landed).
 #     No /proc path at all: /proc/self/root is / and /proc/self/cwd the job's directory, so a /proc name says nothing
@@ -712,6 +714,15 @@ mt_cleanup() {   # the tree goes on every way out once claimed: only a real dire
   [ -n "$MT" ] && [ -d "$MT" ] && [ ! -L "$MT" ] || return 0
   case "$MT/" in "$TK/"?*) chmod -R u+w -- "$MT" 2>/dev/null; rm -rf -- "$MT" ;; esac
 }
+mt_ro() { case $1 in /usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib32/*|/lib64/*|/libx32/*|/etc/*|/opt/*) return 0 ;; esac; return 1; }   # the read-only tool roots
+mt_writable() {   # $1 a read-only tool path: 0 when this user can write it, or a directory above it up to the one that holds its root
+  local p=$1   # a name that does not exist yet is checked through the nearest directory that does; -w follows links
+  while :; do
+    { [ -e "$p" ] || [ -L "$p" ]; } && [ -w "$p" ] && return 0
+    mt_ro "$p" && [ "$p" != / ] || return 1   # p held the root, and was checked: stop
+    p=$(dirname -- "$p")
+  done
+}
 mtree_paths() {   # $1 the job's text (its CMD words and its script's lines that are not comments): 0 when it names no path outside TK
   local t=$1 tok p
   if grep -qE '(^|[/[:space:]"'"'"'=(<>|;&`])\.\.($|[/[:space:]"'"'"';|&)<>`])' <<<"$t"; then
@@ -733,8 +744,12 @@ mtree_paths() {   # $1 the job's text (its CMD words and its script's lines that
     case $p in   # /proc names other paths (self/root is /, self/cwd the job's own directory): none is trusted by name
       /proc|/proc/*) echo "heavy-run: --mutant-tree: the job names /proc ($(clean "$p" 200)): /proc/self/root and its kin reach any path by another name" >&2; return 1 ;;
     esac
-    case $p in   # read-only tool paths
-      /usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib32/*|/lib64/*|/libx32/*|/etc/*|/opt/*) continue ;;
+    if mt_ro "$p"; then   # a read-only tool path, only where it is read-only for this user (768 r2 row 3)
+      if mt_writable "$p"; then
+        echo "heavy-run: --mutant-tree: the job names a read-only tool path this user can write: $(clean "$p" 200) (it, or a directory above it, is writable here)" >&2; return 1; fi
+      continue
+    fi
+    case $p in
       /dev/null|/dev/zero|/dev/random|/dev/urandom|/dev/stdin|/dev/stdout|/dev/stderr|/dev/tty) continue ;;
     esac
     [[ $p =~ ^/dev/fd/[0-9]{1,4}$ ]] && continue   # a descriptor itself; a path under one (/dev/fd/N/x) is a directory fd's
