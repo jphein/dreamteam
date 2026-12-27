@@ -206,6 +206,12 @@ mkdir -p "$T/perturb-d"; bash "$S" --wait 5 -- touch "$T/perturb-d/ok" 2>/dev/nu
 [ $rc -eq 0 ] && ok "a path with perturb before its last part runs" || bad "mid-path word refused: rc $rc"
 bash "$S" --host auto --wait 5 -- bash tests/perturb-x.sh 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran8" ] && ok "--host auto with a perturb: 22" || bad "--host auto perturb: rc $rc"
+# this host is on the list above, so the pick could come back here and be refused by the local bar; with only other hosts
+# listed, --host auto itself must count as a gate host: refused before any host is asked
+printf '#!/bin/sh\necho "$*" >> "%s/ssh8.log"\nexit 255\n' "$T" > "$T/ssh8"; chmod +x "$T/ssh8"
+HEAVY_RUN_HOSTS="gate-b gate-c" HEAVY_RUN_SSH="$T/ssh8" bash "$S" --host auto --wait 5 -- bash tests/perturb-x.sh 2> "$T/e8a"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ssh8.log" ] && grep -q 'never runs on a gate host' "$T/e8a" && ok "--host auto among other hosts, a perturb: 22, no host asked" \
+  || bad "--host auto among other hosts: rc $rc, $(cat "$T/ssh8.log" 2>/dev/null | wc -l) ssh calls"
 bash "$S" --host gate-b --wait 5 -- bash tests/perturb-x.sh 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran8" ] && ok "--host on the gate list with a perturb: 22" || bad "--host gate-b perturb: rc $rc"
 HEAVY_RUN_HOSTS="gate-a gate-b" bash "$S" --wait 5 -- bash tests/perturb-x.sh; rc=$?
