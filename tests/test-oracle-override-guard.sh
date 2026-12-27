@@ -36,6 +36,8 @@ passes 'an Oracle reading the override name' "$O" 'grep -n SYNCED_TREE_OK hooks/
 passes 'an Oracle reading a diff' "$O" 'git diff origin/main -- hooks/ | grep -c _OK'
 passes 'os.R_OK is not an override' "$O" "python3 -c 'import os; print(os.access(\"/\", os.R_OK))'"
 passes 'a word that ends in local is not local' "$O" 'echo nonlocal SYNCED_TREE_OK'
+passes 'a one-letter name set is not an override' "$O" 'X_OK=1; echo done'
+passes 'an export ends at ;' "$O" 'export FOO=1; echo SYNCED_TREE_OK'
 passes 'an ordinary Oracle call' "$O" 'git -C /x status --porcelain'
 passes 'another agent may set it' 'lucid-fix@session-1' 'SYNCED_TREE_OK=1 git status'
 passes 'a role that only contains the word' 'nebula-oracle-notes@session-1' 'SYNCED_TREE_OK=1 git status'
