@@ -123,8 +123,10 @@
 #   . The ticket dir must be inside no git work tree: a tree is a fresh extract, not a worktree of a shared clone.
 #   . The job script (found as for the bar) must sit in the ticket dir. It and the CMD words, read past their
 #     comments, may name no path outside the ticket dir: an absolute path, .., or ~. Read-only tool paths are allowed
-#     (/usr, /bin, /sbin, /lib*, /etc, /opt, /dev/null and the like, /proc/self, and mise installs and shims,
+#     (/usr, /bin, /sbin, /lib*, /etc, /opt, /dev/null and the like, /dev/fd/N alone, and mise installs and shims,
 #     ~/.local/bin and ~/.cargo/bin under the real HOME).
+#     No /proc path at all: /proc/self/root is / and /proc/self/cwd the job's directory, so a /proc name says nothing
+#     about where a write lands (768 r1); likewise /dev/fd/N/x, a path under a directory descriptor.
 #   . One ticket per tree: a claim file made with O_EXCL. A second ticket naming a held tree is refused as not empty.
 #   The job then runs in the ticket dir with HEAVY_RUN_MUTANT_TREE=DIR (absolute). HOME, XDG_CONFIG/CACHE/DATA/STATE_HOME,
 #   GIT_CONFIG_GLOBAL, mise's state and cache, and TMPDIR (lane-tmp-run's base) all point into DIR/.hr-home, and no
@@ -703,11 +705,15 @@ mtree_paths() {   # $1 the job's text (its CMD words and its script's lines that
   while IFS= read -r tok; do
     p=${tok:1}; case $tok in /*) p=$tok ;; esac
     [ -n "$p" ] && [ "$p" != / ] && [ "$p" != // ] || continue
+    case $p in   # /proc names other paths (self/root is /, self/cwd the job's own directory): none is trusted by name
+      /proc|/proc/*) echo "heavy-run: --mutant-tree: the job names /proc ($(clean "$p" 200)): /proc/self/root and its kin reach any path by another name" >&2; return 1 ;;
+    esac
     case $p in   # read-only tool paths
       /usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib32/*|/lib64/*|/libx32/*|/etc/*|/opt/*) continue ;;
-      /dev/null|/dev/zero|/dev/random|/dev/urandom|/dev/stdin|/dev/stdout|/dev/stderr|/dev/tty|/dev/fd/*|/proc/self/*) continue ;;
+      /dev/null|/dev/zero|/dev/random|/dev/urandom|/dev/stdin|/dev/stdout|/dev/stderr|/dev/tty) continue ;;
       "$RH"/.local/share/mise/installs/*|"$RH"/.local/share/mise/shims/*|"$RH"/.local/bin/*|"$RH"/.cargo/bin/*) continue ;;
     esac
+    [[ $p =~ ^/dev/fd/[0-9]{1,4}$ ]] && continue   # a descriptor itself; a path under one (/dev/fd/N/x) is a directory fd's
     case "$(realpath -m -- "$p" 2>/dev/null)/" in "$TK/"*) continue ;; esac
     echo "heavy-run: --mutant-tree: the job names a path outside the ticket dir: $(clean "$p" 200) (a ticket's job names only its ticket dir and read-only tool paths)" >&2; return 1
   done < <(grep -oE '(^|[[:space:]"'"'"'=(<>|;&`])/[^[:space:]"'"'"';|&()<>`]*' <<<"$t")
