@@ -123,19 +123,22 @@
 #   . The ticket dir must be inside no git work tree: a tree is a fresh extract, not a worktree of a shared clone.
 #   . The job script (found as for the bar) must sit in the ticket dir. It and the CMD words, read past their
 #     comments, may name no path outside the ticket dir: an absolute path, .., or ~. Read-only tool paths are allowed
-#     (/usr, /bin, /sbin, /lib*, /etc, /opt, /dev/null and the like, /dev/fd/N alone, and mise installs and shims,
-#     ~/.local/bin and ~/.cargo/bin under the real HOME).
+#     (/usr, /bin, /sbin, /lib*, /etc, /opt, /dev/null and the like, /dev/fd/N alone). The tools under the real HOME
+#     (~/.local/bin, ~/.cargo/bin, mise installs and shims) are on the job's PATH by command name and never a name the
+#     job may write: naming them is refused (768 r1: a write through ~/.local/bin/<tool> was admitted and landed).
 #     No /proc path at all: /proc/self/root is / and /proc/self/cwd the job's directory, so a /proc name says nothing
 #     about where a write lands (768 r1); likewise /dev/fd/N/x, a path under a directory descriptor.
 #   . One ticket per tree: a claim file made with O_EXCL. A second ticket naming a held tree is refused as not empty.
 #   The job then runs in the ticket dir with HEAVY_RUN_MUTANT_TREE=DIR (absolute). HOME, XDG_CONFIG/CACHE/DATA/STATE_HOME,
-#   GIT_CONFIG_GLOBAL, mise's state and cache, and TMPDIR (lane-tmp-run's base) all point into DIR/.hr-home, and no
+#   GIT_CONFIG_GLOBAL, mise's config (a copy of the real global one), state and cache, and TMPDIR (lane-tmp-run's
+#   base) all point into DIR/.hr-home, mise's auto-install is off, and no
 #   HEAVY_RUN_* variable reaches it. So a mutant's writes to $HOME, its git and gh config, and this script's own locks
 #   and queue land in the tree. The tree is removed on every way out once claimed (a SIGKILL leaves it, and the next
 #   ticket naming it is refused as not empty).
 #   What a mutant can still reach, said plainly (no user namespace here): ssh keys (OpenSSH reads the passwd home, not
 #   $HOME); this user's other processes and systemd --user units; the network; and absolute paths that the code under
-#   test writes itself (/tmp, /dev/shm), since the look is by name and one level deep. The ticket dir is the job's own,
+#   test writes itself (/tmp, /dev/shm), since the look is by name and one level deep; and the shared tools through a
+#   path the code builds (`command -v` of a tool, an explicit `mise install`, which still writes mise's real installs). The ticket dir is the job's own,
 #   to write.
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
@@ -711,7 +714,6 @@ mtree_paths() {   # $1 the job's text (its CMD words and its script's lines that
     case $p in   # read-only tool paths
       /usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib32/*|/lib64/*|/libx32/*|/etc/*|/opt/*) continue ;;
       /dev/null|/dev/zero|/dev/random|/dev/urandom|/dev/stdin|/dev/stdout|/dev/stderr|/dev/tty) continue ;;
-      "$RH"/.local/share/mise/installs/*|"$RH"/.local/share/mise/shims/*|"$RH"/.local/bin/*|"$RH"/.cargo/bin/*) continue ;;
     esac
     [[ $p =~ ^/dev/fd/[0-9]{1,4}$ ]] && continue   # a descriptor itself; a path under one (/dev/fd/N/x) is a directory fd's
     case "$(realpath -m -- "$p" 2>/dev/null)/" in "$TK/"*) continue ;; esac
@@ -1179,8 +1181,13 @@ if [ -n "$MT" ]; then   # MUTANT TREE: the job's HOME, XDG dirs, git config, mis
   for v in ${!HEAVY_RUN_@}; do mtenv+=(-u "$v"); done
   mtenv+=("HOME=$mh" "XDG_CONFIG_HOME=$mh/.config" "XDG_CACHE_HOME=$mh/.cache" "XDG_DATA_HOME=$mh/.local/share"
     "XDG_STATE_HOME=$mh/.local/state" "GIT_CONFIG_GLOBAL=$mh/.gitconfig" "LANE_TMP_BASE=$mh/.cache/hr"
-    "MISE_DATA_DIR=$RH/.local/share/mise" "MISE_CONFIG_DIR=$RH/.config/mise" "MISE_STATE_DIR=$mh/.local/state/mise"
-    "MISE_CACHE_DIR=$mh/.cache/mise" "HEAVY_RUN_MUTANT_TREE=$MT")
+    "MISE_DATA_DIR=$RH/.local/share/mise" "MISE_CONFIG_DIR=$mh/.config/mise" "MISE_STATE_DIR=$mh/.local/state/mise"
+    "MISE_CACHE_DIR=$mh/.cache/mise" "MISE_AUTO_INSTALL=0" "MISE_EXEC_AUTO_INSTALL=0" "MISE_NOT_FOUND_AUTO_INSTALL=0"
+    "MISE_TASK_RUN_AUTO_INSTALL=0" "HEAVY_RUN_MUTANT_TREE=$MT")
+  mtenv=("${mtenv[0]}" -u MISE_GLOBAL_CONFIG_FILE "${mtenv[@]:1}")
+  # mise's global config: the tree's own copy (dereferenced, so no link leads back), never the real one (768 r1 row 2)
+  mkdir -p -m 700 -- "$mh/.config/mise"
+  [ ! -d "$RH/.config/mise" ] || cp -rL -- "$RH/.config/mise/." "$mh/.config/mise/" 2>/dev/null || true
   JOB=("${mtenv[@]}" "${JOB[@]}")
 fi
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).

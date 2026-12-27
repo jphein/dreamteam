@@ -25,6 +25,15 @@ M = [
     ("T19-probe-takes-tree", '[ -z "$MTREE" ] || { [ "${PROBE:-0}" = 0 ]', '[ -z "$MTREE" ] || true || { [ "${PROBE:-0}" = 0 ]'),
     ("T20-tmpdir-outside", '"LANE_TMP_BASE=$mh/.cache/hr"', '"LANE_TMP_BASE=$RH/.cache/hr"'),
     ("T21-git-config-real", '"GIT_CONFIG_GLOBAL=$mh/.gitconfig"', '"GIT_CONFIG_UNUSED=$mh/.gitconfig"'),
+    # 768 r1 row 1: no /proc path, and /dev/fd/N only alone
+    ("T22-proc-allowed", '/proc|/proc/*) echo "heavy-run: --mutant-tree: the job names /proc', '/proc/nonexistent-x) echo "heavy-run: --mutant-tree: the job names /proc'),
+    ("T23-devfd-dir-allowed", "[[ $p =~ ^/dev/fd/[0-9]{1,4}$ ]] && continue", "[[ $p =~ ^/dev/fd/[0-9]{1,4} ]] && continue"),
+    # 768 r1 row 2: the real HOME's tools are never a name the job may write; mise's global config is the tree's copy
+    ("T24-home-tools-allowed", '/dev/stderr|/dev/tty) continue ;;', '/dev/stderr|/dev/tty|"$RH"/.local/bin/*|"$RH"/.cargo/bin/*|"$RH"/.local/share/mise/shims/*) continue ;;'),
+    ("T25-mise-config-real", '"MISE_CONFIG_DIR=$mh/.config/mise"', '"MISE_CONFIG_DIR=$RH/.config/mise"'),
+    ("T26-mise-config-not-copied", 'cp -rL -- "$RH/.config/mise/." "$mh/.config/mise/"', 'true'),
+    ("T27-auto-install-on", '"MISE_AUTO_INSTALL=0" ', ''),
+    ("T28-global-config-kept", '-u MISE_GLOBAL_CONFIG_FILE ', ''),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

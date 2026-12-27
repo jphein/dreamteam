@@ -139,10 +139,14 @@ env > env.out
 cat "$MISE_CONFIG_DIR/config.toml" > mise.seen
 echo '# changed by the job' >> "$MISE_CONFIG_DIR/config.toml"
 EOF
-H --mutant-tree mt -- bash job-mise.sh 2> e.5b; rc=$?
+MISE_GLOBAL_CONFIG_FILE="$HOME/.config/mise/config.toml" H --mutant-tree mt -- bash job-mise.sh 2> e.5b; rc=$?
 x=$(envv MISE_CONFIG_DIR); case $x in "$mt"/*) ok "MISE_CONFIG_DIR is inside the tree" ;; *) bad "MISE_CONFIG_DIR outside the tree: '$x' (rc $rc)" ;; esac
 grep -q 'real-global-marker' mise.seen 2>/dev/null && ok "...holding a copy of the real global mise config (tools still resolve)" || bad "the tree's mise config is not a copy of the real one"
 [ "$(cat "$HOME/.config/mise/config.toml")" = "$(printf '[tools]\n# real-global-marker')" ] && ok "a write to the job's mise config never reaches the real one" || bad "the job changed the real global mise config"
+for v in MISE_AUTO_INSTALL MISE_EXEC_AUTO_INSTALL MISE_NOT_FOUND_AUTO_INSTALL MISE_TASK_RUN_AUTO_INSTALL; do
+  [ "$(envv "$v")" = 0 ] && ok "$v=0 (no ticket installs a tool by itself)" || bad "$v='$(envv "$v")'"
+done
+grep -q '^MISE_GLOBAL_CONFIG_FILE=' env.out && bad "MISE_GLOBAL_CONFIG_FILE reaches the job" || ok "MISE_GLOBAL_CONFIG_FILE never reaches the job"
 rm -f mise.seen; reset
 
 # 6. one ticket per tree: a second ticket naming the tree the first holds is refused
