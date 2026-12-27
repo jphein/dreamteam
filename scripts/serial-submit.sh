@@ -86,10 +86,11 @@ flock -n 9 || { say "another step holds $LOCKDIR/serial-submit.$LANE.$HOST.lock:
 
 # r CMD: run CMD on the host (stdin closed); rin CMD: the same with this script's stdin
 # (on this host: bash -c in the home directory, as ssh would run it)
-r()   { if [ "$LOCAL" = 1 ]; then (cd ~ && timeout -k 5 "${SERIAL_SSH_TIMEOUT:-60}" bash -c "$1") < /dev/null
-        else timeout -k 5 "${SERIAL_SSH_TIMEOUT:-60}" "$SSH" -o BatchMode=yes "$HOST" "$1" < /dev/null; fi; }
-rin() { if [ "$LOCAL" = 1 ]; then (cd ~ && timeout -k 5 "${SERIAL_SSH_TIMEOUT:-60}" bash -c "$1")
-        else timeout -k 5 "${SERIAL_SSH_TIMEOUT:-60}" "$SSH" -o BatchMode=yes "$HOST" "$1"; fi; }
+# (every child runs with the lock's fd 9 closed: a child left behind by a killed step must not hold the lane's lock)
+r()   { if [ "$LOCAL" = 1 ]; then (cd ~ && timeout -k 5 "${SERIAL_SSH_TIMEOUT:-60}" bash -c "$1") < /dev/null 9>&-
+        else timeout -k 5 "${SERIAL_SSH_TIMEOUT:-60}" "$SSH" -o BatchMode=yes "$HOST" "$1" < /dev/null 9>&-; fi; }
+rin() { if [ "$LOCAL" = 1 ]; then (cd ~ && timeout -k 5 "${SERIAL_SSH_TIMEOUT:-60}" bash -c "$1") 9>&-
+        else timeout -k 5 "${SERIAL_SSH_TIMEOUT:-60}" "$SSH" -o BatchMode=yes "$HOST" "$1" 9>&-; fi; }
 
 # ended ID LOG: 0 when the unit has ended (rule a, b or c), printing why; ENDLINE holds its exit line or ""
 ENDLINE="" ENDWHY=""
@@ -109,7 +110,7 @@ ended() {
   esac
   return 1
 }
-wait_end() { until ended "$1" "$2"; do sleep "$PE"; done; }
+wait_end() { until ended "$1" "$2"; do sleep "$PE" 9>&-; done; }
 
 # slot_wait SINCE_EPOCH: until the lane cap holds and (another lane took a slot since then, or a free slot, none queued)
 slot_wait() {
@@ -131,7 +132,7 @@ slot_wait() {
       fi
     else say "queue gave no reading${q:+ ($(tail -n 1 <<<"$q" | cut -c1-200))}$( [ -s "$ERRF" ] && printf ' (%s)' "$(tail -n 1 "$ERRF" | cut -c1-200)"); retry"
     fi
-    sleep "$PS"
+    sleep "$PS" 9>&-
   done
 }
 
@@ -143,10 +144,10 @@ meter_wait() {
     fi
     m=$(grep -E '^payload=[0-9]+ .*load=[0-9.]+$' <<<"$m" | tail -1)
     n=$(sed -n 's/^payload=\([0-9]*\) .*/\1/p' <<<"$m"); l=$(sed -n 's/.*load=\([0-9.]*\)$/\1/p' <<<"$m")
-    if [ -z "$n" ] || [ -z "$l" ]; then say "meter gave no reading; retry"; sleep "$PM"; continue; fi
+    if [ -z "$n" ] || [ -z "$l" ]; then say "meter gave no reading; retry"; sleep "$PM" 9>&-; continue; fi
     awk -v l="$l" -v s="$STOPL" 'BEGIN { exit !(l > s) }' && { say "$HOST load $l over $STOPL: stop"; return 3; }
     if [ "$n" -lt "$MAXP" ] && awk -v l="$l" -v m="$MAXL" 'BEGIN { exit !(l < m) }'; then say "meter $HOST payload=$n load=$l"; return 0; fi
-    sleep "$PM"
+    sleep "$PM" 9>&-
   done
 }
 

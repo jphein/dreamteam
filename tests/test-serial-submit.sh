@@ -235,5 +235,18 @@ SERIAL_THIS_HOST=h2 run --prev none "$T/jobs/a"
 [ "$(rc)" = 0 ] && grep -q "queue gave no reading (Host key verification failed.); retry" "$T/out" && [ "$(submits)" = 1 ] \
   && ok "a failed queue read prints ssh's error line, then retries" || bad "ssh error [$(out | grep -m1 'no reading')]"
 
+# 16. a step killed in a wait leaves no child holding the lane's lock (12-27 09:18: an orphaned `sleep 120` of the slot wait
+#     held fd 9 and refused the next step with exit 7 for two minutes)
+reset; job a; job b
+held='{"free_slots":0,"slots":2,"holders":[{"slot":1,"who":"lane-a","since":"'$BEFORE'"},{"slot":2,"who":"lane-a","since":"'$BEFORE'"}],"queue":[]}'
+q 1 "$held"; meter 1 "payload=0 load=0.5"
+SERIAL_POLL_SLOT=30 bash "$S" --host h1 --lane lane-a --meter "$T/meter.sh" --prev none "$T/jobs/a" > "$T/out-a" 2>&1 & pa=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(n queue)" -ge 1 ] && break; sleep 0.3; done; sleep 0.5
+kill "$pa"; wait "$pa" 2>/dev/null
+q 1 "$free_none_queued"; rm -f "$T/st/queue.n"
+run --prev none "$T/jobs/b"
+[ "$(rc)" = 0 ] && ! grep -q "another step holds" "$T/out" && ok "a killed step's sleeping child does not hold the lock (the next step runs)" \
+  || bad "lock left behind: rc $(rc) [$(out | tail -1)]"
+
 echo "serial-submit: $pass passed, $fail failed"
 [ "$fail" = 0 ]

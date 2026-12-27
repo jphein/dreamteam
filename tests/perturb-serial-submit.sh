@@ -4,6 +4,8 @@
 # red. The unmutated copy runs first and must be green. A mutation whose text is not found exactly once prints NOT APPLIED
 # and fails this harness. Each run is bounded (120 s). Run it under the host's heavy-run (--small; about 2 min).
 # Equivalent, not listed: the "(cd ~ && ...)" of the local path (the remote commands name absolute paths or $HOME).
+# Not listed: 9>&- on the other sleeps and on r()/rin() children (same fix as K1; the test kills a step only in the slot wait,
+# and a remote call ends within its own SERIAL_SSH_TIMEOUT).
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}" || exit 2
@@ -34,5 +36,6 @@ m "L2 a full name never matches"            '[ "${HOST%%.*}" = "${THIS%%.*}" ]' 
 m "L3 SERIAL_SSH does not win"              '[ -z "${SERIAL_SSH:-}" ] && [ -n "$THIS" ]' '[ -n "$THIS" ]'
 m "L4 rin ignores the local path"           'rin() { if [ "$LOCAL" = 1 ]; then' 'rin() { if false; then'
 m "E1 the queue error is not named"         '$( [ -s "$ERRF" ] && printf' '$( false && printf'
+m "K1 the slot-wait sleep keeps the lock fd"  'sleep "$PS" 9>&-' 'sleep "$PS"'
 echo "perturb-serial-submit: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]
