@@ -123,10 +123,13 @@
                "caps": {"cuda": true, "cuda13": false, "bf16": false, "fp16": "slow", "tensor_cores": false, "xpu": false, "vulkan": true},
                "compute_ok": true, "drives_display": false, "pci": "01:00.0"},
     "gpu1:0": {"host": "gpu1", "index": 0, "model": "NVIDIA P102-100", "vram_mib": 10240, "arch": "pascal", "compute_cap": "6.1",
+               "caps": {"cuda": false, "cuda13": false, "bf16": false, "fp16": "slow", "tensor_cores": false, "xpu": false, "vulkan": false},
+               "compute_ok": false,
+               "blocked_by": "dead: 03:00.0 off the PCI bus since 12-25 01:57 (after a failed suspend; Xid 154 since 12-18). A warm reboot on 12-27 07:28 did not bring it back (lspci lists only 04:00.0). A cold power cycle is JP's, at his sitting (Flow eb9d9f0e).",
+               "drives_display": false, "pci": "03:00.0"},
+    "gpu1:1": {"host": "gpu1", "index": 0, "model": "NVIDIA P102-100", "vram_mib": 10240, "arch": "pascal", "compute_cap": "6.1",
                "caps": {"cuda": true, "cuda13": false, "bf16": false, "fp16": "slow", "tensor_cores": false, "xpu": false, "vulkan": true},
-               "compute_ok": true, "drives_display": false, "pci": "03:00.0"},
-    "gpu1:1": {"host": "gpu1", "index": 1, "model": "NVIDIA P102-100", "vram_mib": 10240, "arch": "pascal", "compute_cap": "6.1",
-               "caps": {"cuda": true, "cuda13": false, "bf16": false, "fp16": "slow", "tensor_cores": false, "xpu": false, "vulkan": true},
-               "compute_ok": true, "drives_display": false, "pci": "04:00.0"}
+               "compute_ok": true, "drives_display": false, "pci": "04:00.0",
+               "_index_note": "CUDA index 0 while 03:00.0 is off the bus (nvidia-smi 12-27 07:33: index 0 = 04:00.0); back to 1 if that card returns. inventory --check gpu1 reports INDEX DRIFT when this and nvidia-smi disagree."}
   }
 }
