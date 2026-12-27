@@ -997,7 +997,7 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
 }
 qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds plus a jitter of up to half of it (the header: THE WAIT COSTS NO CPU)
-  local l us end_us rem slice k fd t0 j=0
+  local l us end_us rem slice k fd t0 rc j=0 dead=0
   l=$(left_us); [ "$l" -gt 0 ] || return 0
   us=$(( QPOLL * 1000000 + ( (RANDOM * 32768 + RANDOM) % (QPOLL * 500000 + 1) ) ))
   [ "$us" -gt "$l" ] && us=$l
@@ -1006,14 +1006,20 @@ qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds 
     rem=$(( end_us - $(now_us) )); [ "$rem" -gt 0 ] || return 0
     slice=$rem; [ "$SLOTS" -gt 1 ] && [ "$slice" -gt 5000000 ] && slice=5000000   # several slots: rotate, 5 s on each, so a slot we did not watch is noticed
     k=$(( ($1 + j) % SLOTS + 1 )); j=$((j + 1))                                  # the first slot follows our place in line
-    exec {fd}>>"$(slotlock "$k")" || { nap; return 0; }
+    if ! exec {fd}<>"$(slotlock "$k")"; then   # (Oracle r1 of 761, F3) a lock we cannot open is skipped, the others are still watched; all dead: nap
+      dead=$((dead + 1)); [ "$dead" -ge "$SLOTS" ] && { nap; return 0; }
+      continue
+    fi
+    dead=0   # only CONSECUTIVE unopenable slots mean "all dead": a rotation that meets the dead one again after a good slice is not
     t0=$SECONDS
-    if flock -s -w "$((slice / 1000000)).$(printf '%06d' $((slice % 1000000)))" "$fd"; then
+    flock -s -w "$((slice / 1000000)).$(printf '%06d' $((slice % 1000000)))" "$fd"; rc=$?
+    if [ "$rc" = 0 ]; then
       flock -u "$fd"; exec {fd}>&-
       [ "$((SECONDS - t0))" -ge 1 ] || sleep 1   # the lock was free at once: not a wake (the oldest ticket has not taken it yet): do not spin
       return 0
     fi
     exec {fd}>&-
+    [ "$rc" = 1 ] || { nap; return 0; }          # (F2) only 1 is "the slice ran out"; any other code is an error (flock -s on a lock it cannot share): nap, never spin
     [ "$SLOTS" -gt 1 ] || return 0               # one slot: the whole interval was one blocking wait
   done
 }
@@ -1064,6 +1070,7 @@ while :; do
  [ "$have" = 1 ] && underfloor || break   # memory fell between the look and the lock: let it go at once, wait again
  flock -u 9; have=0
  before_dl || { echo "heavy-run: MemAvailable fell under ${FLOOR} MB each time the lock was taken for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ [ "$marked" = 1 ] || { mark 1; marked=1; }   # (Oracle r1 of 761, F1) it naps up to QPOLL now: marked, so the queue behind it does not sit behind a FREE lock
  nap   # the retry waits its turn like any other look
 done
 # (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
