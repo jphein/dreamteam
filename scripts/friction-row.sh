@@ -5,6 +5,7 @@
 #   friction-row.sh --cmd "<exact command>" "<tool>" "<what>" "<fix>"  … with the command it blocked: "; cmd: <command>"
 #   friction-row.sh --cmd-file <file|-> "<tool>" "<what>" "<fix>"      … the command from a file or stdin (heredocs)
 #   friction-row.sh --cmd-lost '<reason>' "<tool>" "<what>" "<fix>"    … the command was not kept: "; cmd: lost (<reason>)"
+#   friction-row.sh --lane-names-ok '<reason>' "<tool>" "<what>" "<fix>"  … a deny-list hit written anyway: "; lane names ok: <reason>"
 #   friction-row.sh --row-file <file>                                  rows already written (each a whole table row)
 #   friction-row.sh --dry-run …                                        print what would be appended; send nothing
 #   friction-row.sh --shipped <row> <fix>                              mark one row shipped: "; fixed: <fix> <date>"
@@ -44,6 +45,15 @@
 #   is appended to the what-happened cell. Any new row holding a "cmd:" field is then scanned by gitleaks when gitleaks
 #   is on PATH (`gitleaks dir`, the row text in the scratch dir): a finding refuses the row (22), a scanner failure is
 #   3, nothing sent either way; without gitleaks a note says the redactor alone checked it.
+# The private deny-list (Flow 96f3a497, 2026-12-27: a row naming a lane reached this public ledger, the tool never
+#   scrubbed): a new row's text (the Lane cell left out: it names the filer by design) and a --closed reason go through
+#   scrub-check --message --require-deny (fax-console's, DREAMTEAM_FRICTION_SCRUB overrides) before any call. A
+#   deny-list hit (a lane, host or account name) refuses (22), the rule named, never the value, unless
+#   --lane-names-ok '<reason>' is given with a row from three arguments: the row is written with "; lane names ok:
+#   <reason>" in its what-happened cell. A finding of the generic rules alone is a note; no scrub-check on the host, or
+#   one that cannot run (no deny-list there), is a note and the row goes on. A --dated mark is not scanned: its owner
+#   is a lane name by design. The commit message names no lane in any mode (the filer is in the Lane cell, a --dated
+#   owner on its mark) and goes through the same scrub-check before any write (Sen 2026-12-27 08:1x).
 # --shipped (Sen 2026-12-17: "tooling fixes shipped" must be countable): <row> is the commit that added the row (a sha;
 #   it must have added exactly one row, still on main as added) or a key, a plain string found in exactly one dated row.
 #   <fix> is a sha or owner/repo@sha. The row's last cell gains "; fixed: <fix> <YYYY-MM-DD>"; the same fix twice is 4.
@@ -143,16 +153,17 @@ set -uo pipefail
 REPO="${DREAMTEAM_FRICTION_REPO:-jphein/dreamteam}"; FPATH="${DREAMTEAM_FRICTION_PATH:-docs/TOOLING-FRICTION.md}"
 BRANCH="${DREAMTEAM_FRICTION_BRANCH:-main}"
 die() { echo "friction-row: $2" >&2; exit "$1"; }
-usage() { sed -n '3,15p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
+usage() { sed -n '3,16p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 22; }
 
 DRY=0; ROWFILE=""; MODE=row; SINCE=""; SROW=""; SFIX=""; DDATE=""; DOWNER=""; CREASON=""; MTEXT=""; BYLANE=0; OUT=""
 LANESF=""; LANE_RE='^[a-z0-9][a-z0-9-]{0,39}$'
-CMDN=0; CMDSRC=""; CMDARG=""; CMDLOST=""
+CMDN=0; CMDSRC=""; CMDARG=""; CMDLOST=""; LNOK_SET=0; LNOK=""
 while [ "$#" -gt 0 ]; do case "$1" in
   --dry-run) DRY=1; shift ;;
   --cmd) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=text; CMDARG=$2; shift 2 ;;
   --cmd-file) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=file; CMDARG=$2; shift 2 ;;
   --cmd-lost) [ "$#" -ge 2 ] || usage; CMDN=$((CMDN + 1)); CMDSRC=lost; CMDLOST=$2; shift 2 ;;
+  --lane-names-ok) [ "$#" -ge 2 ] || usage; LNOK_SET=1; LNOK=$2; shift 2 ;;
   --shipped) [ "$#" -ge 3 ] || usage; MODE=shipped; SROW=$2; SFIX=$3; shift 3 ;;
   --dated) [ "$#" -ge 4 ] || usage; MODE=dated; SROW=$2; DDATE=$3; DOWNER=$4; shift 4 ;;
   --closed) [ "$#" -ge 3 ] || usage; MODE=closed; SROW=$2; CREASON=$3; shift 3 ;;
@@ -190,6 +201,18 @@ if [ "$CMDSRC" = lost ]; then
   CMDLOST="${CMDLOST#"${CMDLOST%%[![:space:]]*}"}"; CMDLOST="${CMDLOST%"${CMDLOST##*[![:space:]]}"}"
   [ -n "$CMDLOST" ] || die 22 "an empty --cmd-lost reason: say why the command was not kept"
   [ "${#CMDLOST}" -le 200 ] || die 22 "the --cmd-lost reason is over 200 characters: say it shorter"
+fi
+# --lane-names-ok (Flow 96f3a497): only with a new row from three arguments; its reason is one short plain phrase
+if [ "$LNOK_SET" = 1 ]; then
+  { [ "$MODE" = row ] && [ -z "$ROWFILE" ]; } || die 22 "--lane-names-ok goes with a new row from three arguments (its reason is written on that row)"
+  case "$LNOK" in
+    *$'\n'*|*$'\r'*) die 22 "the --lane-names-ok reason holds a line break: one row is one line" ;;
+    *'|'*) die 22 "the --lane-names-ok reason holds a '|' (it would split the cell)" ;;
+    *';'*) die 22 "the --lane-names-ok reason holds a ';' (it could forge a mark)" ;;
+  esac
+  LNOK="${LNOK#"${LNOK%%[![:space:]]*}"}"; LNOK="${LNOK%"${LNOK##*[![:space:]]}"}"
+  [ -n "$LNOK" ] || die 22 "an empty --lane-names-ok reason: say why this row may name a lane, host or account"
+  [ "${#LNOK}" -le 200 ] || die 22 "the --lane-names-ok reason is over 200 characters: say it shorter"
 fi
 case "$MODE" in
   migrate)
@@ -439,7 +462,30 @@ public_check() {  # $1 a file of what is written: this repository is public, no 
   fi
 }
 
+scrub_check() {  # $1 a file of what is written ($2 what it is, for the refusal), the Lane cell left out (it names the filer by design): the PRIVATE deny-list
+  # (lane, host and account names) through scrub-check --require-deny (Flow 96f3a497). Its output names the rule and
+  # never the value. A deny-list hit refuses unless --lane-names-ok gave a reason (written on the row); a finding of the
+  # generic rules alone is a note (this script's own checks above cover the shapes it refuses); a host without
+  # scrub-check, or one where it cannot run (no deny-list here: exit 2), gets a note and the row goes on.
+  local sc="${DREAMTEAM_FRICTION_SCRUB:-$HOME/Projects/fax-console/scripts/scrub-check.sh}" r rules
+  if [ ! -f "$sc" ]; then echo "friction-row: note: no scrub-check on this host; lane and host names not checked" >&2; return 0; fi
+  bash "$sc" --message "$1" --require-deny > "$W/scrub.out" 2>&1; r=$?
+  case "$r" in
+    0) ;;
+    1) rules=$(grep -oE '\[[A-Za-z0-9#_-]+\]' "$W/scrub.out" | sort -u | tr '\n' ' ')
+       if ! grep -q '\[deny-list#' "$W/scrub.out"; then
+         echo "friction-row: note: scrub-check: ${rules}(generic rules only, not refused)" >&2
+       elif [ "$LNOK_SET" = 1 ]; then
+         echo "friction-row: note: scrub-check: ${rules}written as --lane-names-ok says" >&2
+       else
+         die 22 "scrub-check flags ${2:-the row}: ${rules}(the private deny-list: a lane, host or account name). This repository is public: name the role instead, or give --lane-names-ok '<reason>' (the reason is written on the row): nothing sent"
+       fi ;;
+    *) echo "friction-row: note: scrub-check could not run here (exit $r: no private deny-list?); lane and host names not checked" >&2 ;;
+  esac
+}
+
 if [ "$MODE" = dated ] || [ "$MODE" = closed ]; then printf '%s\n' "$MTEXT" > "$W/mark"; public_check "$W/mark"
+  [ "$MODE" != closed ] || scrub_check "$W/mark"   # a --dated mark holds its owner, a lane name by design: not scanned
 elif [ "$MODE" != row ]; then :
 elif [ -n "$ROWFILE" ]; then
   [ "$#" -eq 0 ] || usage
@@ -465,6 +511,7 @@ else
   elif guard_tool "$c1"; then
     die 22 "the tool '$c1' names a guard or hook: its row must carry the exact command it blocked (rule: a guard's row keeps its command, or it cannot be reproduced). Give --cmd '<command>', or --cmd-file <file|-> for several lines or a heredoc, or --cmd-lost '<reason>' when the command truly was not kept (the gap is written on the row)"
   fi
+  [ "$LNOK_SET" = 0 ] || c2="$c2; lane names ok: $LNOK"
   printf '| %s | %s | %s | %s |\n' "$NOW" "$c1" "$c2" "$c3" > "$W/rows"
   LABEL=$(printf '%s' "$c1" | tr -d '`' | cut -c1-60)
 fi
@@ -480,6 +527,7 @@ BAD=$(awk "$AWK_LIB"'{ why = lp_rowcheck(rtrim($0), 0)
 awk -v L="$FILER" "$AWK_LIB"'{ x = put_lane(rtrim($0), L); if (x == "" || lp_rowcheck(x, 1) != "" || ucells(x) != 5) exit 1; print x }' "$W/rows" > "$W/rows5" \
   || die 22 "a row the Lane cell cannot be put in: not a whole table row"
 public_check "$W/rows5"
+scrub_check "$W/rows"   # the rows as given, before the Lane cell went in
 # a guard's or hook's row in a row file carries its own cmd: field (the three-argument form checked this above)
 if [ -n "$ROWFILE" ]; then
   i=0
@@ -503,14 +551,17 @@ if grep -qE "$CMDFIELD" "$W/rows"; then
 fi
 
 WHO=$FILER
-if [ "$N" -eq 1 ]; then MSG="docs(friction): one row from $WHO ($LABEL)"; else MSG="docs(friction): $N rows from $WHO ($LABEL)"; fi
+# the commit message names no lane (Flow 96f3a497, Sen 12-27 08:1x): the git log of this public repository is public
+# too; the Lane cell keeps the filer. The message goes through scrub-check as well (below).
+if [ "$N" -eq 1 ]; then MSG="docs(friction): one row ($LABEL)"; else MSG="docs(friction): $N rows ($LABEL)"; fi
 DONE="$N row(s)"
 fi
-[ "$MODE" = shipped ] && { MSG="docs(friction): shipped $SFIX for one row from $FILER"; DONE="the shipped mark"; }
-[ "$MODE" = dated ] && { MSG="docs(friction): due $DDATE $DOWNER for one row from $FILER"; DONE="the due mark"; }
-[ "$MODE" = closed ] && { MSG="docs(friction): closed one row from $FILER"; DONE="the closed mark"; }
-[ "$MODE" = migrate ] && { MSG="docs(friction): Lane column, a lane cell before Fix on each row ($FILER)"; DONE="the Lane column"; }
+[ "$MODE" = shipped ] && { MSG="docs(friction): shipped $SFIX for one row"; DONE="the shipped mark"; }
+[ "$MODE" = dated ] && { MSG="docs(friction): due $DDATE for one row"; DONE="the due mark"; }
+[ "$MODE" = closed ] && { MSG="docs(friction): closed one row"; DONE="the closed mark"; }
+[ "$MODE" = migrate ] && { MSG="docs(friction): Lane column, a lane cell before Fix on each row"; DONE="the Lane column"; }
 MSG=$(printf '%s' "${MSG:-}" | tr -d '\r\n' | cut -c1-200)
+if [ -n "$MSG" ]; then printf '%s\n' "$MSG" > "$W/msg"; scrub_check "$W/msg" "the commit message"; fi
 
 read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt is 3
   # The sha and the content are two reads: another lane's write can land between them (12-19 09:1x, 4 of 8 marks died
