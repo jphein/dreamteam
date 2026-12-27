@@ -17,8 +17,9 @@ Mail words never leave the host (Sen 12-26 18:3x: "sender and time only, no rave
 redaction is not a login"): raven_last is {at, from}; the mailbox line's text is not read into the output.
 
 Redaction (contract "Redaction"): every pane line goes through gitleaks 8.30.1's rules
-(`gitleaks stdin`), each finding's secret replaced by [redacted]. When the pass cannot run or its report cannot be
-read, no line is judged: every line is dropped and `redaction_error` says why.
+(`gitleaks stdin`), each finding's secret replaced by [redacted]. When the pass cannot run, its report is empty or cannot
+be read, or a finding's secret is not on its stated lines, no line is judged: every line is dropped and `redaction_error`
+says why.
 
 Usage: hearth_collect.py [--host NAME] [--no-lanes] [--map SESSION=ID:MAILBOX ...]
 Which gitleaks (Flow 4e34f033): gitleaks_cmd(), shared with tests/test-hearth-feed.sh. mise on PATH, else ~/.local/bin/mise
@@ -197,17 +198,23 @@ def redact(texts):
         rc, out, err = run(cmd, timeout=20, data=("\n".join(clean) + "\n").encode("utf-8", "surrogateescape"))
         if rc != 0:
             raise RuntimeError(f"gitleaks exit {rc}")
-        findings = json.loads(out) if out.strip() else []
+        if not out.strip():     # gitleaks prints "[]" for no findings: no output is a pass that did not report
+            raise ValueError("empty report")
+        findings = json.loads(out)
         if not isinstance(findings, list):
             raise ValueError("report is not a list")
     except Exception as e:
         return [None] * len(texts), 0, f"redaction pass failed ({type(e).__name__}: {str(e)[:120]}); lines dropped"
     n = 0
+    read = list(clean)     # each finding is judged against the lines as read, not as an earlier finding redacted them
     for f in findings:
         secrets = {s for s in (f.get("Secret"), f.get("Match")) if isinstance(s, str) and s}
         start, end = int(f.get("StartLine", 0)), int(f.get("EndLine", f.get("StartLine", 0)))
         if not secrets or start < 1:
             return [None] * len(texts), 0, "redaction report without a line or secret; lines dropped"
+        # gitleaks numbers stdin lines from 1 as joined above; a secret not there cannot be redacted where it is
+        if not any(s in read[i] for i in range(start - 1, min(end, len(read))) for s in secrets):
+            return [None] * len(texts), 0, "redaction finding not on its stated line; lines dropped"
         for i in range(start - 1, min(end, len(clean))):
             for s in sorted(secrets, key=len, reverse=True):
                 if s in clean[i]:
