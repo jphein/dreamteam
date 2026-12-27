@@ -148,8 +148,12 @@ reset; lanes ha=claude-sonnet-5-5; set_model katana '"claude-sonnet-5-5"'; out=$
 [[ "$out" == *"CHECK model-default fail · katana claude-sonnet-5-5; lane ha claude-sonnet-5-5; 4 ok, expected claude-opus-5-5; 0 of 1 lanes ok · hourly"* ]] \
   && ok "lanes: a host and a lane wrong: both named, hosts first" || bad "host+lane" "$out"
 reset; rm -rf "$L"; mkdir -m 755 "$L"; out=$(run DREAMTEAM_LANE_REGISTRY="$L/missing")
-[[ "$out" == *"CHECK model-default warn · the lane registry could not be read;"* || "$out" == *"CHECK model-default ok ·"* ]] \
-  && ok "lanes: no registry dir: no false fail" || bad "lanes no registry" "$out"
+[[ "$out" == *"CHECK model-default ok · 5 hosts on claude-opus-5-5 (familiar, katana, serialhub, gpu0, gpu1) · hourly"* ]] \
+  && ok "lanes: no registry dir on this host: no lanes, the host line alone" || bad "lanes no registry" "$out"
+#    a record the registry refuses: warn, and the lanes it CAN read are still judged (a junk file hides no Sonnet lane)
+reset; lanes ha=claude-sonnet-5-5 money=claude-opus-5-5; printf 'junk\n' > "$L/odd.lane"; chmod 600 "$L/odd.lane"; out=$(run DREAMTEAM_LANE_REGISTRY="$L")
+[[ "$out" == *"CHECK model-default fail · lane ha claude-sonnet-5-5; a lane record the registry refuses (lane-registry.sh list);"*"1 of 2 lanes ok · hourly"* ]] \
+  && ok "lanes: a refused record warns, and the readable lanes are still judged" || bad "lanes refused record" "$out"
 
 # 10 the constant and its source; the default ssh command
 grep -qx 'EXPECTED_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"' "$S" && ok "one constant, claude-opus-5-5, citing MODEL-POLICY.md" || bad "constant"
