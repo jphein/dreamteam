@@ -1,8 +1,19 @@
-# Model policy — the cheapest model that fits the job
+# Model policy — lanes on Opus, their subagents on the cheapest model that fits the job
+
+**The hard rule (JP, Sun 2026-12-27 18:30):** "Make sure all lanes use Opus and make sure that's a rule. We can still use
+Sonnet and Haiku. Lanes can still use sonnet and haiku for discrete tasks, but lanes themselves have to be opus."
+
+- **Every lane session runs on Opus** (`claude-opus-*`). No exceptions, no step down for one row. No `--model` means the
+  fleet default below, which is Opus.
+- **Sonnet and Haiku are for a lane's discrete subagent tasks**, with the `MODEL-REASON:` first line
+  `agent-model-guard.sh` demands.
+- **The lead stays on Mythos.** It is not a lane.
+- Enforced by `scripts/lane-launch.sh` and `scripts/lane-relaunch.sh` (they start nothing on another model) and watched by
+  CHECK lane-model ("Mechanism" below).
 
 JP, Sun 2026-12-06 17:3x: "the lead (Sen) should use mythos but we should use whichever model makes sense for
-cost on the other lanes: haiku, sonnet, opus, fable". Supersedes "Opus at max effort by default" (2026-07-01 /
-2026-11-12). Why: every seat's weekly pool drains to zero and the pool is cost-weighted — a Mythos 5.1 turn costs it
+cost on the other lanes: haiku, sonnet, opus, fable". For lanes the rule above replaces it; for subagents it stands. It
+superseded "Opus at max effort by default" (2026-07-01 / 2026-11-12). Why: every seat's weekly pool drains to zero and the pool is cost-weighted — a Mythos 5.1 turn costs it
 2.5× an Opus 5.5 turn, Fable 5.2 2×, Sonnet 5.5 half, Haiku 5.5 a fortieth (API list, 2026-11-03 table).
 
 ## List price per MTok (in / out) the pool is weighted by
@@ -15,15 +26,18 @@ cost on the other lanes: haiku, sonnet, opus, fable". Supersedes "Opus at max ef
 | Fable 5.2 | `claude-fable-5-2` | 8 | 40 | 2 |
 | Fable 5.1 / Mythos 5.1 | `claude-fable-5-1` / `claude-mythos-5-1` | 10 | 50 | 2.5 |
 
-## Per-lane assignment (from Mon 2026-12-08 08:1x, at each lane's relaunch)
+## Per-lane assignment (from Sun 2026-12-27 18:30, at each lane's relaunch)
+
+Four rows (money, techempower, luna-deadlines, nebula-management) were on Sonnet 5.5 from 2026-12-08 for cost. They are on
+Opus since JP's rule of 2026-12-27 18:30.
 
 | lane | host | job | model | reason |
 |---|---|---|---|---|
 | Sen (lead, spire) | familiar | routing, rulings, JP-facing | Mythos 5.1 | JP's word 12-06 |
-| money | familiar | bookkeeping, credits, drafts | Sonnet 5.5 | text + arithmetic over records; judgment calls go to Sen |
-| techempower | familiar | admin docs, forms, drafts, site | Sonnet 5.5 | templated writing, reviewed by the lane's gates |
-| luna-deadlines | familiar | deadlines, cards, filings | Sonnet 5.5 | tracking and drafting |
-| nebula-management | serialhub | research, docs, audits | Sonnet 5.5 | reading and synthesis; a hard multi-source row may name Fable on the row |
+| money | familiar | bookkeeping, credits, drafts | Opus 5.5 | JP 12-27: every lane on Opus; judgment calls go to Sen |
+| techempower | familiar | admin docs, forms, drafts, site | Opus 5.5 | JP 12-27: every lane on Opus |
+| luna-deadlines | familiar | deadlines, cards, filings | Opus 5.5 | JP 12-27: every lane on Opus |
+| nebula-management | serialhub | research, docs, audits | Opus 5.5 | JP 12-27: every lane on Opus |
 | Squire (web agent) | katana | browser driving in JP's Brave | Opus 5.5 | JP 2026-12-08 09:4x "squire should be opus": his-hands pages, no misreads; Sonnet tried 12-08 09:35–09:4x |
 | plan-62 | familiar | plan site code, CHECKs, UI | Opus 5.5 | code JP sees daily; the visual gate |
 | realmwatch | familiar | infra, deploys, fleet checks | Opus 5.5 | deployed infrastructure |
@@ -33,9 +47,24 @@ cost on the other lanes: haiku, sonnet, opus, fable". Supersedes "Opus at max ef
 | subagents: sweeps, counts, format checks | any | mechanical | Haiku 5.5 | `MODEL-REASON:` line required by `agent-model-guard.sh` |
 | subagents: review / xreview second reads | any | judgment | inherit (lane's model) | — |
 
-A lane may ask Sen for a step up for one row (write it on the row); Fable is never a default. Any explicit `model` on a
+A lane that is not in the table runs on Opus too. Fable is never a default. Any explicit `model` on a
 subagent needs `MODEL-REASON:` as the prompt's first line (hook `~/.claude/hooks/agent-model-guard.sh`, test
 `~/.claude/tests/test-agent-model-guard.sh`).
+
+## Lane hosts
+
+JP, Sun 2026-12-27 18:36: "we should be using familiar and serialhub and katana before using ubox as a lane right?" A new
+lane goes on the first host in this order that has room:
+
+1. familiar
+2. serialhub
+3. gpu0, gpu1
+4. katana: 2 to 3 lanes, and only while JP is at it
+5. exchange
+
+**ubox0 carries no lane:** it is the production VM host. `lane-launch.sh` and `lane-relaunch.sh` refuse to start one there
+without a dated reason (`--host-reason "YYYY-MM-DD: why"`), so a boot relaunch never does. The order itself is not
+enforced: the scripts know the host they run on, not whether an earlier one has room.
 
 ## Fleet default
 
@@ -50,6 +79,10 @@ friction row b64488d), whose constant `EXPECTED_DEFAULT` must change together wi
   launch-env file (`~/.config/claude-code/env.sh`) sets it, else `LEAD_MODEL_DEFAULT` in the script, which is this
   table's Sen row (`claude-mythos-5-1`). Never settings.json `.model`: that is the fleet default (2026-12-17, JP 09:1x).
   `tests/test-lead-watchdog.sh` 11b pins the default to the Sen row: change both together.
+- **Every lane on Opus:** `lane_model_ok` in `scripts/lib/lane-launch-lib.sh` is the one test. `lane-launch.sh` refuses a
+  `--model`, and `lane-relaunch.sh` a recorded model, that is not a `claude-opus-*` id: nothing is started, exit 1, one
+  stderr line naming the rule. CHECK lane-model (`scripts/lane-model-check.sh`, nightly, and for its own host after a
+  relaunch) reads every registered lane's pane title and record and fails when one is not on Opus.
 - The lane registry carries each lane's model (`scripts/lane-registry.sh record <lane> --model <id>`); `lane-relaunch.sh`
   starts it with that model. Changing a running lane's model = a relaunch at its next idle (Monday 08:1x first).
 - CHECK seat-need (plan-62 row b46cc922) reports assistant messages per model per lane per day from the transcripts and

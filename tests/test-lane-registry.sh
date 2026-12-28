@@ -189,21 +189,21 @@ hook() {  # hook <display answer> <stdin> [cwd]   (in tmux pane %7; HOOK_SELF pi
   printf '%s' "$1" > "$T/st/display"; proctable
   ( cd "${3:-$T/work/a}" && printf '%s' "$2" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF="${HOOK_SELF:-900100}" DREAMTEAM_LANE_PROC_ROOT="$T/proc" ${HOOK_ENTRY:+CLAUDE_CODE_ENTRYPOINT="$HOOK_ENTRY"} bash "$REG" record --hook > "$T/out" 2> "$T/err" ); echo $? > "$T/rc"
 }
-J="{\"session_id\":\"$SID5\",\"model\":\"opus-x\",\"cwd\":\"/elsewhere\",\"source\":\"resume\"}"     # SID5 was made in work/a; the payload's cwd is NOT what is recorded
+J="{\"session_id\":\"$SID5\",\"model\":\"claude-opus-x\",\"cwd\":\"/elsewhere\",\"source\":\"resume\"}"     # SID5 was made in work/a; the payload's cwd is NOT what is recorded
 fresh; reg record money --cwd "$T/work/b" --sid "$SID1"       # seeded: SID1 in work/b. The hook runs in a THIRD place ($T/work); SID5 was made in work/a
 hook money:1.2 "$J" "$T/work"; reg get money
-[ "$(cat "$T/rc")" = 0 ] && grep -qx "sid=$SID5" "$T/out" && grep -qx "pane=money:1.2" "$T/out" && grep -qx "cwd=$T/work/a" "$T/out" && grep -qx "model=opus-x" "$T/out" && grep -qx "parked=no" "$T/out" \
+[ "$(cat "$T/rc")" = 0 ] && grep -qx "sid=$SID5" "$T/out" && grep -qx "pane=money:1.2" "$T/out" && grep -qx "cwd=$T/work/a" "$T/out" && grep -qx "model=claude-opus-x" "$T/out" && grep -qx "parked=no" "$T/out" \
   && ok "hook: a registered lane's record (seeded with SID1 in work/b, the hook itself running in a third directory) gets the new session id, pane and model, and the directory THAT session's transcript is keyed on: not the hook's own, not the old one" || bad "hook refresh: $(cat "$T/out")"
 [ ! -s "$T/err" ] && ok "hook: silent" || bad "hook printed: $(cat "$T/err")"
 #    PR 341: the directory is the transcript's, never the hook's own and never the old record's
 hook money:1.2 "$J" "$T/work/b"; reg get money; grep -qx "cwd=$T/work/a" "$T/out" && ok "hook fired from ANOTHER directory (a session resumed elsewhere): the record still gets the directory the session was made in" || bad "hook from elsewhere: $(cat "$T/out")"
 ln -s "$T/work/a" "$T/work/link-a"; mkdir -p "$T/projects/$(proj "$T/work/link-a")"; trx "$T/work/link-a" > "$T/projects/$(proj "$T/work/link-a")/$SID7.jsonl"     # an older start: keyed on the symlink spelling
-J7="{\"session_id\":\"$SID7\",\"model\":\"opus-x\",\"cwd\":\"$T/work/a\",\"source\":\"resume\"}"
+J7="{\"session_id\":\"$SID7\",\"model\":\"claude-opus-x\",\"cwd\":\"$T/work/a\",\"source\":\"resume\"}"
 reg record money --cwd "$T/work/link-a" --sid "$SID1"; hook money:1.2 "$J7"; reg get money; rel --dry-run
-grep -qx "cwd=$T/work/link-a" "$T/lanes/money.lane" && grep -qx "sid=$SID7" "$T/lanes/money.lane" && [ "$(cat "$T/out")" = "lane money: would relaunch (resume 77777777 in $T/work/link-a, model opus-x)" ] \
+grep -qx "cwd=$T/work/link-a" "$T/lanes/money.lane" && grep -qx "sid=$SID7" "$T/lanes/money.lane" && [ "$(cat "$T/out")" = "lane money: would relaunch (resume 77777777 in $T/work/link-a, model claude-opus-x)" ] \
   && ok "a session keyed on the SYMLINK spelling, the hook fired from the physical path: the record holds the symlink spelling with that session id, and the relaunch would resume it (not foreign)" || bad "symlink-keyed sid: $(cat "$T/out") / $(cat "$T/lanes/money.lane")"
 hook money:1.2 "$J"; reg get money; rel --dry-run
-grep -qx "cwd=$T/work/a" "$T/lanes/money.lane" && grep -qx "sid=$SID5" "$T/lanes/money.lane" && [ "$(cat "$T/out")" = "lane money: would relaunch (resume 55555555 in $T/work/a, model opus-x)" ] \
+grep -qx "cwd=$T/work/a" "$T/lanes/money.lane" && grep -qx "sid=$SID5" "$T/lanes/money.lane" && [ "$(cat "$T/out")" = "lane money: would relaunch (resume 55555555 in $T/work/a, model claude-opus-x)" ] \
   && ok "then a FRESH session keyed on the physical spelling: it REPLACES the symlink record (directory and session id from one namespace), and the relaunch would resume it" || bad "fresh sid over a symlink record: $(cat "$T/out") / $(cat "$T/lanes/money.lane")"
 rm -f "$T/lanes/.relaunch.lock" "$T/work/link-a"
 #    no transcript yet: only a NEW session, and only on Claude Code's own word of where it will be keyed
@@ -794,7 +794,7 @@ lau money --cwd "$T/work/a" --sid "$SID1"; [ "$?" = 1 ] && grep -q "a tmux sessi
 fresh; printf 'fresh1:0.0' > "$T/st/display"; lau fresh1 --cwd "$T/work/b"; rc=$?
 [ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=fresh1; claude --permission-mode bypassPermissions'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
   && ok "lane-launch without --sid starts a NEW session (no --resume), types nothing without --brief, and records the lane without a session id" || bad "new session: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session') $(cat "$T/out")"
-proctable; ( cd "$T/work/b" && printf '{"session_id":"%s","model":"opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT="$T/proc" bash "$REG" record --hook ); reg get fresh1
+proctable; ( cd "$T/work/b" && printf '{"session_id":"%s","model":"claude-opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT="$T/proc" bash "$REG" record --hook ); reg get fresh1
 grep -qx "sid=$SID8" "$T/out" && ok "the new lane's own SessionStart hook then writes its session id into that record: a lane started this way can be brought back" || bad "hook after launch: $(cat "$T/out")"
 #    friction 207c3ea (2026-12-26): every lane got AGENT_MAIL_FROM=<its name>, and raven refuses a sender that is no raven
 #    agent (worker lanes such as <lane>-w1), so those workers unset it on every send. The name is exported only when raven
@@ -862,9 +862,9 @@ rm -rf "$T/open"
 
 #    round 3 (3): registered BEFORE it is started, so a hook that fires at once finds its record
 fresh; proctable; printf 'early:0.0' > "$T/st/display"
-printf 'cd "%s" && printf %s | env -u LANE_REGISTRY_INNER TMUX=x TMUX_PANE=%%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT=%s bash "%s" record --hook\n' "$T/work/b" "'{\"session_id\":\"$SID8\",\"model\":\"opus-x\",\"source\":\"startup\",\"cwd\":\"$T/work/b\",\"transcript_path\":\"$T/projects/$(proj "$T/work/b")/$SID8.jsonl\"}'" "$T/proc" "$REG" > "$T/st/on-new"
+printf 'cd "%s" && printf %s | env -u LANE_REGISTRY_INNER TMUX=x TMUX_PANE=%%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT=%s bash "%s" record --hook\n' "$T/work/b" "'{\"session_id\":\"$SID8\",\"model\":\"claude-opus-x\",\"source\":\"startup\",\"cwd\":\"$T/work/b\",\"transcript_path\":\"$T/projects/$(proj "$T/work/b")/$SID8.jsonl\"}'" "$T/proc" "$REG" > "$T/st/on-new"
 lau early --cwd "$T/work/b" --model claude-opus-first; rc=$?; reg get early
-[ "$rc" = 0 ] && grep -qx "sid=$SID8" "$T/out" && grep -qx "pane=early:0.0" "$T/out" && grep -qx "model=opus-x" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" \
+[ "$rc" = 0 ] && grep -qx "sid=$SID8" "$T/out" && grep -qx "pane=early:0.0" "$T/out" && grep -qx "model=claude-opus-x" "$T/out" && grep -qx "cwd=$T/work/b" "$T/out" \
   && ok "the new lane's SessionStart hook fires DURING the launch (before lane-launch's next line): its session id is in the record afterwards, with the pane the launch added" || bad "hook during launch: rc=$rc $(cat "$T/out")"
 #    round 3 (4): the record says what was started: nothing of an older launch survives a fresh one
 fresh; printf 'money:0.0' > "$T/st/display"; reg record money --cwd "$T/work/a" --sid "$SID1" --pane money:3.1 --model old-model --parked yes

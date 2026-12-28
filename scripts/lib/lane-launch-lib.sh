@@ -37,6 +37,24 @@ ready() {   # the input box is on the screen: only a box state the parser recogn
   case "$st" in typed|queued|ghost|empty) return 0;; *) return 1;; esac
 }
 
+# lane_model_ok <model>: may a LANE run on it? 0 for none (the fleet default, claude-opus-*: docs/MODEL-POLICY.md) and for a
+# claude-opus-* id, with a [1m]-style suffix or without; 1 for anything else, the CLI's short names (opus, sonnet)
+# included: what they mean changes with the CLI. JP 2026-12-27 18:30, a hard rule (Flow b6616c9d): "lanes themselves have
+# to be opus". The one test; lane-launch.sh, lane-relaunch.sh and lane-model-check.sh all ask it.
+lane_model_ok() { [ -z "$1" ] || [[ "$1" =~ ^claude-opus-[A-Za-z0-9._-]+(\[[A-Za-z0-9]+\])?$ ]]; }
+LANE_MODEL_RULE="every lane runs on Opus (docs/MODEL-POLICY.md): Sonnet and Haiku are for a lane's subagents"
+
+# lane_host_ok <host> <reason>: may a lane start on this host? Every host but ubox0, the production VM host (JP 2026-12-27
+# 18:36; docs/MODEL-POLICY.md "Lane hosts"). ubox0 needs a dated reason, "YYYY-MM-DD: why", its date real and not in the
+# future; a boot relaunch gives none, so it starts nothing there.
+lane_host_ok() {
+  [ "$1" = ubox0 ] || return 0
+  [[ "$2" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}):\ *[^[:space:]] ]] && [[ "$2" != *[[:cntrl:]]* ]] || return 1
+  local d=${BASH_REMATCH[1]}
+  [ "$(date -d "$d" +%F 2>/dev/null)" = "$d" ] && [[ ! "$d" > "$(date +%F)" ]]
+}
+LANE_HOST_RULE='ubox0 carries no lane (docs/MODEL-POLICY.md "Lane hosts") without --host-reason "YYYY-MM-DD: why"'
+
 # resumable <cwd> <sid>: may this session id be resumed in this directory?
 #   0 yes: its transcript is a plain file under the project dir Claude Code derives from <cwd> (every character
 #     that is not a letter or a digit becomes -), AND the transcript's own first recorded cwd equals <cwd> byte for

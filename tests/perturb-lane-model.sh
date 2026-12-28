@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# dreamteam — perturbations for the lane model and lane host rules (Flow b6616c9d). By hand, not under run.sh.
+#   perturb-lane-model.sh [-j N]    N mutants at a time (default 4)
+# Each mutant is one change in its own copy of the tree; its suite must go red (rc 1 with a FAIL line). A mutant that does
+# not apply, does not parse, or leaves the suite green is a PROBLEM. The controls (no change) must be green.
+# launch: section 9 of tests/test-lane-registry.sh on that suite's own harness · check: tests/test-lane-model-check.sh
+# The last line is "problems=<n>"; exit 0 only when n is 0.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; J=4
+[ "${1:-}" = -j ] && [[ "${2:-}" =~ ^[1-9][0-9]?$ ]] && J=$2
+W=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/perturb-lane-model.XXXXXX") || exit 2
+trap 'rm -rf -- "${W:?}"' EXIT
+cat > "$W/mutants.py" <<'EOF'
+LIB, LAU, REL, CHK = "scripts/lib/lane-launch-lib.sh", "scripts/lane-launch.sh", "scripts/lane-relaunch.sh", "scripts/lane-model-check.sh"
+M = {
+ "control-launch": ("launch", None),
+ "control-check": ("check", None),
+ "L1 any model is a lane model": ("launch", (LIB, '|| [[ "$1" =~ ^claude-opus-', '|| true || [[ "$1" =~ ^claude-opus-')),
+ "L2 the id is not anchored": ("launch", (LIB, '=~ ^claude-opus-', '=~ claude-opus-')),
+ "L3 a launch without a model is refused": ("launch", (LIB, 'lane_model_ok() { [ -z "$1" ] || ', 'lane_model_ok() { ')),
+ "L4 lane-launch does not ask": ("launch", (LAU, 'lane_model_ok "$model" || fail', 'true || fail')),
+ "L5 lane-relaunch does not ask": ("launch", (REL, 'lane_model_ok "$model" ||', 'true ||')),
+ "L6 a refused relaunch exits 0": ("launch", (REL, '$LANE_MODEL_RULE$now" >&2; rc=1; continue', '$LANE_MODEL_RULE$now" >&2; continue')),
+ "H1 ubox0 is a host like any other": ("launch", (LIB, '[ "$1" = ubox0 ] || return 0', 'return 0')),
+ "H2 any reason will do": ("launch", (LIB, '|| return 1\n  local d=', '|| return 0\n  local d=')),
+ "H3 a date that does not exist": ("launch", (LIB, '[ "$(date -d "$d" +%F 2>/dev/null)" = "$d" ] && ', '')),
+ "H4 a date in the future": ("launch", (LIB, ' && [[ ! "$d" > "$(date +%F)" ]]', '')),
+ "H5 lane-relaunch does not ask": ("launch", (REL, 'lane_host_ok "$HOST" "$HREASON" ||', 'true ||')),
+ "R1 no check after a relaunch": ("launch", (REL, 'if [ "$started" -gt 0 ]; then', 'if false; then')),
+ "R2 the check runs when nothing was relaunched": ("launch", (REL, 'if [ "$started" -gt 0 ]; then', 'if true; then')),
+ "C1 the title is not judged": ("check", (CHK, '[ "$run" != title ] ||', 'true ||')),
+ "C2 the record is not judged": ("check", (CHK, 'lane_model_ok "$model" || why=', 'true || why=')),
+ "C3 a title only starts like Opus": ("check", (CHK, '[ "${title%% *}" = Opus ]', '[[ "$title" == Opus* ]]')),
+ "C4 any pane of the session is judged": ("check", (CHK, 'mine.get(d["pane"]) or (list(mine.values())[0] if len(mine) == 1 else None)', 'list(mine.values())[-1]')),
+ "C5 a bad lane exits 0": ("check", (CHK, '[ "$st" != fail ]\n', 'true\n')),
+ "C6 an unjudged lane is ok": ("check", (CHK, '[ "${#odd[@]}" = 0 ] || st=warn;', '')),
+ "C7 a cut answer is believed": ("check", (CHK, '|| { WHY="the probe printed nothing usable"; return 1; }', '|| :')),
+ "C8 a failed tmux reads as not running": ("check", (CHK, 'if not tmux_ok:', 'if False:')),
+ "C9 no lane anywhere is ok": ("check", (CHK, '[ "$total" = 0 ]; then st=warn;', '[ "$total" = 0 ]; then')),
+ "C10 --local publishes": ("check", (CHK, 'if [ "$ONE" = 1 ]; then printf', 'if false; then printf')),
+ "C11 a foreign record counts": ("check", (CHK, 'if d["host"].lower() != host:', 'if False:')),
+}
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) == 1:
+        print("\n".join(M)); sys.exit(0)
+    kind, ch = M[sys.argv[1]]
+    if ch:
+        f = sys.argv[2] + "/" + ch[0]; s = open(f, encoding="utf-8").read()
+        if s.count(ch[1]) != 1:
+            print("NOT APPLIED"); sys.exit(0)
+        open(f, "w", encoding="utf-8").write(s.replace(ch[1], ch[2]))
+    print(kind)
+EOF
+one() {
+  local n=$1 d k rc t; d=$(mktemp -d "$W/m.XXXXXX") || exit 1
+  cp -r "$ROOT/scripts" "$ROOT/tests" "$ROOT/systemd" "$ROOT/docs" "$ROOT/skills" "$ROOT/config.json" "$d/"
+  k=$(python3 -I "$W/mutants.py" "$n" "$d")
+  for f in lib/lane-launch-lib lane-launch lane-relaunch lane-model-check; do bash -n "$d/scripts/$f.sh" 2>/dev/null || k="NOT PARSED"; done
+  case "$k" in
+    launch) t="$d/tests/zz-section9.sh"
+            { sed -n '1,/^# 1\. the registry round trip/p' "$ROOT/tests/test-lane-registry.sh"; sed -n '/^# 9\. EVERY LANE ON OPUS/,$p' "$ROOT/tests/test-lane-registry.sh"; } > "$t" ;;
+    check)  t="$d/tests/test-lane-model-check.sh" ;;
+    *)      echo "PROBLEM: $n: $k"; return ;;
+  esac
+  timeout 300 bash "$t" > "$d/out" 2>&1; rc=$?
+  case "$n:$rc" in
+    control-*:0) echo "GREEN: $n ($(grep -c '^PASS' "$d/out") checks)" ;;
+    control-*)   echo "PROBLEM: $n is red (rc $rc): $(grep '^FAIL' "$d/out" | head -n 1)" ;;
+    *:1) if grep -q '^FAIL' "$d/out"; then echo "RED: $n: $(grep -c '^FAIL' "$d/out") checks, first: $(grep '^FAIL' "$d/out" | head -n 1 | cut -c7-130)"; else echo "PROBLEM: $n: rc 1 without a FAIL line"; fi ;;
+    *) echo "PROBLEM: $n: the suite ended $rc" ;;
+  esac
+  rm -rf -- "${d:?}"
+}
+export ROOT W; export -f one
+python3 -I "$W/mutants.py" | xargs -d '\n' -P "$J" -I{} bash -c 'one "$1"' _ {} | tee "$W/results"
+want=$(python3 -I "$W/mutants.py" | wc -l); got=$(grep -cE '^(RED|GREEN): ' "$W/results")
+echo "problems=$((want - got))"; [ "$want" = "$got" ]

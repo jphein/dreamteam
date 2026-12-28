@@ -107,11 +107,13 @@ reset; lane gpu1 last claude-sonnet-5-5 "$N"; touch "$F/gpu1/CUT"; run; has 'war
 reset; mv "$F/gpu0/$D/worker.lane" "$F/gpu0/real"; ln -s "$F/gpu0/real" "$F/gpu0/$D/worker.lane"; run; has 'worker@gpu0 unjudged (its record is refused)' && ok "a record that is a symlink: unjudged" || bad "symlink" "$out"
 reset; sed -i 's/^name=.*/name=else/' "$F/gpu0/$D/worker.lane"; run; has 'worker@gpu0 unjudged (its record is refused)' && ok "a record under another name: unjudged" || bad "name" "$out"
 reset; sed -i '/^model=/d' "$F/gpu0/$D/worker.lane"; run; has 'worker@gpu0 unjudged (its record is refused)' && ok "a record with no model line: unjudged, not 'fleet default'" || bad "no model line" "$out"
-reset; sed 's/^host=.*/host=gpu1/; s/^model=.*/model=claude-sonnet-5-5/; s/^name=.*/name=copy/' "$F/gpu0/$D/worker.lane" > "$F/gpu0/$D/copy.lane"; run
+reset; sed 's/^host=.*/host=gpu1/; s/^model=.*/model=claude-sonnet-5-5/; s/^name=.*/name=copy/' "$F/gpu0/$D/worker.lane" > "$F/gpu0/$D/copy.lane"; chmod 600 "$F/gpu0/$D/copy.lane"; run
 has 'ok · 4 lanes on Opus' && ok "a record of another host (synced or copied): not this host's lane" || bad "foreign" "$out"
 empty_hosts; run; has 'warn · no registered lane was seen on any host' && has 'rc=0' && ok "no lane anywhere: warn (a zero is not evidence)" || bad "none" "$out"
 reset; H='familiar bad;host'; run; unset H; has 'unjudged' && has 'warn' && ! grep -q ';' "$TMP/sshlog" && ok "a host name that is not one never reaches ssh" || bad "host name" "$out"
 reset; lane gpu0 esc $'claude-son\x1b[31m· x' "$O"; run; [ "$(grep -c . <<<"$out")" = 2 ] && ! grep -q $'\x1b' <<<"$out" && has 'esc@gpu0' && ok "control bytes in a record reach the line escaped: one line" || bad "escape" "$(cat -v <<<"$out")"
+
+reset; chmod 664 "$F/gpu0/$D/worker.lane"; run; has 'worker@gpu0 unjudged (its record is refused)' && ok "a record others can write: unjudged" || bad "writable" "$out"
 
 # --local: this host only, printed, never published
 reset; lane familiar bad1 claude-sonnet-5-5 "$N"; lane gpu0 bad2 claude-sonnet-5-5 "$N"; run --local

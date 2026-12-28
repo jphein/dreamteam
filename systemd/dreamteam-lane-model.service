@@ -1,0 +1,13 @@
+[Unit]
+Description=dreamteam: CHECK lane-model (is every registered lane on Opus, by its pane title and its record?)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+# A user unit runs with systemd's boot PATH, which has none of the user bin dirs (Flow row 3149cd70). The script
+# needs python3, ssh, tmux and timeout. System dirs FIRST, user dirs after: a file in ~/.local/bin can only add a name.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.npm-global/bin
+# exit 1 = a lane is not on Opus: the unit then shows as failed, on purpose
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lane-model-check.sh
+Nice=10
+TimeoutStartSec=3min

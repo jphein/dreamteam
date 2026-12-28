@@ -5,13 +5,15 @@
 # where it ran or how to bring it back, and a reboot lost all seven. A lane started through this script has a
 # record in the lane registry from its first second; scripts/lane-relaunch.sh brings exactly those back at boot.
 #
-#   lane-launch.sh <name> --cwd DIR [--sid UUID] [--model M] [--brief "one line"]
+#   lane-launch.sh <name> --cwd DIR [--sid UUID] [--model M] [--host-reason "YYYY-MM-DD: why"] [--brief "one line"]
 #
 #   <name>     the lane's name = its tmux session name (never the lead's)
 #   --cwd      the directory its Claude Code runs in (must exist)
 #   --sid      resume this Claude Code session; without it a NEW session is started, and its id reaches the record
 #              through the SessionStart hook (`lane-registry.sh record --hook` refreshes a registered lane)
-#   --model    passed to claude as --model
+#   --model    passed to claude as --model: a claude-opus-* id, or left out for the fleet default. Every lane runs on
+#              Opus (JP 2026-12-27, Flow b6616c9d; docs/MODEL-POLICY.md): anything else is refused
+#   --host-reason  needed on ubox0 only, which carries no lane: a dated reason, said on stderr
 #   --brief    one line typed into the lane once its prompt is there (C-u, the text, a 2 s pause, Enter, the input
 #              box read back); without it nothing is typed
 #
@@ -22,7 +24,8 @@
 # before it is started, so the new lane's SessionStart hook always finds a record to write its session id into,
 # and a lane whose brief did not land is still registered. When tmux cannot start the session the registry is
 # put back as it was. A launch without --sid or --model CLEARS those fields of an older record.
-# Refused, nothing started: a tmux session of that name already exists (running or not: never a second one, never
+# Refused, nothing started: a model that is not Opus · ubox0 without a dated reason · a tmux session of
+# that name already exists (running or not: never a second one, never
 # someone's shell taken over) · a record of that name for another host · a --sid that is not a session started in
 # --cwd (see resumable in the lib) · a registry dir that is not trusted.
 # It takes the relaunch's lock (waiting up to 30 s), so a boot relaunch and a launch by the lead never race for
@@ -47,20 +50,24 @@ HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null 
 fail() { echo "lane-launch: $1" >&2; exit "${2:-1}"; }
 . "$ROOT/scripts/lib/lane-launch-lib.sh" || fail "no lane-launch-lib.sh beside this script"
 
-name="${1:-}"; [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] || fail "usage: lane-launch.sh <name> --cwd DIR [--sid UUID] [--model M] [--brief \"one line\"]" 22; shift
+name="${1:-}"; [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] || fail "usage: lane-launch.sh <name> --cwd DIR [--sid UUID] [--model M] [--host-reason \"YYYY-MM-DD: why\"] [--brief \"one line\"]" 22; shift
 [ "$name" != "$LEAD" ] && [ "$name" != spire ] || fail "the lead is not a lane: refused" 22
-cwd=""; sid=""; model=""; BRIEF=""
+cwd=""; sid=""; model=""; BRIEF=""; HREASON=""
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || fail "$1 needs a value" 22
   case "$1" in
     --cwd)   [[ "$2" =~ ^/[A-Za-z0-9_./\ +@-]*$ ]] && [[ "$2" != *..* ]] || fail "the cwd must be an absolute plain path" 22; cwd=$2 ;;
     --sid)   [[ "$2" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "the session id is not a uuid" 22; sid=$2 ;;
     --model) [[ "$2" =~ ^[A-Za-z0-9][][A-Za-z0-9_.:-]{0,62}$ ]] || fail "the model name is not plain" 22; model=$2 ;;
+    --host-reason) HREASON=$2 ;;
     --brief) case "$2" in *$'\n'*|*$'\r'*|"") fail "the brief must be one line" 22 ;; esac; BRIEF=$2 ;;
     *) fail "unknown option $1" 22 ;;
   esac; shift 2
 done
 [ -n "$cwd" ] || fail "--cwd is needed" 22
+lane_model_ok "$model" || fail "$name on $model: refused, nothing started: $LANE_MODEL_RULE"
+lane_host_ok "$HOST" "$HREASON" || fail "$name on $HOST: refused, nothing started: $LANE_HOST_RULE"
+[ "$HOST" != ubox0 ] || echo "lane-launch: $name on $HOST, reason given: $HREASON" >&2
 [[ "$ENVF" =~ ^/[A-Za-z0-9_./-]+$ ]] || fail "the env file path is not plain" 22
 [[ "$READY_S" =~ ^[0-9]+$ ]] && [[ "$PAUSE_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$STEP_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$LOCK_WAIT_S" =~ ^[0-9]+$ ]] || fail "the wait settings must be numbers" 22
 
