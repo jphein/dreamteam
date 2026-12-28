@@ -203,8 +203,9 @@ hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 # .svg (it can hold a script), and not skills/, agents/, commands/ or a CLAUDE.md/AGENTS.md: agents run on those. By
 # mode: from the head's tree, since a file list carries no mode; only a deleted file or a rename's old name may be absent
 # there. Names are read again for this, JSON-encoded, one per line: a newline in a name can then neither split it nor
-# forge another entry (Oracle r1 on dreamteam 815). Over 300 files the list has no count to hold it to: run the suite.
-DOCS_RE='^([A-Za-z0-9._ -]+/)*[A-Za-z0-9._ -]+\.(md|rst|adoc)$|^(.*/)?docs/([A-Za-z0-9._ -]+/)*[A-Za-z0-9._ -]+\.(txt|png|jpe?g|gif|webp)$'
+# forge another entry (Oracle r1 on dreamteam 815). DOCS_RE takes plain ASCII names only, so neither an escaped name nor one
+# with U+FFFD (all bytes that are not UTF-8 arrive as that, so two files can share a name; r2) is a document. Over 300 files the list has no count to hold it to: run the suite.
+DOCS_RE='^([A-Za-z0-9._ -]+/)*[A-Za-z0-9._ -]+\.(md|rst|adoc)$|^([A-Za-z0-9._ -]+/)*docs/([A-Za-z0-9._ -]+/)*[A-Za-z0-9._ -]+\.(txt|png|jpe?g|gif|webp)$'
 AGENT_RE='(^|/)(skills|agents|commands|output-styles)/|(^|/)(CLAUDE|AGENTS|SKILL)(\.local)?\.md$'
 if [[ "${SUITE,,}" =~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]; then   # "none.", "none (docs only)" and the like claim the same
   if [ "$nchanged" -gt 300 ]; then
@@ -215,15 +216,15 @@ if [[ "${SUITE,,}" =~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]; then   # "none.", "none (
   tree=$("$GH" api "repos/$repo/git/trees/$headsha?recursive=1" --jq 'if .truncated == false and (.tree | type) == "array" and all(.tree[]; (.path | type) == "string" and (.mode | type) == "string") then "tree", (.tree[] | select(.mode != "040000") | "\(.mode) \(.path | @json)") else error("not a whole tree") end' 2>/dev/null) \
     && [ "${tree%%$'\n'*}" = tree ] \
     || { echo "NOT MERGED: cannot read the whole git tree of $repo#$pr at ${headsha:0:8}, so --suite none cannot be checked; name the suite that ran" >&2; exit 3; }
-  notdocs=$(while IFS= read -r f; do
-      there=${f%% *}; f=${f#* }; f=${f#\"}; f=${f%\"}   # an escaped name keeps its backslash, which DOCS_RE has no place for
+  notdocs=$(LC_ALL=C; while IFS= read -r f; do   # C: a range such as [a-z] is ASCII whatever the caller's locale
+      there=${f%% *}; f=${f#* }; f=${f#\"}; f=${f%\"}
       if ! [[ "$f" =~ $DOCS_RE ]] || [[ "$f" =~ $AGENT_RE ]] || grep -qE "$SENSITIVE_RE" <<< "$f"; then printf '  %s\n' "$f"
       else m=$(P="\"$f\"" awk '{ m = $1; sub(/^[0-9]+ /, "") } $0 == ENVIRON["P"] { print m; exit }' <<< "$tree")
         case "$there $m" in "gone "|*" 100644") ;; "here ") printf "  %s (not in the head's tree)\n" "$f" ;; *) printf '  %s (mode %s)\n' "$f" "$m" ;; esac
       fi
     done <<< "$named")
   if [ -n "$notdocs" ]; then
-    echo "NOT MERGED: --suite none is for a docs-only PR with no executable file; $repo#$pr also changes:" >&2
+    echo "NOT MERGED: --suite none is for a docs-only PR with no executable file ('$SUITE' is read as none); $repo#$pr also changes:" >&2
     head -n 8 <<< "$notdocs" >&2
     echo "  Run the suite at the head, then name it: --gate-rc 0 --suite \"<the full suite command>\"" >&2
     exit 2

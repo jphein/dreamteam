@@ -70,7 +70,7 @@ for w in None "  none  " NONE "none (docs only)" none. "(none)" $'none\u00a0' "n
 # names as GitHub sends them, control characters included (Oracle r1 on dreamteam 815): prj FILES-JSON TREE-JSON,
 # the tree in git's order (the plain name first)
 prj(){ jq -n --argjson f "$1" '{files: $f}' > "$t/compare.json"; jq -n --argjson e "$2" '{truncated: false, tree: $e}' > "$t/tree.json"; }
-refusedj(){ prj "$3" "$4"; none; [ "$rc" = 2 ] && ! merged && grep -q "docs-only PR with no executable file" <<<"$out" && grep -qF -- "  $2" <<<"$out" \
+refusedj(){ prj "$3" "$4"; none; [ "$rc" = 2 ] && ! merged && grep -q "docs-only PR with no executable file" <<<"$out" && grep -qF -- "$2" <<<"$out" \
   && ok "--suite none refused: $1" || bad "json: $1 [$rc $out]"; }
 refusedj "an executable whose name ends in a newline, beside the plain name" 'docs/a.md\n' \
   '[{"filename":"docs/a.md\n"}]' '[{"mode":"100644","path":"docs/a.md"},{"mode":"100755","path":"docs/a.md\n"}]'
@@ -80,12 +80,19 @@ for m in 100755 120000; do
 done
 refusedj "a tree name that forges the line of an executable" 'docs/x.md (mode 100755)' \
   '[{"filename":"docs/x.md"}]' '[{"mode":"100644","path":"a.md\n100644 docs/x.md"},{"mode":"100644","path":"a.md\n100644 \"docs/x.md"},{"mode":"100755","path":"docs/x.md"}]'
+# bytes that are not UTF-8 all arrive as U+FFFD, so two files can carry one name: no such name is a document (Oracle r2)
+for m in 100755 120000; do
+  refusedj "a lossy name shared with a plain file, mode $m" 'docs/a.txt' \
+    '[{"filename":"\ufffd/docs/a.txt"}]' '[{"mode":"100644","path":"\ufffd/docs/a.txt"},{"mode":"'$m'","path":"\ufffd/docs/a.txt"}]'
+done
 refusedj "a changed document the head's tree does not list" "docs/x.md (not in the head's tree)" \
   '[{"filename":"docs/x.md","status":"modified"}]' '[{"mode":"100644","path":"README.md"}]'
 jq -n '{files: [range(301) | {filename: "docs/n\(.).md"}]}' > "$t/compare.json"; jq '{truncated: false, tree: [.files[] | {mode: "100644", path: .filename}]}' "$t/compare.json" > "$t/tree.json"; none
 [ "$rc" = 2 ] && ! merged && grep -q "over 300 files" <<<"$out" && ok "--suite none refused over 300 files: that list has no count to hold it to" || bad "301 [$rc $out]"
 jq -n '{files: [range(300) | {filename: "docs/n\(.).md"}]}' > "$t/compare.json"; jq '{truncated: false, tree: [.files[] | {mode: "100644", path: .filename}]}' "$t/compare.json" > "$t/tree.json"; none
 [ "$rc" = 0 ] && merged && ok "control: 300 plain documents merge with --suite none" || bad "300 [$rc $out]"
+S="none/run.sh"; refused "a label that begins with none, and the refusal says so" "src/app.py" 100644:src/app.py; unset S
+grep -qF "'none/run.sh' is read as none" <<<"$out" && ok "the refusal quotes the label it read as none" || bad "label [$out]"
 pr 100644:src/app.py; run --gated-sha "$HEAD" --gate-rc 0 --suite "nonesuch-tests"
 [ "$rc" = 0 ] && merged && ! grep -q "git/trees" "$t/calls" && ok "control: a suite whose name only begins with those letters is a suite" || bad "nonesuch [$rc $out]"
 pr 100644:src/app.py; run --dry-run --gated-sha "$HEAD" --gate-rc 0 --suite none

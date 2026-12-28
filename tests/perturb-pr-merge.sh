@@ -80,6 +80,7 @@ M = {
  "M56 only the bare word none checked":    (G, '=~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]', '=~ ^[[:space:]]*none[[:space:]]*$ ]]'),
  "M57 an output style counts as a document": (G, '|commands|output-styles)/', '|commands)/'),
  "M58 a rename's old name not judged":     (G, ', (.previous_filename // empty | \\"gone \\" + @json)) else', ') else'),
+ "M59 any directory name above docs/":     (G, '|^([A-Za-z0-9._ -]+/)*docs/', '|^(.*/)?docs/'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
