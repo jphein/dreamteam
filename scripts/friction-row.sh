@@ -489,8 +489,10 @@ scrub_check() {  # $1 a file of what is written, $2 what it is (for the refusal)
   #   exit 1 with no finding line (a traceback): 3, never a gitleaks fallback (Sen 12-27 16:20). Nothing is sent then.
   # The scan reads the text as written plus, when it holds any, a copy with its \xNN escapes as spaces: the command
   # encoder writes a control byte as \xNN, and its last letter glued to a name would hide it from a \b<name>\b rule.
-  local sc="${DREAMTEAM_FRICTION_SCRUB:-$HOME/Projects/fax-console/scripts/scrub-check.sh}" r rules
-  sed -E 's/\\x[0-9A-Fa-f]{2}/ /g' -- "$1" > "$W/scan.dex" || die 3 "scratch copy failed"
+  local sc="${DREAMTEAM_FRICTION_SCRUB:-$HOME/Projects/fax-console/scripts/scrub-check.sh}" r rules dl
+  # \xNN, a typed escape (\n, \t, \e, \033) and a colour sequence after it ([1m, [01;32m), and a URL's %NN all become a
+  # space (the reviewer's round 2 on #798): the last letter or digit of any of them glued to a name hides it from \b
+  sed -E 's/\\(x[0-9A-Fa-f]{2}|0?[0-7]{1,3}|[a-zA-Z])(\[[0-9;?]*[A-Za-z])?/ /g; s/%[0-9A-Fa-f]{2}/ /g' -- "$1" > "$W/scan.dex" || die 3 "scratch copy failed"
   if cmp -s -- "$1" "$W/scan.dex"; then cp -- "$1" "$W/scan.in"; else cat -- "$1" "$W/scan.dex" > "$W/scan.in"; fi || die 3 "scratch copy failed"
   if [ ! -f "$sc" ]; then
     gl_scan "$W/scan.in" "${2:-}" || die 3 "no scanner on this host for ${2:-the row}: neither the private scrub-check nor gitleaks; file it from a host that has one$(scanner_hosts): nothing sent"
@@ -511,6 +513,9 @@ scrub_check() {  # $1 a file of what is written, $2 what it is (for the refusal)
        fi ;;
     2) grep -qE 'private deny-list not found' "$W/scrub.out" \
          || die 3 "scrub-check refused on ${2:-the row} (exit 2: a deny-list that is there but broken, or a scanner error; never a gitleaks fallback): nothing sent"
+       # "not found" from a scanner that tests isfile: a dangling link or a directory there is a broken list, not an absent one
+       dl="${FAX_CONSOLE_SCRUB_DENY:-$HOME/.config/fax-console/scrub-deny.txt}"
+       if [ -e "$dl" ] || [ -L "$dl" ]; then die 3 "the private deny-list is there but is not a readable file (a dangling link or a directory): nothing sent"; fi
        gl_scan "$W/scan.in" "${2:-}" || die 3 "no private deny-list here and no gitleaks on PATH to scan ${2:-the row}; file it from a host that has one$(scanner_hosts): nothing sent"
        echo "friction-row: note: no private deny-list here: gitleaks alone scanned ${2:-the row} (secrets only): lane and host names were NOT checked" >&2 ;;
     *) die 3 "scrub-check could not run on ${2:-the row} (exit $r): nothing sent" ;;
