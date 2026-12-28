@@ -113,6 +113,50 @@
 #   --small on the lane's own host (a lane host on the gate list
 #   included: the bar is for heavy runs only, and HEAVY_RUN_LANE_HOSTS never lifts it). The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
+# - MUTANT TREE (2026-12-26 18:3x rule: mutants move off the lead host, whose one disk allows one runner, to gate-host
+#   tickets): --mutant-tree DIR admits a perturbation or mutant run past the bar, and ONLY in this shape. Nothing else
+#   lifts the bar, and no job needs renaming. The run that does the job (this host, or the --host / --detach run, which
+#   get the flag; an older copy refuses it: 22) checks, before any ticket, and refuses with 22 and one line, CMD not run:
+#   . DIR (relative to the ticket dir, the job's working directory) must be under the ticket dir, not the dir itself,
+#     with no . or .. in it, and not a symbolic link. It must be new (heavy-run makes it, 0700) or an empty directory of
+#     this user's: never a reused or shared checkout.
+#   . The ticket dir must be inside no git work tree: a tree is a fresh extract, not a worktree of a shared clone.
+#   . The job script (found as for the bar) must sit in the ticket dir. It and the CMD words, read past their
+#     comments, may name no path outside the ticket dir: an absolute path, .., or ~. Read-only tool paths are allowed
+#     (/usr, /bin, /sbin, /lib*, /etc, /opt, /dev/null and the like, /dev/fd/N alone), but a tool path only while
+#     this user can write neither it nor a directory above it up to its root's (768 r2 row 3: an /opt/<dir> was the
+#     user's on a gate host; a name not made yet is judged by its nearest existing directory). The tools under the real HOME
+#     (~/.local/bin, ~/.cargo/bin, mise installs and shims) are on the job's PATH by command name and never a name the
+#     job may write: naming them is refused (768 r1: a write through ~/.local/bin/<tool> was admitted and landed).
+#     No /proc path at all: /proc/self/root is / and /proc/self/cwd the job's directory, so a /proc name says nothing
+#     about where a write lands (768 r1); likewise /dev/fd/N/x, a path under a directory descriptor.
+#     No word the shell takes apart at run time: a backslash (unless it ends a line), a word with { or } in it (brace
+#     and ${...} expansions; a lone { or } passes), an option with a path glued to it (-o/x, --out=/x). The look is by
+#     name, and those make a path the look never sees (768 r2 row 2).
+#   . One ticket per tree: a claim file made with O_EXCL. A second ticket naming a held tree is refused as not empty.
+#   The job then runs in the ticket dir with HEAVY_RUN_MUTANT_TREE=DIR (absolute). HOME, XDG_CONFIG/CACHE/DATA/STATE_HOME,
+#   GIT_CONFIG_GLOBAL, mise's config (a copy of the real global one), state and cache, and TMPDIR (lane-tmp-run's
+#   base) all point into DIR/.hr-home, mise's auto-install is off, mise looks for config no higher than the ticket
+#   dir (MISE_CEILING_PATHS: a ticket under the real HOME would otherwise find the real ~/.config/mise by walking up,
+#   768 r2 row 1), and no
+#   HEAVY_RUN_* variable reaches it. So a mutant's writes to $HOME, its git and gh config, and this script's own locks
+#   and queue land in the tree. The tree is removed on every way out once claimed (a SIGKILL leaves it, and the next
+#   ticket naming it is refused as not empty).
+#   What a mutant can still reach, said plainly (no user namespace here; the ticket dir is the job's own, to write):
+#   . the passwd home, through anything that reads it instead of $HOME: getent passwd, pwd.getpwuid, OpenSSH (ssh
+#     keys), and code that resolves it on purpose (an acct-home.sh helper, a scanner's ~/.trivy module cache), which
+#     reads, writes and locks in the real home whatever HOME says (768 r1 row 3);
+#   . any path the job builds: "$(dirname "$PWD")/x" or ${PWD%/*}/x pass, since the look is by literal name (a literal
+#     .. is refused) (768 r1 row 4);
+#   . this user's other processes and systemd --user units; the network;
+#   . XDG_RUNTIME_DIR, unchanged (the user bus, other jobs' sockets, and test dirs made under it), and any other path
+#     variable the caller set (CARGO_HOME, GH_CONFIG_DIR, DOCKER_CONFIG, AWS_CONFIG_FILE, ...): only HEAVY_RUN_* is
+#     removed (768 r1 row 5);
+#   . absolute paths that the code under test writes itself (/tmp, /dev/shm), since the look is by name and one level
+#     deep; and the shared tools through a path the code builds (`command -v` of a tool, an explicit `mise install`,
+#     which still writes mise's real installs);
+#   . an absolute path behind an expansion ($NOPE/abs, $(true)/abs), and `cd /` followed by a relative path: both still
+#     write outside the ticket (768 r3 Oracle row 1).
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
@@ -236,7 +280,7 @@
 # that fails, is said on stderr and never changes the run's exit status.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--mutant-tree DIR] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
 clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c "${2:-200}"; }   # printf: a here-string adds a newline
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -257,7 +301,7 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
 ARGV0=("$@")   # as given: a --summary run runs this script again with these, less each --summary LOG the parser took
 WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
+HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=(); MTREE=""; MT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --expect-artifact) [ $# -ge 2 ] && [ -n "$2" ] || usage; ARTS+=("$2"); shift 2 ;;
@@ -274,6 +318,7 @@ while [ $# -gt 0 ]; do
     --failed) [ $# -ge 2 ] && [ -n "$2" ] || usage; FAILED=$2; shift 2 ;;
     --small|--long) [ "$CLASS" = heavy ] || [ "$CLASS" = "${1#--}" ] || { echo "heavy-run: --small and --long are two classes; give one" >&2; exit 22; }; CLASS=${1#--}; shift ;;
     --min-free-gb) [ $# -ge 2 ] || usage; MINFREE=$2; MINFREESET=1; shift 2 ;;
+    --mutant-tree) [ $# -ge 2 ] && [ -n "$2" ] || usage; MTREE=$2; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
@@ -432,6 +477,8 @@ if [ -n "$SUMMARY" ]; then
   why=$(summary_log check "$SUMMARY" 2>&1) \
     || { echo "heavy-run: --summary: $(clean "$SUMMARY" 160): $(clean "$why" 120); refusing to write through it" >&2; exit 22; }
 fi
+[ -z "$MTREE" ] || { [ "${PROBE:-0}" = 0 ] && [ "$QUEUE" = 0 ] && [ -z "$FAILED" ]; } \
+  || { echo "heavy-run: --mutant-tree runs a job in a throwaway tree; it takes no --probe, --queue or --failed" >&2; exit 22; }
 if [ "${PROBE:-0}" = 1 ] || [ "$QUEUE" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
 [ "$JSON" = 0 ] || [ "$QUEUE" = 1 ] || { echo "heavy-run: --json goes with --queue" >&2; exit 22; }
 [ "$QUEUE" = 0 ] || { [ "$PROBE" = 0 ] && [ -z "$HOST" ] && [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } \
@@ -538,9 +585,9 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
   ongate=0
   if [ "$HOST" = auto ]; then ongate=1
   else tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); for g in "${GL[@]}"; do [ "$(ident "$g")" != "$tgt" ] || ongate=1; done; fi
-  if [ "$ongate" = 1 ] && perturbish "$@"; then
-    echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
-  fi
+  if [ "$ongate" = 1 ] && [ -z "$MTREE" ] && perturbish "$@"; then
+    echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host, or as a ticket in a throwaway tree (--mutant-tree DIR)" >&2; exit 22
+  fi   # with --mutant-tree it is admitted only by mtree_admit, where the job runs (a --host or --detach run checks there)
 fi
 
 # --summary (see SUMMARY in the header): this same run again, its every line captured to a file of its own, then that
@@ -618,6 +665,7 @@ fi
 
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
 again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
+  [ -z "$MTREE" ] || AGAIN+=(--mutant-tree "$MTREE")
   local a; for a in "${ARTS[@]}"; do AGAIN+=(--expect-artifact "$a"); done; }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
@@ -684,11 +732,97 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   [ -z "${HEAVY_RUN_MAX_HOLD-}" ] || run="$run && export HEAVY_RUN_MAX_HOLD=$(q "$HEAVY_RUN_MAX_HOLD")"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
+  [ -z "$MTREE" ] || run="$run --mutant-tree $(q "$MTREE")"
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
 fi
+# MUTANT TREE (see the header): this host does the job; the tree and the job are checked, and the tree claimed, here.
+RH=$HOME   # the real HOME: the job's own HOME is its tree's
+mt_cleanup() {   # the tree goes on every way out once claimed: only a real directory under the ticket dir, never through a link
+  [ -n "$MT" ] && [ -d "$MT" ] && [ ! -L "$MT" ] || return 0
+  case "$MT/" in "$TK/"?*) chmod -R u+w -- "$MT" 2>/dev/null; rm -rf -- "$MT" ;; esac
+}
+mt_ro() { case $1 in /usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib32/*|/lib64/*|/libx32/*|/etc/*|/opt/*) return 0 ;; esac; return 1; }   # the read-only tool roots
+mt_writable() {   # $1 a read-only tool path: 0 when this user can write it, or a directory above it up to the one that holds its root
+  local p=$1   # a name that does not exist yet is checked through the nearest directory that does; -w follows links
+  while :; do
+    { [ -e "$p" ] || [ -L "$p" ]; } && [ -w "$p" ] && return 0
+    mt_ro "$p" && [ "$p" != / ] || return 1   # p held the root, and was checked: stop
+    p=$(dirname -- "$p")
+  done
+}
+mtree_paths() {   # $1 the job's text (its CMD words and its script's lines that are not comments): 0 when it names no path outside TK
+  local t=$1 tok p
+  if grep -qE '(^|[/[:space:]"'"'"'=(<>|;&`])\.\.($|[/[:space:]"'"'"';|&)<>`])' <<<"$t"; then
+    echo "heavy-run: --mutant-tree: the job names a parent directory (..): a ticket's job names nothing outside its ticket dir" >&2; return 1; fi
+  if grep -qE '(^|[[:space:]"'"'"'=(<>|;&`:])~' <<<"$t"; then
+    echo "heavy-run: --mutant-tree: the job names a home directory (~): a ticket's job names nothing outside its ticket dir" >&2; return 1; fi
+  # words the shell takes apart at run time: the look by name below never sees the path they make ({/abs,}, \/abs,
+  # ${EMPTY}/abs, -o/abs), so each is refused outright rather than chased one boundary character at a time (768 r2 row 2).
+  # Not expansions, so they pass: a lone { or } (a group, a function body) and a backslash that ends a line.
+  if grep -oE '[^[:space:];&|()<>]*\\[^[:space:];&|()<>]+' <<<"$t" | grep -q /; then
+    echo "heavy-run: --mutant-tree: the job has a backslash that does not end a line: the shell removes it at run time, so a path behind it is never checked" >&2; return 1; fi
+  if grep -oE '[^[:space:];&|()<>]*[{}][^[:space:];&|()<>]*' <<<"$t" | grep -vxE '[{}]' | grep -q /; then
+    echo "heavy-run: --mutant-tree: the job has a word with a brace ({ or }) in it: a brace or \${...} expansion builds a path at run time that is never checked (a lone { or } passes)" >&2; return 1; fi
+  if grep -qE '(^|[[:space:]"'"'"'=(<>|;&`])-+[A-Za-z0-9_-]*=?/[^[:space:]"'"'"';|&()<>`]' <<<"$t"; then
+    echo "heavy-run: --mutant-tree: the job has an option word with a path glued to it (-o/..., --x=/...): give the path as a word of its own" >&2; return 1; fi
+  while IFS= read -r tok; do
+    p=${tok:1}; case $tok in /*) p=$tok ;; esac
+    [ -n "$p" ] && [ "$p" != / ] && [ "$p" != // ] || continue
+    case $p in   # /proc names other paths (self/root is /, self/cwd the job's own directory): none is trusted by name
+      /proc|/proc/*) echo "heavy-run: --mutant-tree: the job names /proc ($(clean "$p" 200)): /proc/self/root and its kin reach any path by another name" >&2; return 1 ;;
+    esac
+    if mt_ro "$p"; then   # a read-only tool path, only where it is read-only for this user (768 r2 row 3)
+      if mt_writable "$p"; then
+        echo "heavy-run: --mutant-tree: the job names a read-only tool path this user can write: $(clean "$p" 200) (it, or a directory above it, is writable here)" >&2; return 1; fi
+      continue
+    fi
+    case $p in
+      /dev/null|/dev/zero|/dev/random|/dev/urandom|/dev/stdin|/dev/stdout|/dev/stderr|/dev/tty) continue ;;
+    esac
+    [[ $p =~ ^/dev/fd/[0-9]{1,4}$ ]] && continue   # a descriptor itself; a path under one (/dev/fd/N/x) is a directory fd's
+    case "$(realpath -m -- "$p" 2>/dev/null)/" in "$TK/"*) continue ;; esac
+    echo "heavy-run: --mutant-tree: the job names a path outside the ticket dir: $(clean "$p" 200) (a ticket's job names only its ticket dir and read-only tool paths)" >&2; return 1
+  done < <(grep -oE '(^|[[:space:]"'"'"'=(<>|;&`])/[^[:space:]"'"'"';|&()<>`]*' <<<"$t")
+  return 0
+}
+mtree_admit() {   # MTREE checked and claimed; sets MT (absolute) and TK (the ticket dir); 1 with one line said when refused
+  local leaf parent d script rs text under="must be under the ticket dir"
+  TK=$(pwd -P) || return 1
+  if [[ "/$MTREE/" == *"/../"* || "/$MTREE/" == *"/./"* || "$MTREE" == "." ]]; then
+    echo "heavy-run: --mutant-tree $(clean "$MTREE" 160) $under $(clean "$TK" 160), not the dir itself, with no . or .. in it" >&2; return 1; fi
+  case $MTREE in /*) MT=$MTREE ;; *) MT="$TK/$MTREE" ;; esac
+  MT=${MT%/}; leaf=$(basename -- "$MT")
+  parent=$(cd -P -- "$(dirname -- "$MT")" 2>/dev/null && pwd -P) || { echo "heavy-run: --mutant-tree $(clean "$MTREE" 160) $under $(clean "$TK" 160) (its parent does not exist)" >&2; MT=""; return 1; }
+  case "$parent/" in "$TK/"*) ;; *) echo "heavy-run: --mutant-tree $(clean "$MTREE" 160) $under $(clean "$TK" 160)" >&2; MT=""; return 1 ;; esac
+  MT="$parent/$leaf"
+  if [ -L "$MT" ]; then echo "heavy-run: --mutant-tree $(clean "$MTREE" 160) is a symbolic link: a tree is a real directory the ticket owns" >&2; MT=""; return 1; fi
+  if [ -e "$MT" ]; then
+    { [ -d "$MT" ] && [ -O "$MT" ]; } || { echo "heavy-run: --mutant-tree $(clean "$MTREE" 160) is not a directory of this user's" >&2; MT=""; return 1; }
+    [ -z "$(ls -A -- "$MT" 2>/dev/null)" ] || { echo "heavy-run: --mutant-tree $(clean "$MTREE" 160) is not empty: a tree is new or empty (never a reused or shared checkout, nor one another ticket holds)" >&2; MT=""; return 1; }
+  fi
+  d=$TK; while :; do   # a worktree or checkout of a shared clone: the ticket dir must be inside no git work tree
+    if [ -e "$d/.git" ]; then echo "heavy-run: --mutant-tree: the ticket dir is inside a git work tree ($(clean "$d" 160)): a tree is a fresh extract, never a checkout of a shared clone" >&2; MT=""; return 1; fi
+    [ "$d" != / ] || break; d=$(dirname -- "$d")
+  done
+  script=$(jobscript "$@") || script=""
+  if [ -n "$script" ]; then
+    rs=$(readlink -f -- "$script")
+    case "$rs" in "$TK"/*) ;; *) echo "heavy-run: --mutant-tree: the job script $(clean "$script" 160) is not in the ticket dir $(clean "$TK" 160)" >&2; MT=""; return 1 ;; esac
+  fi
+  text=$(printf '%s\n' "$@"; [ -z "$script" ] || grep -avE '^[[:space:]]*#' -- "$script" 2>/dev/null)
+  mtree_paths "$text" || { MT=""; return 1; }
+  # the claim: one ticket per tree. mkdir may race another ticket's; the claim file (noclobber, O_EXCL) cannot.
+  [ -d "$MT" ] || mkdir -m 700 -- "$MT" 2>/dev/null || [ -d "$MT" ] || { echo "heavy-run: --mutant-tree: cannot make $(clean "$MT" 160)" >&2; MT=""; return 1; }
+  if ! ( set -C; printf 'pid=%s who=%s\n' "$$" "$(clean "$WHO" 64)" > "$MT/.heavy-run-claim" ) 2>/dev/null; then
+    echo "heavy-run: --mutant-tree $(clean "$MTREE" 160) is not empty: another ticket holds it" >&2; MT=""; return 1; fi
+  trap mt_cleanup EXIT
+  mkdir -m 700 -- "$MT/.hr-home" || return 1
+  echo "heavy-run: mutant tree $(clean "$MT" 160): HOME, XDG dirs, git config and TMPDIR inside it; removed when the job ends" >&2
+}
+if [ -n "$MTREE" ] && [ "$PROBE" = 0 ]; then mtree_admit "$@" || exit 22; fi
 # The free-space preflight (see FREE-SPACE PREFLIGHT in the header): this host, before any ticket or slot.
 HR_ROOT=$(cd "$(dirname "$(readlink -f -- "$0")")/.." 2>/dev/null && pwd)
 ov=$(python3 -I "$HR_ROOT/scripts/lib/config_merge.py" "${HEAVY_RUN_CONFIG:-$HR_ROOT/config.json}" 2>/dev/null | jq -r '.heavyRun.minFreeGB // empty' 2>/dev/null)
@@ -1041,7 +1175,7 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
 fi
 ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
-trap 'rm -f -- "$QDIR/$ME"' EXIT
+trap 'rm -f -- "$QDIR/$ME"; mt_cleanup' EXIT
 TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$(date +%Y-%m-%dT%H:%M:%S%z)"
 printf '%s\n' "$TLINE" > "$QDIR/$ME" \
   || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
@@ -1227,7 +1361,7 @@ fi
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
-trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"; mt_cleanup' EXIT
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
 # detached (nohup … &, or setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
 # inherits (trap - does nothing there), and a suite that tests its own signal handling then fails for the launch, not
@@ -1246,6 +1380,22 @@ CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice 
 JOB=("$@"); LTR="$(dirname -- "$(readlink -f -- "$0")")/lane-tmp-run.sh"
 if [ -f "$LTR" ]; then JOB=(bash "$LTR" "$@")
 else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; fi
+if [ -n "$MT" ]; then   # MUTANT TREE: the job's HOME, XDG dirs, git config, mise state and TMPDIR inside its tree; no HEAVY_RUN_*
+  mh="$MT/.hr-home"; mtenv=(env)
+  for v in ${!HEAVY_RUN_@}; do mtenv+=(-u "$v"); done
+  mtenv+=("HOME=$mh" "XDG_CONFIG_HOME=$mh/.config" "XDG_CACHE_HOME=$mh/.cache" "XDG_DATA_HOME=$mh/.local/share"
+    "XDG_STATE_HOME=$mh/.local/state" "GIT_CONFIG_GLOBAL=$mh/.gitconfig" "LANE_TMP_BASE=$mh/.cache/hr"
+    "MISE_DATA_DIR=$RH/.local/share/mise" "MISE_CONFIG_DIR=$mh/.config/mise" "MISE_STATE_DIR=$mh/.local/state/mise"
+    "MISE_CACHE_DIR=$mh/.cache/mise" "MISE_AUTO_INSTALL=0" "MISE_EXEC_AUTO_INSTALL=0" "MISE_NOT_FOUND_AUTO_INSTALL=0"
+    "MISE_TASK_RUN_AUTO_INSTALL=0" "MISE_CEILING_PATHS=$TK" "HEAVY_RUN_MUTANT_TREE=$MT")
+  # MISE_CEILING_PATHS: mise looks for config no higher than the ticket dir. A ticket under the real HOME (~/srv/wt/...)
+  # otherwise finds the real ~/.config/mise/config.toml by walking up, and a plain `mise set` writes it (768 r2 row 1)
+  mtenv=("${mtenv[0]}" -u MISE_GLOBAL_CONFIG_FILE "${mtenv[@]:1}")
+  # mise's global config: the tree's own copy (dereferenced, so no link leads back), never the real one (768 r1 row 2)
+  mkdir -p -m 700 -- "$mh/.config/mise"
+  [ ! -d "$RH/.config/mise" ] || cp -rL -- "$RH/.config/mise/." "$mh/.config/mise/" 2>/dev/null || true
+  JOB=("${mtenv[@]}" "${JOB[@]}")
+fi
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
 [ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
