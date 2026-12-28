@@ -29,6 +29,16 @@ case "$RUN_TMPDIR_MIN" in ''|*[!0-9]*) echo "run.sh: RUN_TMPDIR_MIN must be a wh
 # last line is "SHARD R PASS (n/n of T suites)" or "SHARD R FAILED: k/n of T suites — names", T being every suite in
 # the tree; only scripts/shard-cover.sh prints "ALL SUITES PASS (T/T)", from shard lines that keep every suite once.
 # heavy-run forwards only PATH and HEAVY_RUN_*: a shard is "heavy-run.sh … -- env RUN_SHARD=a-g bash tests/run.sh".
+# The shard line ends " at HEAD" (money r2 N1 on dreamteam#802: shard-cover joins only shards of one head): git's HEAD
+# when this tree is the top of a git checkout; else RUN_SHARD_HEAD when it is 40 hex (a git archive copy: the caller
+# says which commit it is, "-- env RUN_SHARD=s-s RUN_SHARD_HEAD=<sha40> bash tests/run.sh"); else "unknown", which
+# shard-cover refuses.
+shard_head() {
+  local top
+  if top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ "$(cd "$top" 2>/dev/null && pwd -P)" = "$(cd "$1" && pwd -P)" ] \
+     && git -C "$1" rev-parse --verify -q HEAD 2>/dev/null; then return; fi
+  if [[ "${RUN_SHARD_HEAD:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "$RUN_SHARD_HEAD"; else echo unknown; fi
+}
 shard_ok() ( LC_ALL=C; [[ "$1" =~ ^[a-z](-[a-z])?$ ]] && ! { [ "${#1}" -eq 3 ] && [[ "${1:2:1}" < "${1:0:1}" ]]; } )
 if [ -n "${RUN_SHARD+x}" ]; then
   if ! shard_ok "$RUN_SHARD"; then
@@ -161,8 +171,9 @@ if [ -s "$PRIV/systemd-run.user-calls" ]; then
   fail=$((fail + 1)); failed_suites="$failed_suites (a --user systemd-run reached)"
 fi
 if [ -n "${RUN_SHARD+x}" ]; then
-  if [ "$fail" -eq 0 ]; then echo "SHARD $RUN_SHARD PASS ($ran/$ran of $total suites)"; exit 0; fi
-  echo "SHARD $RUN_SHARD FAILED: $fail/$ran of $total suites —$failed_suites"; exit 1
+  head=$(shard_head "$ROOT")
+  if [ "$fail" -eq 0 ]; then echo "SHARD $RUN_SHARD PASS ($ran/$ran of $total suites) at $head"; exit 0; fi
+  echo "SHARD $RUN_SHARD FAILED: $fail/$ran of $total suites —$failed_suites at $head"; exit 1
 fi
 if [ "$fail" -eq 0 ]; then
   echo "ALL SUITES PASS ($ran/$ran)"; exit 0

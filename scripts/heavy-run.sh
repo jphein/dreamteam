@@ -576,12 +576,15 @@ if [ -n "$SUMMARY" ]; then
       if (sub(/^[^ ]+ suites[^a-zA-Z0-9]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)
       su = "suites FAILED " k (nm != "" ? ": " nm : "") }
     # a shard of the gate (tests/run.sh under RUN_SHARD) is named as one, with its total, never as "suites n/n pass"
-    # (Oracle r1 on dreamteam#802): fields SHARD R PASS (n/n of T suites) | SHARD R FAILED: k/n of T suites — names
-    /^SHARD [a-z](-[a-z])? PASS \([0-9]+\/[0-9]+ of [0-9]+ suites\)$/ { split($0, f, " "); m = f[4]; sub(/^\(/, "", m)
-      su = "shard " f[2] ": " m " suites pass (of " f[6] ")" }
-    /^SHARD [a-z](-[a-z])? FAILED: [0-9]+\/[0-9]+ of [0-9]+ suites/ { split($0, f, " "); nm = $0
+    # (Oracle r1 on dreamteam#802): fields SHARD R PASS (n/n of T suites) at HEAD | SHARD R FAILED: k/n of T suites — names
+    # at HEAD (money r2 N1: the head, first 8 hex, is said; a line from before the head was printed has none)
+    /^SHARD [a-z](-[a-z])? PASS \([0-9]+\/[0-9]+ of [0-9]+ suites\)( at ([0-9a-f]+|unknown))?$/ { split($0, f, " "); m = f[4]; sub(/^\(/, "", m)
+      hd = (f[9] != "" ? " at " substr(f[9], 1, 8) : "")
+      su = "shard " f[2] ": " m " suites pass (of " f[6] ")" hd }
+    /^SHARD [a-z](-[a-z])? FAILED: [0-9]+\/[0-9]+ of [0-9]+ suites/ { split($0, f, " "); nm = $0; hd = ""
+      if (match(nm, / at ([0-9a-f]+|unknown)$/)) { hd = " at " substr(nm, RSTART + 4, 8); nm = substr(nm, 1, RSTART - 1) }
       if (sub(/^SHARD [^ ]+ FAILED: [^ ]+ of [0-9]+ suites[^a-zA-Z0-9(]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)
-      su = "shard " f[2] ": FAILED " f[4] " suites (of " f[6] ")" (nm != "" ? ": " nm : "") }
+      su = "shard " f[2] ": FAILED " f[4] " suites (of " f[6] ")" hd (nm != "" ? ": " nm : "") }
     /^[^ ]+: [0-9]+ passed, [0-9]+ failed$/ { n = split($0, f, " "); tp += f[n - 3]; tf += f[n - 1]; tb = 1 }
     /^(=+ )?[0-9]+ [a-z]+(, [0-9]+ [a-z]+)* in [0-9.]+s/ { m = $0; sub(/^=+ /, "", m); sub(/ in [0-9.]+s.*/, "", m); gsub(/[^ -~]/, "?", m); py = "pytest " m }
     END { o = su; if (tb) o = o (o != "" ? " · " : "") tp " passed, " tf " failed"; if (py != "") o = o (o != "" ? " · " : "") py; print o }' "$cap")

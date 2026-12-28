@@ -221,7 +221,7 @@ refused "$T/c6" 'different heads' && ok "cover: shards of two heads are refused"
 hl "$T/c7" "$T/nohead.out"
 refused "$T/c7" 'names no head' && ok "cover: a shard that names no head is refused" || bad "c7: rc $(cat "$T/c7.rc"), '$(tail -c 300 "$T/c7.out")'"
 # in a git checkout the head is git's own (RUN_SHARD_HEAD does not override it), and shard-cover holds a git root to its head
-G="$T/g"; rm -rf -- "$G"; cp -r "$S" "$G"
+G="$T/g"; rm -rf -- "$G"; cp -R "$S" "$G"
 git -C "$G" init -q && git -C "$G" add tests scripts && git -C "$G" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm fixture
 GH=$(git -C "$G" rev-parse HEAD)
 for r in a-g h-m n-z; do (cd "$G" && RUN_SHARD="$r" RUN_SHARD_HEAD="$OH" bash tests/run.sh) > "$T/g-$r.out" 2>/dev/null; done
