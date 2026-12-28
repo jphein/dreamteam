@@ -405,8 +405,21 @@ j=$(sigbits "$T/ign16d")
 pipebit() { local v; v=$(sed -n 's/^SigIgn:[[:space:]]*//p' "$1"); [ -n "$v" ] || { echo x; return; }; echo $(( (0x$v >> 12) & 1 )); }
 bash -c 'trap "" PIPE; exec grep ^SigIgn: /proc/self/status' > "$T/ign-ctl-pipe"
 c=$(pipebit "$T/ign-ctl-pipe")
+# The --small case runs only where --small runs at all: a gate host that is not a lane host refuses --small by design
+# (#555), so there the case is SKIPPED with a line naming why, never forced through a HEAVY_RUN_LANE_HOSTS override
+# (gpu0 read this row red after #796, Sen 2026-12-27 22:31). The lists are heavy-run's own defaults unless set.
+me16f=$(hostname -s 2>/dev/null || hostname); me16f=$(printf '%s' "${me16f%%.*}" | tr 'A-Z' 'a-z')
+gates16f=${HEAVY_RUN_HOSTS-$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)}
+lanes16f=${HEAVY_RUN_LANE_HOSTS-$(sed -n 's/.*HEAVY_RUN_LANE_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)}
+gates16f=$(printf '%s' "$gates16f" | tr ',\n' '  ' | tr 'A-Z' 'a-z'); lanes16f=$(printf '%s' "$lanes16f" | tr ',\n' '  ' | tr 'A-Z' 'a-z')
+gateonly16f=0
+case " $gates16f " in *" $me16f "*) case " $lanes16f " in *" $me16f "*) ;; *) gateonly16f=1 ;; esac ;; esac
 for how in "0" "60" "0 --small"; do
   read -r hold cls <<< "$how"
+  if [ "$cls" = --small ] && [ "$gateonly16f" = 1 ]; then
+    echo "SKIP: 16f ($how): this host ($me16f) is a gate host (HEAVY_RUN_HOSTS: $gates16f) and not a lane host (HEAVY_RUN_LANE_HOSTS: $lanes16f), where --small never runs (#555); the case runs on a lane host"
+    continue
+  fi
   HEAVY_RUN_MAX_HOLD=$hold bash -c "trap '' PIPE; exec bash '$S' --wait 20 $cls -- grep ^SigIgn: /proc/self/status" > "$T/ign16f" 2> "$T/e16f"; rc=$?
   j=$(pipebit "$T/ign16f")
   [ "$c" = 1 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] \
