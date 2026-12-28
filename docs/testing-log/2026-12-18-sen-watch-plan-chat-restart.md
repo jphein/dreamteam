@@ -98,3 +98,22 @@ Suite at this head: 34 passed, 0 failed.
   is dropped. Every mutant's pattern was checked to occur in the script; only P18 was run (by hand).
 
 Suite at this head: 44 passed, 0 failed (ef8e148 with the new suite: 42 passed, 2 failed).
+
+## Round 4 (2026-12-27, drain-gpu1: main merged, Oracle at 97109ce6)
+
+**Oracle: MERGE-WITH-ROWS** at 97109ce6 (comment on #499). Row 2, fixed here: the hourly repeat of "watch ended" was a
+literal 3600 with no seam and no mutant, so deleting it left every check green. It is now `PLAN_CHAT_REPEAT` (whole
+seconds 1..86400, else 3600, through `pc_int`).
+
+**New checks (5b):** exits at once, 1 s apart, repeat 2: the streak is said 2 or more times in 5.5 s, never every exit.
+A repeat of 0 takes the default: one line over 3 or more exits.
+
+**Red first:** the suite with the old sen-watch.sh: 45 passed, 1 failed (the repeat check). With the fix: 46/0.
+Mutants P20 (the repeat time not read) and P21 (PLAN_CHAT_REPEAT not checked) added; P4 repointed at the new line; ALL MUTANTS RED (P1-P21, 21 of 21).
+
+**Open rows, not fixed here:**
+- Oracle row 1: under `watch-once.sh`, each `[plan-chat]` line ends the watch. The loop's first "watch ended" line
+  therefore wakes the lead, and the re-arm is the real restart. The backoff and the once-per-streak line work only for a
+  direct run. Whether watch-once should take that line as a note is the lead's call.
+- Oracle row 3: after a first exit for another reason, the lock-held line is dropped for the whole streak. A lock held
+  for good then shows only as the hourly "watch ended", without its cause.

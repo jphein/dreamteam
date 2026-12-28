@@ -255,6 +255,22 @@ sleep 8.5; n=$(starts)
 grep -qF 'restarting it in 1s, then backing off to 8s until it holds' "$TMP/out" && pass "the line names the delay and the ceiling" || fail "line: $(show)"
 endparent
 
+# 5b. A streak that never ends is said again after PLAN_CHAT_REPEAT seconds (default 3600; Oracle #499 r2: the repeat
+#     was not pinned). Exits at once, 1 s apart, repeat 2: said at about 0, 2 and 4 s, so 2 or more in 5.5 s, never every exit.
+stub "exit 3"
+watch PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=1 PLAN_CHAT_REPEAT=2
+sleep 5.5; n=$(starts); k=$(count '[plan-chat] watch ended')
+[ "$k" -ge 2 ] && [ "$k" -lt "$n" ] && pass "a long streak is said again after the repeat time ($k lines over $n exits)" \
+  || fail "repeat: 'watch ended' said $k times over $n exits (want 2 or more, fewer than every exit)"
+endparent
+# ...and a repeat of 0 is out of range: the default (3600) holds, so the same streak is said once (raw 0 says every exit).
+stub "exit 3"
+watch PLAN_CHAT_BACKOFF_MIN=1 PLAN_CHAT_BACKOFF_MAX=1 PLAN_CHAT_REPEAT=0
+sleep 3.5; n=$(starts); k=$(count '[plan-chat] watch ended')
+[ "$n" -ge 3 ] && [ "$k" -eq 1 ] && pass "PLAN_CHAT_REPEAT=0 takes the default: said once over $n exits" \
+  || fail "repeat 0: 'watch ended' said $k times over $n exits (want 1, 3 or more exits)"
+endparent
+
 # 6. The exit status is the child's own, and a healthy run after a grown delay resets the streak and the delay: two
 #    quick exits (3), then a 2 s run with HEALTHY 2 ends (0) and is said again with the delay back at 1 s.
 stub "if [ \"\$(wc -l < \"$TMP/n\")\" -le 2 ]; then exit 3; fi; sleep 2; exit 0"

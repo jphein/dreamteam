@@ -88,9 +88,10 @@ pc_int() {        # pc_int <value> <lo> <hi> <default>: the value when it is a w
   if [ "${#1}" -le 6 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo "$1"; else echo "$4"; fi
 }
 plan_chat_loop() {
-  local pc=${PLAN_CHAT:-$HOME/.local/bin/plan-chat} min max healthy delay streak=0 said=0 t0 rc dur tok line quiet=0
+  local pc=${PLAN_CHAT:-$HOME/.local/bin/plan-chat} min max healthy repeat delay streak=0 said=0 t0 rc dur tok line quiet=0
   min=$(pc_int "${PLAN_CHAT_BACKOFF_MIN:-}" 1 3600 5); max=$(pc_int "${PLAN_CHAT_BACKOFF_MAX:-}" 1 3600 300)
   healthy=$(pc_int "${PLAN_CHAT_HEALTHY:-}" 1 86400 60); [ "$min" -le "$max" ] || max=$min
+  repeat=$(pc_int "${PLAN_CHAT_REPEAT:-}" 1 86400 3600)   # a streak is said again after this many seconds (Oracle #499 r2)
   delay=$min
   tok=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || tok=""
   [ -n "$tok" ] || tok="plan-chat-loop.$$.$RANDOM$RANDOM$RANDOM"
@@ -105,7 +106,7 @@ plan_chat_loop() {
     dur=$(( $(date +%s) - t0 ))
     if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi
     streak=$((streak + 1))
-    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then
+    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge "$repeat" ]; then
       printf '%s say %s\n' "$tok" "watch ended (exit $rc after ${dur}s); restarting it in ${delay}s, then backing off to ${max}s until it holds"
       said=$(date +%s)
     fi

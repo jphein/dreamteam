@@ -54,7 +54,7 @@ mutant "P2 no restart: the loop ends after the first exit" '    wait "$!"; rc=$?
 ' '    wait "$!"; rc=$?; break
 '
 mutant "P3 no backoff: the delay stays at the minimum" '    delay=$(( delay * 2 )); [ "$delay" -le "$max" ] || delay=$max' '    :'
-mutant "P4 every exit is said" '    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge 3600 ]; then' '    if :; then'
+mutant "P4 every exit is said" '    if [ "$streak" -eq 1 ] || [ $(( $(date +%s) - said )) -ge "$repeat" ]; then' '    if :; then'
 mutant "P5 the lock-held line repeats in a streak" '    printf '"'"'%s mode %s\n'"'"' "$tok" "$(( streak > 0 ))"' '    printf '"'"'%s mode %s\n'"'"' "$tok" 0'
 mutant "P6 the loop runs outside the wrapper" 'DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c plan_chat_loop &' '( plan_chat_loop ) &'
 mutant "P7 a healthy run keeps the streak and the delay" '    if [ "$dur" -ge "$healthy" ]; then delay=$min; streak=0; fi' '    :'
@@ -77,4 +77,6 @@ mutant "P18 a signal exit is said as the bare signal number" '    wait "$!"; rc=
     dur=' '    wait "$!"; rc=$(( $? & 127 ))
     dur='
 mutant "P19 a run's unterminated last line is dropped" '        [ -z "${line%%"$tok "*}" ] || printf '"'"'%s\n'"'"' "${line%%"$tok "*}"' '        :'
+mutant "P20 the repeat time is not read (a streak is said once, ever)" '[ $(( $(date +%s) - said )) -ge "$repeat" ]' '[ $(( $(date +%s) - said )) -ge 999999 ]'
+mutant "P21 PLAN_CHAT_REPEAT is not checked" 'repeat=$(pc_int "${PLAN_CHAT_REPEAT:-}" 1 86400 3600)' 'repeat=${PLAN_CHAT_REPEAT:-3600}'
 [ "$bad" -eq 0 ] && echo "ALL MUTANTS RED" || { echo "SOME MUTANTS NOT RED"; exit 1; }
