@@ -405,7 +405,10 @@ bash -c 'trap "" PIPE; exec grep ^SigIgn: /proc/self/status' > "$T/ign-ctl-pipe"
 c=$(pipebit "$T/ign-ctl-pipe")
 for how in "0" "60" "0 --small"; do
   read -r hold cls <<< "$how"
-  HEAVY_RUN_MAX_HOLD=$hold bash -c "trap '' PIPE; exec bash '$S' --wait 20 $cls -- grep ^SigIgn: /proc/self/status" > "$T/ign16f" 2> "$T/e16f"; rc=$?
+  # this host is named a lane host, so the --small case runs on a gate host too (gpu0, gpu1: --small is refused there,
+  # rc 22, and 16f was red on every gate host but serialhub; the refusal itself is 18e/18h's to test, not this one's)
+  HEAVY_RUN_LANE_HOSTS="$(hostname -s 2>/dev/null || hostname)" HEAVY_RUN_MAX_HOLD=$hold \
+    bash -c "trap '' PIPE; exec bash '$S' --wait 20 $cls -- grep ^SigIgn: /proc/self/status" > "$T/ign16f" 2> "$T/e16f"; rc=$?
   j=$(pipebit "$T/ign16f")
   [ "$c" = 1 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] \
     && ok "an inherited SIGPIPE ignore is reset to default in the job (hold $hold${cls:+, $cls}; control saw it set)" \
