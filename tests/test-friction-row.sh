@@ -61,10 +61,17 @@ chmod +x "$T/bin/gh"
 cat > "$T/bin/scrub-check" <<'STUB'
 #!/usr/bin/env bash
 FX=${FX:?}; echo "$*" >> "$FX/scrub.args"
-[ -n "${STUB_SCRUB_RC:-}" ] && { echo "scrub-check: the private deny-list is missing -- refusing (--require-deny)" >&2; exit "$STUB_SCRUB_RC"; }
+# STUB_SCRUB_RC=2 is the real "no deny-list here" refusal (its wording); STUB_SCRUB_ODD=1 makes any forced exit print
+# something else (a traceback), so exit 1 or 2 is then a scanner error, not a finding or a missing list
+if [ -n "${STUB_SCRUB_RC:-}" ]; then
+  if [ -n "${STUB_SCRUB_ODD:-}" ]; then echo "Traceback (most recent call last):" >&2; echo "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff" >&2
+  else echo "scrub-check: private deny-list not found (/nowhere/scrub-deny.txt); generic rules only -- refusing (--require-deny)" >&2; fi
+  exit "$STUB_SCRUB_RC"
+fi
 f=""; prev=""; for a in "$@"; do [ "$prev" = --message ] && f=$a; prev=$a; done
 cp "$f" "$FX/scrub.saw"; n=0
-grep -qi quillhost "$f" && { echo "<commit message>:1: [deny-list#4]"; n=$((n + 1)); }
+# a word-boundary rule, as the real list writes its names (\b<name>\b): a letter or digit glued on hides the name
+grep -qiE '(^|[^A-Za-z0-9_])quillhost([^A-Za-z0-9_]|$)' "$f" && { echo "<commit message>:1: [deny-list#4]"; n=$((n + 1)); }
 grep -q GENERIC-ONLY-HIT "$f" && { echo "<commit message>:1: [home-path]"; n=$((n + 1)); }
 [ "$n" = 0 ] && exit 0
 echo "scrub-check: $n finding(s) in 1 item(s) -- NOT clean"; exit 1
@@ -83,7 +90,7 @@ base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fi
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="${XPATH:+$XPATH:}$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
           STUB_GL_RC="${STUB_GL_RC:-}" STUB_PD_RC="${STUB_PD_RC:-}" DREAMTEAM_FRICTION_PD_SCAN="${PDSCAN-$T/bin/pd-scan}" \
-          STUB_SCRUB_RC="${STUB_SCRUB_RC:-}" DREAMTEAM_FRICTION_SCRUB="${SCRUB-$T/bin/scrub-check}" \
+          STUB_SCRUB_RC="${STUB_SCRUB_RC:-}" STUB_SCRUB_ODD="${STUB_SCRUB_ODD:-}" DREAMTEAM_FRICTION_SCRUB="${SCRUB-$T/bin/scrub-check}" ${NOGLX:+DREAMTEAM_FRICTION_GITLEAKS="$NOGLX"} \
           DREAMTEAM_FRICTION_NOW="${NOWX-2026-12-01 10:00 PST}" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
           STUB_META="${STUB_META:-}" STUB_COMMIT="${STUB_COMMIT:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" \
           GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT="${LOCKWAIT:-900}" \
@@ -913,10 +920,34 @@ base; rm -f "$T/fx/scrub.saw"; WHO=quillhost run "the tool" "it misfired once mo
 { [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ -s "$T/fx/scrub.saw" ] && ! grep -qi quillhost "$T/fx/scrub.saw"; } && ok "19 the Lane cell (the filer) is not scanned: a clean row from that lane is written" || bad "19 lane cell: rc=$rc err=[$(cat "$T/err")] saw=[$(cat "$T/fx/scrub.saw" 2>/dev/null)]"
 base; run "the tool" "it read GENERIC-ONLY-HIT twice" "open"; rc=$?
 { [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'home-path' "$T/err"; } && ok "19 a generic-only finding: a note, the row is written" || bad "19 generic: rc=$rc err=[$(cat "$T/err")]"
-base; STUB_SCRUB_RC=2 run "the tool" "the quillhost lane saw it" "open"; rc=$?
-{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'lane and host names not checked' "$T/err"; } && ok "19 scrub-check could not run (no deny-list here): a note, the row is written" || bad "19 rc2: rc=$rc"
-base; SCRUB="$T/none" run "the tool" "it misfired again" "open"; rc=$?
-{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'no scrub-check on this host' "$T/err"; } && ok "19 no scrub-check on this host: a note, the row is written" || bad "19 none: rc=$rc"
+# a missing or failing scanner refuses (smol's Oracle HOLD on #798, Sen 16:10): gitleaks stands in where the private
+# list is absent; neither of them refuses with the hosts that have one; any other scanner failure is 3, nothing sent
+base; STUB_SCRUB_RC=2 NOGLX="$T/none" run "the tool" "it misfired again" "open"; rc=$?
+{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'no gitleaks' "$T/err"; } && ok "19 no deny-list here and no gitleaks: refused (3) before any call" || bad "19 rc2 nogl: rc=$rc err=[$(cat "$T/err")]"
+base; SCRUB="$T/none" NOGLX="$T/none" run "the tool" "it misfired again" "open"; rc=$?
+{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'no scanner on this host' "$T/err"; } && ok "19 no scrub-check and no gitleaks on this host: refused (3) before any call" || bad "19 none: rc=$rc err=[$(cat "$T/err")]"
+mkdir -p "$T/home/.config/dreamteam"; printf '%s\n' hosta hostb > "$T/home/.config/dreamteam/scanner-hosts"
+base; SCRUB="$T/none" NOGLX="$T/none" run "the tool" "it misfired again" "open"; rc=$?
+{ [ "$rc" = 3 ] && grep -q 'hosta hostb' "$T/err"; } && ok "19 …the refusal names the hosts that have a scanner (from a private list, never this public file)" || bad "19 hosts named: rc=$rc err=[$(cat "$T/err")]"
+rm -f "$T/home/.config/dreamteam/scanner-hosts"
+for g in 0 42 1; do
+  for how in rc2 none; do
+    rm -f "$T/fx/gl.calls"; base
+    if [ "$how" = rc2 ]; then STUB_SCRUB_RC=2 NOGLX="$GL/gitleaks" STUB_GL_RC=$g run "the tool" "it misfired again" "open"; else SCRUB="$T/none" NOGLX="$GL/gitleaks" STUB_GL_RC=$g run "the tool" "it misfired again" "open"; fi; rc=$?
+    want=0; [ "$g" = 42 ] && want=22; [ "$g" = 1 ] && want=3
+    { [ "$rc" = "$want" ] && grep -q '^dir ' "$T/fx/gl.calls" 2>/dev/null && { [ "$want" = 0 ] && [ "$(puts)" = 1 ] || [ "$(puts)" = 0 ]; }; } \
+      && ok "19 gitleaks stands in ($how, gitleaks exit $g): $want" || bad "19 gl stand-in $how/$g: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+  done
+done
+for r in 127 137 5; do
+  base; STUB_SCRUB_RC=$r run "the tool" "it misfired again" "open"; rc=$?
+  { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ]; } && ok "19 scrub-check exit $r: refused (3), nothing sent" || bad "19 scrub exit $r: rc=$rc err=[$(cat "$T/err")]"
+done
+for r in 1 2; do
+  base; STUB_SCRUB_RC=$r STUB_SCRUB_ODD=1 run "the tool" "it misfired again" "open"; rc=$?
+  { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ]; } && ok "19 scrub-check exit $r with no finding line (a traceback): refused (3), nothing sent" || bad "19 scrub tb $r: rc=$rc err=[$(cat "$T/err")]"
+done
+base; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --closed "it misfired" "fixed upstream"; rc=$?; [ "$rc" = 3 ] && [ ! -e "$T/fx/calls" ] && ok "19 a --closed reason with a failing scanner: 3, no call" || bad "19 closed tb: rc=$rc"
 base; run --closed "it misfired" "the quillhost lane fixed it"; rc=$?
 { [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'deny-list#4' "$T/err"; } && ok "19 a --closed reason with a deny-list hit: 22 before any call" || bad "19 closed: rc=$rc err=[$(cat "$T/err")]"
 base; run --lane-names-ok "why" --closed "it misfired" "the quillhost lane fixed it"; rc=$?; [ "$rc" = 22 ] && ok "19 --lane-names-ok with --closed: 22" || bad "19 ok+closed: rc=$rc"
@@ -932,5 +963,23 @@ for m in "one row" "closed"; do
   if [ "$m" = closed ]; then WHO=quillhost run --closed "it blocked a read" "by design"; else WHO=quillhost run "the tool" "it misfired twice" "open"; fi; rc=$?
   { [ "$rc" = 0 ] && [ -s "$T/fx/message" ] && ! grep -qi quillhost "$T/fx/message"; } && ok "19 a filer's lane name never reaches the commit message ($m)" || bad "19 filer in msg ($m): rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)]"
 done
+
+# a control character glued to a name in --cmd or --cmd-file (smol, #798 finding 2): the encoder writes it as \xNN, whose
+# last letter would hide the name from a \b rule; the scan reads a copy with those escapes as spaces too
+for c in $'\x1b' $'\x01'; do
+  base; run --cmd "cat ${c}quillhost.log" "the tool" "it blocked a read" "open"; rc=$?
+  { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'deny-list#4' "$T/err" && ! grep -qi quillhost "$T/err"; } && ok "19 --cmd with byte $(printf '%s' "$c" | od -An -tx1 | tr -d ' ') before a name: refused (22)" || bad "19 ctl cmd: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+  printf 'echo one\nrm %squillhost.tmp\n' "$c" > "$T/ctl.txt"
+  base; run --cmd-file "$T/ctl.txt" "the tool" "it blocked a read" "open"; rc=$?
+  { [ "$rc" = 22 ] && [ "$(puts)" = 0 ]; } && ok "19 --cmd-file with that byte before a name: refused (22)" || bad "19 ctl cmd-file: rc=$rc puts=$(puts)"
+done
+base; run --cmd 'cat \x1bnotes.log' "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "19 negative control: an escape before a plain word is written" || bad "19 ctl clean: rc=$rc err=[$(cat "$T/err")]"
+# --lane-names-ok covers the row, never the commit message (smol, finding 3)
+base; rm -f "$T/fx/message"; run --lane-names-ok "the ledger names lanes by design" "the quillhost tool" "it misfired" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ -s "$T/fx/message" ] && ! grep -qi quillhost "$T/fx/message"; } && ok "19 --lane-names-ok: the row carries the name, the commit message does not" || bad "19 lnok msg: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)] err=[$(cat "$T/err")]"
+# --shipped: the whole fix is scanned, not the message cut at 200 characters (smol, finding 4)
+LONGO="$(printf 'a%.0s' {1..190})/quillhost"
+sbase; run --shipped "it blocked a read" "$LONGO@deadbeef1"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ! grep -qi quillhost "$T/err"; } && ok "19 a --shipped fix naming a deny-listed name past column 200: refused (22)" || bad "19 shipped long: rc=$rc puts=$(puts)"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
