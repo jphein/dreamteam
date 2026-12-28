@@ -1295,5 +1295,90 @@ dflt serialhub bash "$S" --wait 5 -- bash -e t18h/job-m.sh t18h/notes.txt 2>/dev
 [ $rc -eq 22 ] && nojob && ok "22h: bash -e JOB DATA: the job script is still read and barred (22)" || bad "22h bash -e: rc $rc"
 rm -f t18h/ran-p t18h/ran-m t18h/ran-d
 
+# 23. the lead's next mark (Flow 3ae7fdd0): --next TICKET --reason WHY [--small]. Only the lead (lead.session, read by
+# lead-stamp --am-i-lead: its pane= is this process's tmux pane) marks ONE queued ticket per lock to go next; the reason is
+# required; a second mark is refused (75) while the first ticket still waits; every mark is one line in LOCK.next.log;
+# --queue and the waiters' still-waiting lines show it; nothing else changes order; the running job is never touched.
+mkdir -p "$T/lead23/bin"
+printf 'session=74fa5f62-0000-4000-8000-000000000001\npane=spire:0.0\ncwd=%s\n' "$HOME" > "$T/lead23/lead.session"
+printf '#!/bin/sh\n[ "$1" = display-message ] && { echo "$FAKE_PANE"; exit 0; }\nexit 1\n' > "$T/lead23/bin/tmux"; chmod +x "$T/lead23/bin/tmux"
+lead23() { env -u TMUX -u LEAD_TMUX_SOCKET LEAD_WATCHDOG_STATE="${LS23:-$T/lead23}" TMUX_PANE=%9 FAKE_PANE="${FP23:-spire:0.0}" PATH="$T/lead23/bin:$PATH" "$@"; }
+L23="$T/lock23"; Q23="$L23.queue"; O23="$T/order23"; rm -f "$O23"
+q23() { grep -qs "^who=$1 " "$Q23"/*; }
+export HEAVY_RUN_QPOLL=1
+HEAVY_RUN_LOCK="$L23" bash "$S" --wait 60 --who h23 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23.holder' ]" || bad "23: holder never appeared"
+P23=()
+for w in q-a q-b q-c; do
+  HEAVY_RUN_LOCK="$L23" bash "$S" --wait 60 --who "$w" -- sh -c 'echo "$0" >> "$1"' "$w" "$O23" 2> "$T/e23-$w" & P23+=($!)
+  waitfor "q23 $w" || bad "23: $w never queued"
+done
+FP23=lanes:0.0 lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c --reason "deploy gate" 2> "$T/e23n1"; rc=$?
+[ $rc -eq 77 ] && [ ! -e "$L23.next" ] && [ ! -e "$L23.next.log" ] && grep -q 'only the lead' "$T/e23n1" \
+  && ok "23 --next from a pane that is not the lead's: 77, nothing marked or logged" || bad "23 not lead: rc $rc $(cat "$T/e23n1")"
+mkdir -p "$T/lead23none"
+LS23="$T/lead23none" lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c --reason "deploy gate" 2>/dev/null; rc=$?
+[ $rc -eq 77 ] && [ ! -e "$L23.next" ] && ok "23 --next with no lead.session: 77, nothing marked" || bad "23 no record: rc $rc"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$L23.next" ] && ok "23 --next without --reason: 22, nothing marked" || bad "23 no reason: rc $rc"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c --reason "  " 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$L23.next" ] && [ ! -e "$L23.next.log" ] && ok "23 --next with a blank reason: 22, nothing marked" || bad "23 blank reason: rc $rc"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next nobody23 --reason "x" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$L23.next" ] && ok "23 --next for no queued ticket: 22, nothing marked" || bad "23 no ticket: rc $rc"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c --reason "deploy gate" > "$T/o23n" 2> "$T/e23n"; rc=$?
+[ $rc -eq 0 ] && grep -q 'who=q-c ' "$L23.next" 2>/dev/null && ok "23 the lead marks q-c: 0, the mark names it" || bad "23 mark: rc $rc $(cat "$T/e23n" "$T/o23n")"
+kill -0 $BG 2>/dev/null && [ -s "$L23.holder" ] && [ ! -e "$O23" ] && ok "23 the running job is untouched by a mark" || bad "23: the holder was disturbed"
+j=$(HEAVY_RUN_LOCK="$L23" bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["q-c", "q-a", "q-b"], q; assert q[0]["next"] == "deploy gate" and q[1]["next"] is None and q[2]["next"] is None, q' 2>/dev/null \
+  && ok "23 --queue --json: the marked ticket first, the rest in arrival order; next names the reason" || bad "23 queue json: $j"
+out=$(HEAVY_RUN_LOCK="$L23" bash "$S" --queue 2>&1)
+[[ "$out" == *"3 queued: 1 q-c since "*" (next: deploy gate), 2 q-a since "*", 3 q-b since "* ]] && ok "23 --queue line: the mark shown first" || bad "23 queue text: $out"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-a --reason "another" 2> "$T/e23n2"; rc=$?
+[ $rc -eq 75 ] && grep -q 'who=q-c ' "$L23.next" && grep -q 'q-c' "$T/e23n2" \
+  && ok "23 a second mark while the first waits: 75, names the first, the mark unchanged" || bad "23 second mark: rc $rc $(cat "$T/e23n2")"
+[ "$(wc -l < "$L23.next.log" 2>/dev/null)" = 1 ] && grep -qE '^at=20[^ ]+ by=[^ ]+ host=[^ ]+ class=heavy ticket=[0-9]{20}\.[0-9]+\.[0-9]+ who=q-c reason=deploy gate$' "$L23.next.log" \
+  && ok "23 the mark is one log line: at, by, host, class, ticket, who, reason" || bad "23 log: $(cat "$L23.next.log" 2>&1)"
+waitfor "grep -q 'next: q-c (deploy gate)' '$T/e23-q-a'" && ok "23 a waiter's still-waiting line shows the mark" || bad "23 waiter line: $(cat "$T/e23-q-a")"
+touch "$T/rel23"; wait $BG; BG=""
+for p in "${P23[@]}"; do wait "$p"; done
+[ "$(tr '\n' ' ' < "$O23" 2>/dev/null)" = "q-c q-a q-b " ] && ok "23 the marked ticket ran next, then the rest in arrival order" || bad "23 order: $(tr '\n' ' ' < "$O23" 2>/dev/null)"
+[ ! -e "$L23.next" ] && ok "23 the mark is gone once its ticket started" || bad "23 mark left: $(cat "$L23.next")"
+# the small class (the plan lane's shots in a small slot): its own lock, its own mark and log
+S23="$T/small23"; Q23="$S23.queue"; rm -f "$O23"
+sm23() { HEAVY_RUN_SMALL_LOCK="$S23" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" "$@"; }
+sm23 bash "$S" --small --wait 60 --who sh23 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23s" 2>/dev/null & BG=$!
+waitfor "[ -s '$S23.holder' ]" || bad "23s: holder never appeared"
+P23=()
+for w in s-a s-b; do
+  sm23 bash "$S" --small --wait 60 --who "$w" -- sh -c 'echo "$0" >> "$1"' "$w" "$O23" 2>/dev/null & P23+=($!)
+  waitfor "q23 $w" || bad "23s: $w never queued"
+done
+lead23 env HEAVY_RUN_SMALL_LOCK="$S23" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" bash "$S" --next s-b --small --reason "plan shots" 2> "$T/e23s"; rc=$?
+[ $rc -eq 0 ] && grep -q 'who=s-b ' "$S23.next" 2>/dev/null && [ ! -e "$L23.next" ] && ok "23s the lead marks a small ticket: its own lock's mark" || bad "23s mark: rc $rc $(cat "$T/e23s")"
+grep -q ' class=small ticket=[0-9.]* who=s-b reason=plan shots$' "$S23.next.log" 2>/dev/null && ok "23s the small mark is logged, class small" || bad "23s log: $(cat "$S23.next.log" 2>&1)"
+touch "$T/rel23s"; wait $BG; BG=""
+for p in "${P23[@]}"; do wait "$p"; done
+[ "$(tr '\n' ' ' < "$O23" 2>/dev/null)" = "s-b s-a " ] && ok "23s the marked small ticket ran next" || bad "23s order: $(tr '\n' ' ' < "$O23" 2>/dev/null)"
+# 23h. --host: the lead is asked HERE (gate hosts hold no lead.session); the far copy writes the mark, taking the internal
+# --lead-checked only from an ssh login
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$T/ssh23.log" > "$T/lead23/ssh"; chmod +x "$T/lead23/ssh"; rm -f "$T/ssh23.log"
+FP23=lanes:0.0 lead23 env HEAVY_RUN_SSH="$T/lead23/ssh" bash "$S" --next f-a --reason "far gate" --host gate-x 2>/dev/null; rc=$?
+[ $rc -eq 77 ] && [ ! -e "$T/ssh23.log" ] && ok "23h --next --host from a pane that is not the lead's: 77, no ssh" || bad "23h not lead: rc $rc $(cat "$T/ssh23.log" 2>/dev/null)"
+lead23 env HEAVY_RUN_SSH="$T/lead23/ssh" bash "$S" --next f-a --reason "far gate" --host gate-x --small 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && grep -q -- ' gate-x bash .* --next f-a --reason far\\ gate --lead-checked [^ ]* --small$' "$T/ssh23.log" 2>/dev/null \
+  && ok "23h the lead's --next --host: one ssh to the host, its copy told --next, the reason, --lead-checked and the class" || bad "23h forward: rc $rc $(cat "$T/ssh23.log" 2>/dev/null)"
+L23f="$T/lock23f"; Q23="$L23f.queue"
+HEAVY_RUN_LOCK="$L23f" bash "$S" --wait 60 --who h23f -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23f" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23f.holder' ]" || bad "23h: holder never appeared"
+HEAVY_RUN_LOCK="$L23f" bash "$S" --wait 60 --who f-a -- true 2>/dev/null & P23=($!)
+waitfor "q23 f-a" || bad "23h: f-a never queued"
+env -u SSH_CONNECTION -u TMUX_PANE HEAVY_RUN_LOCK="$L23f" bash "$S" --next f-a --reason "far gate" --lead-checked lh 2>/dev/null; rc=$?
+[ $rc -eq 77 ] && [ ! -e "$L23f.next" ] && ok "23h --lead-checked not from an ssh login: 77, nothing marked" || bad "23h lead-checked local: rc $rc"
+env -u TMUX_PANE SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22" HEAVY_RUN_LOCK="$L23f" bash "$S" --next f-a --reason "far gate" --lead-checked lh >/dev/null 2>&1; rc=$?
+[ $rc -eq 0 ] && grep -q ' by=lead@lh ' "$L23f.next" 2>/dev/null && grep -q ' by=lead@lh host=.* who=f-a reason=far gate$' "$L23f.next.log" 2>/dev/null \
+  && ok "23h the far copy over ssh writes the mark, by the lead's host" || bad "23h far mark: rc $rc $(cat "$L23f.next" "$L23f.next.log" 2>&1)"
+touch "$T/rel23f"; wait $BG; BG=""; wait "${P23[@]}" 2>/dev/null
+unset HEAVY_RUN_QPOLL
+
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
