@@ -45,7 +45,7 @@ mkdir -p "$T/work2"
 pane=$("${E[@]}" bash "$R/scripts/lane-launch.sh" probe-two --cwd "$T/work2" --brief "second brief" 2> "$T/launch.err"); want "lane-launch exit code" "$?" 0
 want "lane-launch prints a pane id" "$([[ "$pane" =~ ^%[0-9]+$ ]] && echo yes)" yes
 sleep 1
-want "the new lane's argv (no --resume)" "$(cat "$T/claude.argv" 2>&1)" "--permission-mode bypassPermissions"
+want "the new lane's argv (no --resume)" "$(cat "$T/claude.argv" 2>&1)" "--permission-mode bypassPermissions --model $(sed -n 's/^LANE_DEFAULT_MODEL="\([^"]*\)".*/\1/p' "$R/scripts/lib/lane-launch-lib.sh")"
 want "the new lane's cwd" "$(cat "$T/claude.cwd" 2>&1)" "$T/work2"
 want "the line the second stand-in was given" "$(tail -n 1 "$T/claude.lines" 2>&1)" "second brief"
 want "the record's pane is where tmux says that pane is" "$("${E[@]}" bash "$R/scripts/lane-registry.sh" get probe-two | sed -n 's/^pane=//p')" "$(tmux -L "$SOCK" display -p -t "$pane" '#{session_name}:#{window_index}.#{pane_index}')"

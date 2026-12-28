@@ -119,6 +119,8 @@ running() { mkdir -p "$T/st/ready"; echo 4242 > "$T/st/sess/$1"; printf '4300 42
 
 bash -n "$REG" && bash -n "$REL" && bash -n "$LAU" && bash -n "$ROOT/scripts/lib/lane-launch-lib.sh" && ok "bash -n the three scripts and the lib" || bad "bash -n"
 
+DEFM=$(sed -n 's/^EXPECTED_DEFAULT="\([a-z0-9-]*\)".*/\1/p' "$ROOT/scripts/model-default-check.sh")   # the fleet default, from the CHECK that watches it
+
 # 1. the registry round trip
 fresh
 reg record money --cwd "$T/work/a" --sid "$SID1" --pane money:0.0 --model 'claude-fable-5-2[1m]'; rc=$?
@@ -692,7 +694,7 @@ want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -l
 [ "$rc" = 0 ] && [ "$(cut -f2- "$T/st/log" | grep '^new-session')" = "$want" ] && ok "sidecar: the relaunch passes it as --settings, word for word" || bad "sidecar relaunch: rc=$rc [$(cut -f2- "$T/st/log" | grep '^new-session')] $(cat "$T/out")"
 fresh; printf 'money:0.0' > "$T/st/display"; mkdir -p "$T/lanes"; chmod 700 "$T/lanes"; printf '{"env":{}}\n' > "$T/lanes/money.settings"
 lau money --cwd "$T/work/a" --sid "$SID1"; rc=$?
-[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q -- "--permission-mode bypassPermissions --settings \"$T/lanes/money.settings\"'$" && ok "sidecar: lane-launch passes it too (one launch for both)" || bad "sidecar lane-launch: rc=$rc $(cat "$T/err") [$(cut -f2- "$T/st/log" | grep '^new-session')]"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q -- "--permission-mode bypassPermissions --model \"$DEFM\" --settings \"$T/lanes/money.settings\"'$" && ok "sidecar: lane-launch passes it too (one launch for both)" || bad "sidecar lane-launch: rc=$rc $(cat "$T/err") [$(cut -f2- "$T/st/log" | grep '^new-session')]"
 #    refused: a symlink, writable by others, not a JSON object. Nothing starts, one line says why
 for kind in symlink open array; do
   fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; f="$T/lanes/money.settings"
@@ -792,7 +794,7 @@ rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ 
 lau money --cwd "$T/work/a" --sid "$SID1"; [ "$?" = 1 ] && grep -q "a tmux session named money already exists: nothing started" "$T/err" && [ "$(calls '^new-session')" = 1 ] && ok "lane-launch never starts a lane twice" || bad "second launch: $(cat "$T/err")"
 #    a new session (no --sid): the record has no session id until the lane's own SessionStart hook brings it
 fresh; printf 'fresh1:0.0' > "$T/st/display"; lau fresh1 --cwd "$T/work/b"; rc=$?
-[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=fresh1; claude --permission-mode bypassPermissions'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -c $T/work/b bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=fresh1; claude --permission-mode bypassPermissions --model \"$DEFM\"'$" && [ "$(calls '^send-keys')" = 0 ] && reg get fresh1 && grep -qx "sid=" "$T/out" && grep -qx "pane=fresh1:0.0" "$T/out" \
   && ok "lane-launch without --sid starts a NEW session (no --resume), types nothing without --brief, and records the lane without a session id" || bad "new session: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session') $(cat "$T/out")"
 proctable; ( cd "$T/work/b" && printf '{"session_id":"%s","model":"claude-opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT="$T/proc" bash "$REG" record --hook ); reg get fresh1
 grep -qx "sid=$SID8" "$T/out" && ok "the new lane's own SessionStart hook then writes its session id into that record: a lane started this way can be brought back" || bad "hook after launch: $(cat "$T/out")"
@@ -803,7 +805,7 @@ grep -qx "sid=$SID8" "$T/out" && ok "the new lane's own SessionStart hook then w
 #    config key read by an older binary), with nothing on stdout. Only exit 22 WITH raven where --json's own "<name> is not
 #    a raven agent" envelope drops the name; any other 22 keeps it and says raven's first stderr line.
 fresh; printf 'w4x:0.0' > "$T/st/display"; : > "$T/raven.log"; lau w4x --cwd "$T/work/b"; rc=$?
-[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -s w4x .* bash -lc '. /etc/lane-env.sh; claude --permission-mode bypassPermissions'$" \
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -s w4x .* bash -lc '. /etc/lane-env.sh; claude --permission-mode bypassPermissions --model \"$DEFM\"'$" \
   && ok "a lane whose name raven does not know is started WITHOUT AGENT_MAIL_FROM" || bad "unknown name: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
 grep -qx 'where --json w4x' "$T/raven.log" && grep -q 'w4x is no raven agent' "$T/err" && grep -q 'AGENT_MAIL_FROM' "$T/err" && ok "…raven was asked (raven where --json w4x), and one stderr line says the variable was left unset" || bad "raven not asked or not said: log=[$(cat "$T/raven.log")] err=[$(cat "$T/err")]"
 fresh; reg record w4x --cwd "$T/work/a" --sid "$SID1" --model 'claude-opus-5-5[1m]'; rel; rc=$?
@@ -1030,6 +1032,34 @@ for m in claude-opus-5-5 claude-opus-5-6 'claude-opus-5-5[1m]' ''; do
 done
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model claude-opus-5-5; before=$(cat "$T/lanes/money.lane"); lau money --cwd "$T/work/b" --model claude-sonnet-5-5
 [ "$?" = 1 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "a refused launch leaves an older record byte for byte as it was" || bad "refused launch touched the record: $(cat "$T/lanes/money.lane")"
+#    no model named: the fleet default is passed as an explicit --model (review r1 on PR 827, B1). Left out, whatever else names
+#    a model decides: ANTHROPIC_MODEL from the env file launch() sources, or the lane's settings sidecar. The command the
+#    launch gave tmux is RUN here, with a stand-in claude that picks as the real one does (measured on 2.1.358 against a
+#    local stub API: --model, else ANTHROPIC_MODEL from the environment or the settings' env, else the settings' model).
+mkdir -p "$T/cbin"
+cat > "$T/cbin/claude" <<'EOC'
+#!/usr/bin/env bash
+m=""; s=""
+while [ "$#" -gt 0 ]; do case "$1" in --model) m=$2; shift ;; --settings) s=$2; shift ;; esac; shift; done
+[ -n "$m" ] || m=${ANTHROPIC_MODEL:-}
+[ -n "$m" ] || [ -z "$s" ] || m=$(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("env", {}).get("ANTHROPIC_MODEL") or d.get("model") or "")' "$s")
+echo "model=${m:-the user settings}"
+EOC
+chmod +x "$T/cbin/claude"
+runs_on() { env -i "HOME=$T/home" PATH=/usr/bin:/bin bash -c "$(cut -f2- "$T/st/log" | grep '^new-session' | sed 's/^.* bash -lc /bash -lc /')" 2>&1; }
+[[ "$DEFM" == claude-opus-* ]] && ok "the fleet default is read from model-default-check.sh and is Opus ($DEFM)" || bad "no fleet default: [$DEFM]"
+for src in env-file sidecar-model sidecar-env; do for how in launch relaunch; do for m in "" claude-opus-5-6; do
+  fresh; printf 'money:0.0' > "$T/st/display"; mkdir -p "$T/lanes"; chmod 700 "$T/lanes"; printf 'PATH=%s:$PATH\n' "$T/cbin" > "$T/cenv.sh"
+  case "$src" in
+    env-file)      echo 'export ANTHROPIC_MODEL=claude-sonnet-5-5' >> "$T/cenv.sh" ;;
+    sidecar-model) printf '{"model":"claude-sonnet-5-5"}\n' > "$T/lanes/money.settings" ;;
+    sidecar-env)   printf '{"env":{"ANTHROPIC_MODEL":"claude-sonnet-5-5"}}\n' > "$T/lanes/money.settings" ;;
+  esac
+  if [ "$how" = launch ]; then "${E[@]}" "LEAD_LAUNCH_ENV=$T/cenv.sh" bash "$LAU" money --cwd "$T/work/a" --sid "$SID1" ${m:+--model "$m"} > "$T/out" 2> "$T/err"; rc=$?
+  else reg record money --cwd "$T/work/a" --sid "$SID1" --model "$m"; "${E[@]}" "LEAD_LAUNCH_ENV=$T/cenv.sh" bash "$REL" > "$T/out" 2> "$T/err"; rc=$?; fi
+  got=$(runs_on)
+  [ "$rc" = 0 ] && [ "$got" = "model=${m:-$DEFM}" ] && ok "$how with ${m:-no model} and Sonnet named by the $src: the lane runs ${m:-$DEFM}" || bad "$how, ${m:-no model}, $src: rc=$rc runs [$got] $(cat "$T/err")"
+done; done; done
 #    the relaunch: the model comes from the record
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model claude-sonnet-5-5; reg record next --cwd "$T/work/a" --sid "$SID5" --model claude-opus-5-5; reg record plain --cwd "$T/work/b" --sid "$SID6"
 rel; rc=$?
@@ -1042,17 +1072,19 @@ fresh; reg record money --cwd "$T/work/a" --sid "$SID1" --model claude-sonnet-5-
   && ok "a running lane is left alone whatever its record says (CHECK lane-model reports it)" || bad "running sonnet: $(cat "$T/out") $(cat "$T/err")"
 #    the host
 onhost() { local h=$1; shift; "${E[@]}" "DREAMTEAM_CHECK_HOST=$h" bash "$@" > "$T/out" 2> "$T/err"; }
-TODAY=$(date +%F); TOMORROW=$(date -d "$TODAY +1 day" +%F)
-for h in ubox0 UBOX0; do
+TODAY=$(date +%F); TOMORROW=$(date -d "$TODAY +1 day" +%F); STALE=$(date -d "$TODAY -8 days" +%F); WEEK=$(date -d "$TODAY -7 days" +%F)
+for h in ubox0 UBOX0 ubox0.lan; do
   fresh; onhost $h "$LAU" money --cwd "$T/work/a" --sid "$SID1"; rc=$?
   [ "$rc" = 1 ] && one_err "$HRULE" && [ "$(calls '^new-session')" = 0 ] && [ -z "$(lsl "$T/lanes" 2>/dev/null)" ] && ok "lane-launch on $h: refused, exit 1, one line naming the rule, nothing started or recorded" || bad "launch on $h: rc=$rc [$(cat "$T/err")]"
 done
-for r in 'because' "$TODAY" "$TODAY:" "$TODAY:   " "$TOMORROW: next day" '2026-02-30: no such day' '12-27: short' "$TODAY why" "x $TODAY: why"; do
+for r in 'because' "$TODAY" "$TODAY:" "$TODAY:   " "$TOMORROW: next day" '2026-02-30: no such day' '12-27: short' "$TODAY why" "x $TODAY: why" '2001-01-01: long ago' "$STALE: eight days old" "$TODAY: ." "$TODAY: 12 -- ab"; do
   fresh; onhost ubox0 "$LAU" money --cwd "$T/work/a" --sid "$SID1" --host-reason "$r"; rc=$?
   [ "$rc" = 1 ] && one_err "$HRULE" && [ "$(calls '^new-session')" = 0 ] && ok "ubox0 with the reason '$r': not a dated reason, refused" || bad "reason '$r': rc=$rc [$(cat "$T/err")]"
 done
 fresh; onhost ubox0 "$LAU" money --cwd "$T/work/a" --sid "$SID1" --host-reason "$TODAY: the other hosts are down"; rc=$?
 [ "$rc" = 0 ] && [ "$(calls '^new-session')" = 1 ] && grep -qF "$TODAY: the other hosts are down" "$T/err" && ok "ubox0 with a dated reason: started, and the reason is said" || bad "dated reason: rc=$rc [$(cat "$T/err")]"
+fresh; onhost ubox0.lan "$LAU" money --cwd "$T/work/a" --sid "$SID1" --host-reason "$WEEK: the other hosts are down"; rc=$?
+[ "$rc" = 0 ] && [ "$(calls '^new-session')" = 1 ] && grep -qF "$WEEK: the other hosts are down" "$T/err" && ok "a reason seven days old still counts, and under the host's full name it is said too" || bad "week-old reason: rc=$rc [$(cat "$T/err")]"
 fresh; onhost ubox0 "$LAU" money --cwd "$T/work/a" --sid "$SID1" --model claude-sonnet-5-5 --host-reason "$TODAY: why"; [ "$?" = 1 ] && one_err "$RULE" && ok "a host reason never buys another model" || bad "reason and sonnet: $(cat "$T/err")"
 for h in familiar serialhub gpu0 katana ubox01 xubox0; do
   fresh; onhost $h "$LAU" money --cwd "$T/work/a" --sid "$SID1"; [ "$?" = 0 ] && [ "$(calls '^new-session')" = 1 ] && ok "lane-launch on $h: no reason needed" || bad "launch on $h: $(cat "$T/err")"

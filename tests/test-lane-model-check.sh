@@ -10,7 +10,7 @@ trap 'rm -rf -- "${TMP:?}"' EXIT INT TERM
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; [ -n "${2:-}" ] && echo "      got: $2"; }
-F="$TMP/hosts"; HOSTS="familiar katana serialhub gpu0 gpu1"
+F="$TMP/hosts"; HOSTS="familiar katana serialhub gpu0 gpu1"; D=.claude/state/dreamteam/lanes
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/tmux" <<'STUB'
 #!/usr/bin/env bash
@@ -26,12 +26,12 @@ cat > "$TMP/fakessh" <<'STUB'
 h="$1"; shift; echo "$h" >> "$FAKESSH_LOG"; d="$FAKESSH_ROOT/$h"
 [ -e "$d/UNREACHABLE" ] && { echo "ssh: No route to host" >&2; exit 255; }
 [ -e "$d/HANG" ] && exec sleep 60
+[ -e "$d/DEAF" ] && { trap "" TERM; exec sleep 25; }
 [ -e "$d/GARBAGE" ] && { cat > /dev/null; echo "Welcome to $h"; exit 0; }
 [ -e "$d/CUT" ] && { HOME="$d" LANE_MODEL_HOSTNAME="$h" bash -c "$*" | head -n 1; exit 0; }
 HOME="$d" LANE_MODEL_HOSTNAME="$h" exec bash -c "$*"
 STUB
 chmod +x "$TMP/bin/tmux" "$TMP/fakessh"
-D=.claude/state/dreamteam/lanes
 # lane <host> <name> <model> <title or -> [parked] [comm] [recorded pane]: a record, and its pane unless the title is -
 lane() {
   local d="$F/$1/$D" p="${7:-$2:0.0}"; mkdir -p "$d"
@@ -40,7 +40,7 @@ lane() {
 }
 pane() { printf '%s|%s|%s\n' "$2" "$3" "$4" >> "$F/$1/panes"; }
 O='🕯 Opus 5.5 · high'; N='🕯 Sonnet 5.5 · medium'
-empty_hosts() { rm -rf -- "${F:?}" "${TMP:?}/checks"; for h in $HOSTS; do mkdir -p "$F/$h"; done; : > "$TMP/sshlog"; }
+empty_hosts() { rm -rf -- "${F:?}" "${TMP:?}/checks"; for h in $HOSTS; do mkdir -p "$F/$h/$D"; done; : > "$TMP/sshlog"; }
 reset() {
   empty_hosts
   lane familiar money claude-opus-5-5 "$O"; lane katana squire claude-opus-5-5 "$O"
@@ -50,7 +50,8 @@ tree_hash() { find "$F" -type f ! -name tmux.calls -print0 | sort -z | xargs -0 
 out=""
 run() {   # run [args]: $out is the output and rc=<n>
   local b a; b=$(tree_hash)
-  out=$(env PATH="$TMP/bin:$PATH" HOME="$F/familiar" DREAMTEAM_LANE_MODEL_HOSTS="${H:-$HOSTS}" DREAMTEAM_LANE_MODEL_SSH="$TMP/fakessh" DREAMTEAM_LANE_MODEL_LOCAL=familiar \
+  local -a hv=("DREAMTEAM_LANE_MODEL_HOSTS=${H:-$HOSTS}"); [ "${H:-}" != default ] || hv=(-u DREAMTEAM_LANE_MODEL_HOSTS)
+  out=$(env "${hv[@]}" PATH="$TMP/bin:$PATH" HOME="$F/familiar" DREAMTEAM_LANE_MODEL_SSH="$TMP/fakessh" DREAMTEAM_LANE_MODEL_LOCAL=familiar \
       DREAMTEAM_LANE_MODEL_TIMEOUT=3 DREAMTEAM_CHECKS_DIR="${CD:-$TMP/checks}" DREAMTEAM_CHECK_HOST=familiar FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" bash "$S" "$@" 2>&1; echo "rc=$?")
   a=$(tree_hash); [ "$a" = "$b" ] || echo "changed" >> "$TMP/snapdiffs"
 }
@@ -109,6 +110,33 @@ reset; sed -i 's/^name=.*/name=else/' "$F/gpu0/$D/worker.lane"; run; has 'worker
 reset; sed -i '/^model=/d' "$F/gpu0/$D/worker.lane"; run; has 'worker@gpu0 unjudged (its record is refused)' && ok "a record with no model line: unjudged, not 'fleet default'" || bad "no model line" "$out"
 reset; sed 's/^host=.*/host=gpu1/; s/^model=.*/model=claude-sonnet-5-5/; s/^name=.*/name=copy/' "$F/gpu0/$D/worker.lane" > "$F/gpu0/$D/copy.lane"; chmod 600 "$F/gpu0/$D/copy.lane"; run
 has 'ok · 4 lanes on Opus' && ok "a record of another host (synced or copied): not this host's lane" || bad "foreign" "$out"
+# a registry that cannot be read, or is not there, is not a host without lanes (review r1 on PR 827, B2)
+reset; lane gpu1 hidden claude-sonnet-5-5 "$N"; chmod 000 "$F/gpu1/$D"; run; chmod 755 "$F/gpu1/$D"
+has 'warn · gpu1 unjudged (its lane registry could not be read: PermissionError); 4 of 4 lanes on Opus' && has 'rc=0' && ok "a registry directory that cannot be read, a Sonnet lane in it: warn, never ok" || bad "unreadable registry" "$out"
+reset; lane familiar hidden claude-sonnet-5-5 "$N"; chmod 000 "$F/familiar/$D"; run; chmod 755 "$F/familiar/$D"
+has 'warn · familiar unjudged (its lane registry could not be read' && ok "…on the local host too" || bad "unreadable local registry" "$out"
+reset; rmdir "$F/gpu1/$D"; run
+has 'warn · gpu1 unjudged (it has no lane registry); 4 of 4 lanes on Opus' && has 'rc=0' && ok "a host with no registry directory: warn, named" || bad "missing registry" "$out"
+reset; rmdir "$F/gpu1/$D"; ln -s "$F/nowhere" "$F/gpu1/$D"; run; has 'warn · gpu1 unjudged (it has no lane registry)' && ok "a registry that is a dangling link: warn" || bad "dangling registry" "$out"
+reset; rmdir "$F/gpu1/$D"; : > "$F/gpu1/$D"; run; has 'warn · gpu1 unjudged (its lane registry could not be read: NotADirectoryError)' && ok "a file where the registry should be: warn" || bad "file registry" "$out"
+reset; rmdir "$F/gpu1/$D"; lane gpu0 bad1 claude-sonnet-5-5 "$N"; run; has 'CHECK lane-model fail ·' && has 'gpu1 unjudged' && has 'rc=1' && ok "a bad lane and a host without a registry: fail, both named" || bad "fail wins over no registry" "$out"
+reset; run; has 'ok · 4 lanes on Opus on 5 hosts' && ok "an empty registry that can be read is a host without lanes: ok (control)" || bad "empty registry" "$out"
+# the default host list is every host the policy lets a lane run on, ubox0 (a dated reason) included
+ORDER=$(sed -n '/^## Lane hosts/,/^## /p' "$ROOT/docs/MODEL-POLICY.md" | sed -nE 's/^[0-9]+\. ([a-z0-9, ]+).*/\1/p' | tr ',' ' ' | xargs)
+[ "$(wc -w <<<"$ORDER")" -ge 6 ] && ok "the policy's host order was read ($ORDER)" || bad "policy hosts" "$ORDER"
+HOSTS="$ORDER ubox0"; reset; H=default; run; unset H
+[ "$(sort "$TMP/sshlog" | xargs)" = "$(tr ' ' '\n' <<<"$HOSTS" | grep -vx familiar | sort | xargs)" ] && has 'ok · 4 lanes on Opus on 7 hosts' && ok "by default every host of the policy is visited, and ubox0" || bad "default hosts" "$(sort "$TMP/sshlog" | xargs) | $out"
+for far in ubox0 exchange; do
+  reset; lane $far wfar claude-sonnet-5-5 "$N"; H=default; run; unset H; has "fail · wfar@$far runs Sonnet 5.5" && ok "a Sonnet lane on $far: fail" || bad "$far" "$out"
+done
+HOSTS="familiar katana serialhub gpu0 gpu1"
+# a record that spells this host another way is judged, and never counted as ok
+for x in gpu0.lan GPU0; do
+  reset; sed -i "s/^host=.*/host=$x/" "$F/gpu0/$D/worker.lane"; run; has "warn · worker@gpu0 unjudged (its record names the host $x); 3 of 4 lanes on Opus" && ok "host=$x on gpu0: warn, a relaunch would not find it" || bad "host spelled $x" "$out"
+  reset; lane gpu0 wspel claude-sonnet-5-5 "$N"; sed -i "s/^host=.*/host=$x/" "$F/gpu0/$D/wspel.lane"; run; has 'fail · wspel@gpu0 runs Sonnet 5.5, record claude-sonnet-5-5' && ok "host=$x and Sonnet: fail" || bad "host spelled $x, sonnet" "$out"
+done
+reset; sed -i 's/^host=.*/host=/' "$F/gpu0/$D/worker.lane"; run; has 'warn · worker@gpu0 unjudged (its record is refused)' && ok "a record with an empty host: unjudged" || bad "empty host" "$out"
+reset; touch "$F/gpu1/DEAF"; t0=$(date +%s); run; has 'gpu1 unreachable (no answer in 3s)' && [ $(( $(date +%s) - t0 )) -lt 20 ] && ok "an ssh that ignores TERM is killed: bounded, warn" || bad "deaf ssh" "$(( $(date +%s) - t0 )) s $out"
 empty_hosts; run; has 'warn · no registered lane was seen on any host' && has 'rc=0' && ok "no lane anywhere: warn (a zero is not evidence)" || bad "none" "$out"
 reset; H='familiar bad;host'; run; unset H; has 'unjudged' && has 'warn' && ! grep -q ';' "$TMP/sshlog" && ok "a host name that is not one never reaches ssh" || bad "host name" "$out"
 reset; lane gpu0 esc $'claude-son\x1b[31m· x' "$O"; run; [ "$(grep -c . <<<"$out")" = 2 ] && ! grep -q $'\x1b' <<<"$out" && has 'esc@gpu0' && ok "control bytes in a record reach the line escaped: one line" || bad "escape" "$(cat -v <<<"$out")"
