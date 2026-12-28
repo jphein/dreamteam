@@ -121,7 +121,10 @@ done
 printf 'src/app.py\nsystemd/x.service\n' > "$t/files"; : > "$t/comments"; CHANGED=301 run
 [ "$rc" = 4 ] && grep -q '/pulls/7/files' "$t/calls" && ok "over 300 files the complete PR file list is used and a sensitive path still needs a stamp (xreview #457 r3)" || bad "big-sensitive [$rc]"
 printf 'src/app.py\n' > "$t/files"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"; CHANGED=301 run; [ "$rc" = 0 ] && ok "an ordinary PR over 300 files, stamped, merges" || bad "big-ordinary [$rc]"
-CHANGED=301 HEAD2=ffffffffffffffffffffffffffffffffffffffff run; [ "$rc" = 3 ] && ! merged && ok "over 300 files, a head that moved during the read fails closed" || bad "big-moved [$rc]"
+mkdir -p "$t/tmpd"
+CHANGED=301 HEAD2=ffffffffffffffffffffffffffffffffffffffff TMPDIR="$t/tmpd" run; [ "$rc" = 3 ] && ! merged && ok "over 300 files, a head that moved during the read fails closed" || bad "big-moved [$rc]"
+# that refusal leaves no temp file (run.sh refused this suite for a leftover pr-merge.XXXXXX on every gate, 12-28)
+left=$(ls -A "$t/tmpd"); [ -z "$left" ] && ok "the moved-head refusal leaves no temp file behind" || bad "the moved-head refusal left a temp file: $left"
 printf 'scripts/vault-x.sh\n' > "$t/files"; printf -- '- Example:\n\n    ```\n    sen-stamp: abc1234\n    ```\n' > "$t/comments"; run
 [ "$rc" = 4 ] && ok "a stamp inside an indented fence (a list item) is refused (xreview #457 r3)" || bad "indented-fence [$rc]"
 printf 'src/app.py\n' > "$t/files"; : > "$t/comments"; run
