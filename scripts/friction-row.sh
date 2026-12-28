@@ -47,7 +47,7 @@
 #   3, nothing sent either way; without gitleaks a note says the redactor alone checked it.
 # The private deny-list (Flow 96f3a497, 2026-12-27: a row naming a lane reached this public ledger, the tool never
 #   scrubbed): a new row's text (the Lane cell left out: it names the filer by design) and a --closed reason go through
-#   scrub-check --message --require-deny (fax-console's, DREAMTEAM_FRICTION_SCRUB overrides) before any call. A
+#   scrub-check --message --require-deny (fax-console's: ~/Projects, else ~/srv/wt; DREAMTEAM_FRICTION_SCRUB overrides) before any call. A
 #   deny-list hit (a lane, host or account name) refuses (22), the rule named, never the value, unless
 #   --lane-names-ok '<reason>' is given with a row from three arguments: the row is written with "; lane names ok:
 #   <reason>" in its what-happened cell (the row only: the commit message is refused all the same). A finding of the
@@ -489,7 +489,12 @@ scrub_check() {  # $1 a file of what is written, $2 what it is (for the refusal)
   #   exit 1 with no finding line (a traceback): 3, never a gitleaks fallback (Sen 12-27 16:20). Nothing is sent then.
   # The scan reads the text as written plus, when it holds any, a copy with its \xNN escapes as spaces: the command
   # encoder writes a control byte as \xNN, and its last letter glued to a name would hide it from a \b<name>\b rule.
-  local sc="${DREAMTEAM_FRICTION_SCRUB:-$HOME/Projects/fax-console/scripts/scrub-check.sh}" r rules dl
+  # the scanner: ~/Projects/fax-console (where it is edited), else a lane-host clone at ~/srv/wt/fax-console (Flow 0a43ba3f)
+  local sc="${DREAMTEAM_FRICTION_SCRUB:-}" r rules dl
+  if [ -z "$sc" ]; then
+    sc=$HOME/Projects/fax-console/scripts/scrub-check.sh
+    [ -f "$sc" ] || [ ! -f "$HOME/srv/wt/fax-console/scripts/scrub-check.sh" ] || sc=$HOME/srv/wt/fax-console/scripts/scrub-check.sh
+  fi
   # \xNN, a typed escape (\n, \t, \e, \033) and a colour sequence after it ([1m, [01;32m), and a URL's %NN all become a
   # space (the reviewer's round 2 on #798): the last letter or digit of any of them glued to a name hides it from \b
   sed -E 's/\\(x[0-9A-Fa-f]{2}|0?[0-7]{1,3}|[a-zA-Z])(\[[0-9;?]*[A-Za-z])?/ /g; s/%[0-9A-Fa-f]{2}/ /g' -- "$1" > "$W/scan.dex" || die 3 "scratch copy failed"
