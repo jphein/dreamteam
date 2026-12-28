@@ -10,6 +10,7 @@ S="$ROOT/scripts/ticket-suite.sh"
 t=$(mktemp -d "${TMPDIR:-/tmp}/tsuite.XXXXXX") || exit 1; trap 'chmod -R u+w -- "$t" 2>/dev/null; rm -rf -- "$t"' EXIT
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 mkdir -p "$t/r/tests/sub" "$t/r/hooks/tests" "$t/tmp"
+# shellcheck disable=SC2059  # the fixture text is the format on purpose: its \n escapes are the file's lines
 w(){ printf "$2" > "$t/r/$1"; }
 UT='import unittest\n'
 G='if __name__ == "__main__":\n'
