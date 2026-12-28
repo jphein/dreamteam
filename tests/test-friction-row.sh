@@ -944,7 +944,7 @@ for r in 127 137 5; do
   { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ]; } && ok "19 scrub-check exit $r: refused (3), nothing sent" || bad "19 scrub exit $r: rc=$rc err=[$(cat "$T/err")]"
 done
 for r in 1 2; do
-  base; STUB_SCRUB_RC=$r STUB_SCRUB_ODD=1 run "the tool" "it misfired again" "open"; rc=$?
+  base; STUB_SCRUB_RC=$r STUB_SCRUB_ODD=1 NOGLX="$GL/gitleaks" STUB_GL_RC=0 run "the tool" "it misfired again" "open"; rc=$?   # a clean gitleaks here: only the scanner error can refuse
   { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ]; } && ok "19 scrub-check exit $r with no finding line (a traceback): refused (3), nothing sent" || bad "19 scrub tb $r: rc=$rc err=[$(cat "$T/err")]"
 done
 base; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --closed "it misfired" "fixed upstream"; rc=$?; [ "$rc" = 3 ] && [ ! -e "$T/fx/calls" ] && ok "19 a --closed reason with a failing scanner: 3, no call" || bad "19 closed tb: rc=$rc"
