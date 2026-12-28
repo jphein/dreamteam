@@ -17,6 +17,8 @@ pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${TMPDIR:-/tmp}/test-run-shard.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
+# the fixture trees are no git checkouts: a shard run names its head through RUN_SHARD_HEAD (money r2 N1 on dreamteam#802)
+FH=0123456789abcdef0123456789abcdef01234567; OH=fedcba9876543210fedcba9876543210fedcba98
 trap 'rm -rf -- "$T"' EXIT
 
 mk() { # mk <dir>: an empty fixture tree with this tree's run.sh and split-suites.sh
@@ -31,7 +33,7 @@ run() { # run <dir> <out-prefix> [RUN_SHARD value | -]: run.sh in the tree; stdo
   local d=$1 p=$2
   # ${3--}, not ${3:--}: an empty RUN_SHARD is set, and must be refused
   if [ "${3--}" = - ]; then (cd "$d" && env -u RUN_SHARD bash tests/run.sh) >"$p.out" 2>"$p.err"; echo $? >"$p.rc"
-  else (cd "$d" && RUN_SHARD="$3" bash tests/run.sh) >"$p.out" 2>"$p.err"; echo $? >"$p.rc"; fi
+  else (cd "$d" && RUN_SHARD="$3" RUN_SHARD_HEAD="$FH" bash tests/run.sh) >"$p.out" 2>"$p.err"; echo $? >"$p.rc"; fi
 }
 ran()  { grep -aoE '^RAN test-[a-z0-9-]+\.sh$' "$1.out" | sed 's/^RAN //' | LC_ALL=C sort | tr '\n' ' '; }
 last() { awk 'NF {l=$0} END {print l}' "$1.out"; }
@@ -62,7 +64,7 @@ run "$S" "$T/q" q
 [ "$(cat "$T/q.rc")" = 0 ] && ok "q: rc 0" || bad "q: rc $(cat "$T/q.rc")"
 got=$(ran "$T/q")
 [ "$got" = "test-quux.sh " ] && ok "q: only test-quux.sh runs" || bad "q: ran '$got' (want test-quux.sh only)"
-[ "$(last "$T/q")" = "SHARD q PASS (1/1 of 8 suites)" ] && ok "q: summary SHARD q PASS (1/1 of 8 suites)" || bad "q: summary '$(last "$T/q")'"
+[ "$(last "$T/q")" = "SHARD q PASS (1/1 of 8 suites) at $FH" ] && ok "q: summary SHARD q PASS (1/1 of 8 suites) at <head>" || bad "q: summary '$(last "$T/q")'"
 grep -q '^ALL SUITES PASS' "$T/q.out" && bad "q: a shard printed the full gate's line" || ok "q: no full-gate line from a shard"
 grep -qxF 'run.sh: shard q: kept 1, carried 0, skipped 7' "$T/q.err" && ok "q: shard line kept 1, carried 0, skipped 7" \
   || bad "q: shard line missing or wrong: '$(head -c 300 "$T/q.err")'"
@@ -82,7 +84,7 @@ left=$(find "$S/tests" -maxdepth 1 -name 'test-*.sh' -printf '%f\n' | LC_ALL=C s
 stub "$S" test-quux 3
 run "$S" "$T/qf" q
 [ "$(cat "$T/qf.rc")" = 1 ] && ok "q failing: rc 1" || bad "q failing: rc $(cat "$T/qf.rc")"
-[ "$(last "$T/qf")" = "SHARD q FAILED: 1/1 of 8 suites — test-quux.sh" ] && ok "q failing: summary SHARD q FAILED: 1/1 of 8 suites — test-quux.sh" \
+[ "$(last "$T/qf")" = "SHARD q FAILED: 1/1 of 8 suites — test-quux.sh at $FH" ] && ok "q failing: summary SHARD q FAILED: 1/1 of 8 suites — test-quux.sh at <head>" \
   || bad "q failing: summary '$(last "$T/qf")'"
 grep -q '^FAILED: ' "$T/qf.out" && bad "q failing: a shard printed the full gate's FAILED line" || ok "q failing: no full-gate FAILED line from a shard"
 
@@ -135,7 +137,7 @@ for r in a-g h-k l-m n-r s-s t-z; do
   grep -qxF "run.sh: shard $r: kept $nk, carried $nc, skipped $((n - ns))" "$T/r.err" \
     && ok "range $r: shard line kept $nk, carried $nc, skipped $((n - ns))" \
     || bad "range $r: shard line missing or wrong (want kept $nk, carried $nc, skipped $((n - ns))): '$(head -c 300 "$T/r.err")'"
-  [ "$(last "$T/r")" = "SHARD $r PASS ($ns/$ns of $n suites)" ] && ok "range $r: summary SHARD $r PASS ($ns/$ns of $n suites)" || bad "range $r: summary '$(last "$T/r")'"
+  [ "$(last "$T/r")" = "SHARD $r PASS ($ns/$ns of $n suites) at $FH" ] && ok "range $r: summary SHARD $r PASS ($ns/$ns of $n suites) at <head>" || bad "range $r: summary '$(last "$T/r")'"
   cp "$T/r.out" "$T/cover-$r.log"
   # a suite kept here and already kept by an earlier range is kept twice
   dup=""; for s in $k; do case " $union " in *" $s "*) dup="$dup $s" ;; esac; done
@@ -177,6 +179,57 @@ stub "$S" test-extra 0
 cover "$T/cvt" "$S" "$T/sc-a-g.out" "$T/sc-h-m.out" "$T/sc-n-z.out"
 [ "$(cat "$T/cvt.rc")" = 1 ] && ! grep -qE '^(ALL SUITES PASS|FAILED: )' "$T/cvt.out" && grep -q 'of 8 suites; this tree has 9' "$T/cvt.out" \
   && ok "cover: shard lines of a tree with another suite count are refused" || bad "cover other tree: rc $(cat "$T/cvt.rc"), '$(tail -c 300 "$T/cvt.out")'"
+
+# ── 3c. money r2 on dreamteam#802: a shard line counts only when it ends the log's LAST run (heavy-run --summary and
+# --detach append to a log, so an old PASS can sit above a rerun that was cut off), and every shard names one head (N1) ──
+small
+for r in a-g h-m n-z; do run "$S" "$T/h-$r" "$r"; done
+hl() { cover "$1" "$S" "$T/h-a-g.out" "$T/h-h-m.out" "$2"; }
+gate_ok() { [ "$(cat "$1.rc")" = 0 ] && [ "$(last "$1")" = "ALL SUITES PASS (8/8)" ]; }
+refused() { [ "$(cat "$1.rc")" = 1 ] && ! grep -qE '^(ALL SUITES PASS|FAILED: )' "$1.out" && grep -q "$2" "$1.out"; }
+hl "$T/c0" "$T/h-n-z.out"
+gate_ok "$T/c0" && ok "control: three passing shard logs of one head give ALL SUITES PASS (8/8)" || bad "c0: rc $(cat "$T/c0.rc"), '$(tail -c 300 "$T/c0.out")'"
+{ cat "$T/h-n-z.out"; echo "heavy-run: exit 0 at 2026-12-27T18:00:00-0800"; } > "$T/hr-ok.log"
+hl "$T/c1" "$T/hr-ok.log"
+gate_ok "$T/c1" && ok "control: heavy-run's own closing line (exit 0) after the shard line is fine" || bad "c1: rc $(cat "$T/c1.rc"), '$(tail -c 300 "$T/c1.out")'"
+{ echo "heavy-run: --summary run who=w3 started 2026-12-27T18:00:00-0800 id 0123456789abcdef"; cat "$T/h-n-z.out"
+  echo "heavy-run: --summary end 0123456789abcdef lines 9 exit 0"; } > "$T/hr-sum.log"
+hl "$T/c2" "$T/hr-sum.log"
+gate_ok "$T/c2" && ok "control: a --summary block around the shard run (exit 0) is fine" || bad "c2: rc $(cat "$T/c2.rc"), '$(tail -c 300 "$T/c2.out")'"
+# the red row money asked for: an old PASS, then a cut-off rerun (exit 124, no SHARD line) appended to the same log
+{ cat "$T/h-n-z.out"; echo "heavy-run: exit 0 at 2026-12-27T17:00:00-0800"
+  echo "heavy-run: unit heavy-run-w3-1-2.service, class small, started 2026-12-27T17:30:00-0800"
+  echo "RAN test-omega.sh"; echo "Terminated"; echo "heavy-run: exit 124 at 2026-12-27T17:45:00-0800"; } > "$T/cut.log"
+hl "$T/c3" "$T/cut.log"
+refused "$T/c3" 'does not end the log' && ok "cover: an old PASS, then a cut-off rerun in the same log, is refused" || bad "c3 cut-off rerun: rc $(cat "$T/c3.rc"), '$(tail -c 300 "$T/c3.out")'"
+# a rerun cut off before any output of its own: only heavy-run lines follow the PASS, and the last exit is 124
+{ cat "$T/h-n-z.out"; echo "heavy-run: exit 0 at 2026-12-27T17:00:00-0800"
+  echo "heavy-run: unit heavy-run-w3-1-2.service, class small, started 2026-12-27T17:30:00-0800"; echo "heavy-run: exit 124 at 2026-12-27T17:45:00-0800"; } > "$T/cut2.log"
+hl "$T/c4" "$T/cut2.log"
+refused "$T/c4" 'exit 124' && ok "cover: a PASS followed by heavy-run's exit 124 is refused" || bad "c4: rc $(cat "$T/c4.rc"), '$(tail -c 300 "$T/c4.out")'"
+# two runs in one log, both PASS: one run's log only
+cat "$T/h-n-z.out" "$T/h-n-z.out" > "$T/two.log"
+hl "$T/c5" "$T/two.log"
+refused "$T/c5" 'more than one shard line' && ok "cover: a log holding two shard runs is refused" || bad "c5: rc $(cat "$T/c5.rc"), '$(tail -c 300 "$T/c5.out")'"
+# N1: a shard of another head does not join
+sed "s/ at $FH\$/ at $OH/" "$T/h-n-z.out" > "$T/oh.log"
+hl "$T/c6" "$T/oh.log"
+refused "$T/c6" 'different heads' && ok "cover: shards of two heads are refused" || bad "c6: rc $(cat "$T/c6.rc"), '$(tail -c 300 "$T/c6.out")'"
+# a shard that names no head: out of a git checkout with no RUN_SHARD_HEAD
+(cd "$S" && env -u RUN_SHARD_HEAD RUN_SHARD=n-z bash tests/run.sh) > "$T/nohead.out" 2>/dev/null
+[ "$(last "$T/nohead")" = "SHARD n-z PASS (3/3 of 8 suites) at unknown" ] && ok "no git, no RUN_SHARD_HEAD: the shard line says at unknown" || bad "nohead: '$(last "$T/nohead")'"
+hl "$T/c7" "$T/nohead.out"
+refused "$T/c7" 'names no head' && ok "cover: a shard that names no head is refused" || bad "c7: rc $(cat "$T/c7.rc"), '$(tail -c 300 "$T/c7.out")'"
+# in a git checkout the head is git's own (RUN_SHARD_HEAD does not override it), and shard-cover holds a git root to its head
+G="$T/g"; rm -rf -- "$G"; cp -r "$S" "$G"
+git -C "$G" init -q && git -C "$G" add tests scripts && git -C "$G" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm fixture
+GH=$(git -C "$G" rev-parse HEAD)
+for r in a-g h-m n-z; do (cd "$G" && RUN_SHARD="$r" RUN_SHARD_HEAD="$OH" bash tests/run.sh) > "$T/g-$r.out" 2>/dev/null; done
+[ "$(last "$T/g-n-z")" = "SHARD n-z PASS (3/3 of 8 suites) at $GH" ] && ok "git checkout: the shard line names git's HEAD, not RUN_SHARD_HEAD" || bad "git head: '$(last "$T/g-n-z")' (want at $GH)"
+cover "$T/c8" "$G" "$T/g-a-g.out" "$T/g-h-m.out" "$T/g-n-z.out"
+gate_ok "$T/c8" && ok "control: a git root's own shards give ALL SUITES PASS (8/8)" || bad "c8: rc $(cat "$T/c8.rc"), '$(tail -c 300 "$T/c8.out")'"
+cover "$T/c9" "$G" "$T/h-a-g.out" "$T/h-h-m.out" "$T/h-n-z.out"
+refused "$T/c9" 'not the head of' && ok "cover: shards of another head than the git root's are refused" || bad "c9: rc $(cat "$T/c9.rc"), '$(tail -c 300 "$T/c9.out")'"
 
 # ── 4. RUN_SHARD never reaches the suites (gate dt802g 15:49: test-self-audit.sh runs a copied run.sh on its own probe
 # suite in a temp root with no split-suites.sh; RUN_SHARD=s-s leaked into it, the nested run.sh sharded, found no list and

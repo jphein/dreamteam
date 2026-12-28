@@ -79,6 +79,16 @@ out=$(hr --summary "$T/logs/10.log" -- bash "$T/s10.sh" 2>/dev/null)
 re "$out" " exit 1 in [0-9]+s · shard s-s: FAILED 2/21 suites \(of 157\): test-sa.sh test-sb.sh · log " && [[ "$out" != *"suites FAILED 2/21"* ]] \
   && ok "run.sh shard failing: shard s-s: FAILED 2/21 suites (of 157), the suites named" || bad "shard failed [$out]"
 
+# a shard line names its head (money r2 N1 on dreamteam#802): the one line says which head, first 8 hex
+printf 'echo "SHARD a-g PASS (21/21 of 157 suites) at 0123456789abcdef0123456789abcdef01234567"\n' > "$T/s11.sh"
+out=$(hr --summary "$T/logs/11.log" -- bash "$T/s11.sh" 2>/dev/null)
+re "$out" " exit 0 in [0-9]+s · shard a-g: 21/21 suites pass \(of 157\) at 01234567 · log " \
+  && ok "run.sh shard with its head: shard a-g: 21/21 suites pass (of 157) at 01234567" || bad "shard head pass [$out]"
+printf 'echo "SHARD s-s FAILED: 2/21 of 157 suites — test-sa.sh test-sb.sh at 0123456789abcdef0123456789abcdef01234567"\nexit 1\n' > "$T/s12.sh"
+out=$(hr --summary "$T/logs/12.log" -- bash "$T/s12.sh" 2>/dev/null)
+re "$out" " exit 1 in [0-9]+s · shard s-s: FAILED 2/21 suites \(of 157\) at 01234567: test-sa.sh test-sb.sh · log " \
+  && ok "run.sh shard failing with its head: the head, then the suites named" || bad "shard head failed [$out]"
+
 # 4. a run heavy-run refuses or gives up on is one line too, with heavy-run's own reason
 exec 7>> "$HEAVY_RUN_LOCK"; flock 7
 out=$(bash "$S" --wait 0 --who t-sum --summary "$T/logs/7.log" -- true 2>"$T/err"); rc=$?
