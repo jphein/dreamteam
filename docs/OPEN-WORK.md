@@ -94,5 +94,7 @@ error, an old tip warns, the plan file's age, Syncthing conflicts), `tests/test-
 runs `scripts/open-work.sh` from the familiar checkout at idle I/O priority. This PR vendors the units; it does not
 install them (`scripts/timers-ctl.sh` manages only its own fixed list). Install on familiar with
 `systemctl --user link ~/Projects/dreamteam/systemd/dreamteam-open-work.{service,timer}` then
-`systemctl --user enable --now dreamteam-open-work.timer`. The run is ~4–5 minutes (`TimeoutStartSec=15min`).
+`systemctl --user enable --now dreamteam-open-work.timer`. The run took ~12 minutes in
+late December 2026, up from ~5 when it was written (`TimeoutStartSec=40min`; at 15 the 2026-12-27 run was stopped
+before it had a count). A limit change needs `systemctl --user daemon-reload` once the checkout has it.
 The CHECK line is published to the checks dir like every other CHECK.
