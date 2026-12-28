@@ -1087,12 +1087,12 @@ HPORT=$(sed -n 's/^port //p' "$T/hang.log" | head -1)
 for n in 1 2 3; do mk "fx-hang$n" 'Quota resets in 1h 55m.' '❯ '; echo "h$n" > "$T/fx-hang$n.turn"; done
 fresh_state
 hs=$(date +%s)
-env -u QUOTA_RESUME_QUOTA_FILE QUOTA_RESUME_QUOTA_URL="http://127.0.0.1:$HPORT/teamclaude/quota" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=familiar \
+env -u QUOTA_RESUME_QUOTA_FILE QUOTA_RESUME_QUOTA_URL="http://127.0.0.1:$HPORT/teamclaude/quota" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=fx-host \
   timeout 60 python3 -I "$QR" --fixture "$T/fx-hang1" "$T/fx-hang2" "$T/fx-hang3" < /dev/null > "$T/out" 2>&1
 he=$(( $(date +%s) - hs ))
 kill "$HANG" 2>/dev/null; wait "$HANG" 2>/dev/null
 t "r2 note 2: a hung endpoint, three held walls: asked once in the run ($(grep -c '^conn' "$T/hang.log") connections, ${he} s)" bash -c '[ "$(grep -c "^conn" "$1")" = 1 ] && [ "$2" -lt 12 ]' _ "$T/hang.log" "$he"
-t "r2 note 2: …every pane still held, waiting for its reset" bash -c 'for n in 1 2 3; do grep -qE "fx-hang$n \(waits [0-9]+ s for the reset\)" <<<"$1" || exit 1; done' _ "$(line)"
+t "r2 note 2: …every pane still held, waiting for its reset" bash -c 'for n in 1 2 3; do grep -qE "fx-hang$n \(waits [0-9]+ s for the reset\)" <<<"$1" || exit 1; done' _ "$(line quota-resume-fx-host)"
 rm -f "$T"/fx-hang?.turn
 
 # #5: the allowance belongs to the tmux server AND the pane: three resumes on socket A hold A's pane, not B's
