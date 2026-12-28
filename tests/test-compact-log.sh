@@ -120,7 +120,14 @@ jq -e . "$LOG" >/dev/null 2>&1 && [ "$(wc -l < "$LOG")" -le 1200 ] && ok "every 
 for i in $(seq 1 20); do (pre "slow-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=2 bash "$CG" >/dev/null 2>"$TMP/err.slow.$i") & sleep 0.05; done; wait
 outcomes slow
 [ "$LOST" = 0 ] && [ "$KEPT" -ge 1 ] && [ "$SAID" -ge 1 ] && ok "a trim past the lock wait: no line lost ($KEPT kept, $SAID skipped and said so)" || bad "a trim past the lock wait: $LOST lost, $KEPT kept, $SAID said; $(cat "$TMP"/err.slow.* | sort | uniq -c | head -3)"
-[ "$(wc -l < "$LOG")" -le 1020 ] && jq -e . "$LOG" >/dev/null 2>&1 && ok "a trim past the lock wait: the trim ran, every line valid JSON" || bad "trim past the wait: $(wc -l < "$LOG") lines"
+#     The hook ends the logger after 3 s, so on a loaded host the 2 s hold can be cut before the trim lands (serialhub,
+#     2026-12-27: 1201 to 1207 lines, 4 of 4 runs). That is by design, but only when a session said so, and the next
+#     session without the hold must then trim.
+n="$(wc -l < "$LOG")"; cut_said="$(cat "$TMP"/err.slow.* | grep -c "^compact-guard: compaction log: didn't finish")"
+if [ "$n" -gt 1020 ] && [ "$cut_said" -ge 1 ]; then
+  COMPACT_LOG_MAX=1000 run "$(pre slow-next /tmp/p)"; n="$(wc -l < "$LOG")"
+fi
+[ "$n" -le 1020 ] && jq -e . "$LOG" >/dev/null 2>&1 && ok "a trim past the lock wait: the trim ran, every line valid JSON" || bad "trim past the wait: $n lines, $cut_said cut at the deadline and said so"
 
 # 10. DREAMTEAM_STATE unset (the usual case): the hook's own state dir, $ROOT/state
 mkdir -p "$TMP/root"; cp -r "$ROOT/scripts" "$TMP/root/"
