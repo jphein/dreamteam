@@ -540,9 +540,16 @@ def family_seats(q, family):
     return max(live, 0), f"no seat for {family}" + reset_words(e.get("next_reset"))
 
 
+QUOTA_FAULT = None   # the first unanswered quota ask of this run: every later ask in the run gets the same doubt
+
+
 def proxy_serves(pid=None):
     """(True, '') when the proxy says a seat can serve the pane's model; else (False, why) on any doubt (dead fleet →
-    don't type). With a pane, its model family's live_by_model entry decides when the proxy gives one."""
+    don't type). With a pane, its model family's live_by_model entry decides when the proxy gives one. An endpoint
+    that did not answer is not asked again in the same run (Oracle round 2 note 2: a hung one cost 5 s per held wall)."""
+    global QUOTA_FAULT
+    if QUOTA_FAULT is not None:
+        return False, QUOTA_FAULT
     try:
         import urllib.request, json as _j
         src = os.environ.get("QUOTA_RESUME_QUOTA_FILE")   # tests read a file instead of the endpoint
@@ -556,7 +563,8 @@ def proxy_serves(pid=None):
         # the quota could not be READ: doubt holds, but this is a connection fault, never a usage wall, and the CHECK
         # line and the lead read these words (Sen 2026-12-11 20:05; mirrors plan 030f094, FRICTION 267)
         log(f"proxy quota unreadable ({type(e).__name__}); not resuming")
-        return False, f"TeamClaude not answering ({type(e).__name__}): a connection fault, not a usage limit"
+        QUOTA_FAULT = f"TeamClaude not answering ({type(e).__name__}): a connection fault, not a usage limit"
+        return False, QUOTA_FAULT
     try:   # the pane's model is read from its own transcript, not the quota: a failure there is "model unknown"
         fam = pane_family(pid) if pid is not None else None
     except Exception as e:
@@ -842,6 +850,13 @@ for pid, cmd, raw in all_panes:
             print(f"skip {pid}: typed input {v['typed'][:40]!r}")
         walled.append((name, kind + "typed text in its box"))
         continue
+    if v["continuing"]:   # Claude Code resumes this one itself; a key would cancel that (Oracle round 2 note 1)
+        walled.append((name, kind + f"Claude Code resumes it at {v['continuing']}: not typed into"))
+        continue
+    nc = not_a_composer(raw) if v["faint"] else ""   # faint text is typed over only in the composer (round 2 note 3)
+    if nc:
+        walled.append((name, kind + nc + ": not typed into"))
+        continue
     collapsed = v["collapsed"]
     wait = None if failover else reset_wait(collapsed)
     # a quota notice names its own reset, and gets 30 s of grace on top, held at most LONG_WAIT_CAP before the proxy
@@ -909,9 +924,11 @@ for pid, cmd, raw in all_panes:
     # 2. Look at the pane AGAIN, now. The first capture is as old as the walk over every other pane and the quota
     #    call: someone may have typed, a dialog may have opened, the agent may be working. Only a pane that still
     #    shows the SAME stall, an empty box, no dialog and no work gets a key.
-    again = look(capture(pid))
+    again_raw = capture(pid)
+    again = look(again_raw)
     if (again is None or again["kind"] != v["kind"] or again["collapsed"] != collapsed or again["context"] != v["context"]
-            or again["working"] or again["above"] or again["dialog"] or again["typed"] or turn_mark(pid) != mark):
+            or again["working"] or again["above"] or again["dialog"] or again["typed"] or again["continuing"]
+            or (again["faint"] and not_a_composer(again_raw)) or turn_mark(pid) != mark):
         log(f"skip {pid}: the pane changed between the first look and the send; no key sent")
         walled.append((name, kind + "changed while being looked at: left alone, looked at again next run"))
         continue
