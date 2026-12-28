@@ -5,7 +5,7 @@
 # as no reset at all (300 s).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-T="$(mktemp -d)"; trap 'tmux -S "$T/lanes.sock" kill-server 2>/dev/null; rm -rf -- "$T"' EXIT
+T="$(mktemp -d)"; STUB_PIDS=""; trap 'tmux -S "$T/lanes.sock" kill-server 2>/dev/null; [ -n "$STUB_PIDS" ] && kill $STUB_PIDS 2>/dev/null; rm -rf -- "$T"' EXIT
 export XDG_STATE_HOME="$T/xdg-suite"   # the script's default state dir lives under it: no case may reach the real one
 # The script runs from a private copy (QR), so "nothing was written beside the script" is measured where ONLY this suite
 # could write. The repo's scripts/ holds the LIVE instance's state and log on a host that runs it (state defaults beside
@@ -928,6 +928,17 @@ for n in 1 2 3 4; do echo "cap-$n" > "$T/fx-early.turn"; live fx-early; age 7200
 t "W7-1: wall resumes are capped per hour like failover turns (3 resumed, the fourth held, said so)" bash -c 'grep -qF "fx-early (3 resumes already this hour: held)" <<<"$1" && [ "$2" = 3 ]' _ "$(line)" "$(early)"
 t "W7-1: the wall allowance is one list per pane (_resume:<socket>|<pane>|<shell pid>, r1 #5), shared with failover turns" grep -qE '"_resume:[^"|]+\|fx-early\|"' "$S"/quota_resume_state.*.json
 rm -f "$T/fx-early.turn"
+# the early hold asks about the PANE'S model (round 2 SHOULD): a haiku pane while only opus has a seat starts no count.
+# Run A: opus 3, haiku 0. Run B, 130 s later: opus 3, haiku 2. B is the first run a seat served haiku, so it only
+# starts the count; asking the default question (opus's seats) on A would end the hold on B after one haiku answer.
+mk fx-ehk 'Quota resets in 1h 55m.' '❯ '; echo claude-haiku-5-5 > "$T/fx-ehk.model"; echo e1 > "$T/fx-ehk.turn"
+lbm 3 "opus:3:$RST" "haiku:0:$RST"; fresh_state; live fx-ehk                          # A: a seat, but not for haiku
+t "W7-1 per model: a haiku pane, opus 3 and haiku 0: it waits for the reset (no count started)" bash -c 'grep -qE "fx-ehk \(waits [0-9]+ s for the reset\)" <<<"$1" && ! grep -qs "\"serving_since\": [0-9]" "$2"/quota_resume_state.*.json' _ "$(line)" "$S"
+lbm 3 "opus:3:$RST" "haiku:2:$RST"; shift_all 130; live fx-ehk                        # B: haiku serves, first time
+t "W7-1 per model: haiku serves only from the next run: the count starts there, no early resume" bash -c 'grep -qE "fx-ehk \(waits [0-9]+ s for the reset\)" <<<"$1" && ! grep -qs "would resume fx-ehk" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+shift_all 130; live fx-ehk                                                            # C: haiku served on B and C
+t "W7-1 per model control: haiku served on two runs 120 s apart: resumed early" grep -qF "fx-ehk (resumed: a seat serves before the notice's reset)" <<<"$(line)"
+rm -f "$T/fx-ehk.turn" "$T/fx-ehk.model"
 
 
 # ── W7 Fix 2: a wall with no turn mark (no transcript) is never held for ever: a full wait after its resume it is a
@@ -1002,20 +1013,87 @@ t "W7 r1 #2 control: two serving runs of its own 120 s apart still resume early"
 rm -f "$T/fx-plant.turn"
 
 # #3: the pre-key seat check saying no clears serving_since: A serving, B serving early but no seat before the key,
-#     C serving: C only starts the count again. B's two quota reads come through a FIFO: serving, then no seat.
+#     C serving: C only starts the count again. B's two quota reads come from a stub ENDPOINT that answers its files
+#     in order (serving, then no seat for every later GET). Round 2 BLOCKER: a FIFO writer left a process blocked on
+#     the FIFO holding this suite's stdout open; the stub is one process, its output in a file, stopped by its pid.
+cat > "$T/seqstub.py" <<'PY'
+import http.server, sys
+answers, n = [open(f, "rb").read() for f in sys.argv[2:]], [0]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = answers[min(n[0], len(answers) - 1)]; n[0] += 1
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        open(sys.argv[1], "a").write(f"GET {n[0]}\n")
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "a").write(f"port {s.server_address[1]}\n")
+s.serve_forever()
+PY
 mk fx-nokey 'Quota resets in 1h 55m.' '❯ '; echo n1 > "$T/fx-nokey.turn"
 quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"; cp "$T/q.json" "$T/q-yes.json"
 quota '"live_seats":0,' "$(seat claude active 0.99 1)"; cp "$T/q.json" "$T/q-no.json"
 cp "$T/q-yes.json" "$T/q.json"; fresh_state; live fx-nokey                          # A: serving, the count starts
-shift_all 130; rm -f "$T/qfifo"; mkfifo "$T/qfifo"
-{ cat "$T/q-yes.json" > "$T/qfifo"; while :; do cat "$T/q-no.json" > "$T/qfifo"; done; } & qw=$!
-QUOTA_RESUME_QUOTA_FILE="$T/qfifo" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=fx-host \
-  timeout 60 python3 -I "$QR" --fixture "$T/fx-nokey" > "$T/out" 2>&1                 # B: early, then no seat
-kill "$qw" 2>/dev/null; wait "$qw" 2>/dev/null; rm -f "$T/qfifo"
+shift_all 130; : > "$T/seq.log"
+python3 -I "$T/seqstub.py" "$T/seq.log" "$T/q-yes.json" "$T/q-no.json" < /dev/null > /dev/null 2>&1 & SEQ=$!; STUB_PIDS="$STUB_PIDS $SEQ"
+for _ in $(seq 50); do grep -q '^port ' "$T/seq.log" && break; sleep 0.1; done
+SEQPORT=$(sed -n 's/^port //p' "$T/seq.log" | head -1)
+t "W7 r1 #3: the sequenced quota stub is up" test -n "$SEQPORT"
+env -u QUOTA_RESUME_QUOTA_FILE QUOTA_RESUME_QUOTA_URL="http://127.0.0.1:$SEQPORT/teamclaude/quota" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=fx-host \
+  timeout 60 python3 -I "$QR" --fixture "$T/fx-nokey" < /dev/null > "$T/out" 2>&1     # B: early, then no seat
+kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
+t "W7 r1 #3: B asked the stub twice (the early question, then the one before the key)" grep -qx 'GET 2' "$T/seq.log"
+t "W7 r1 #3: the stub is stopped (no process left holding the suite's output)" bash -c '! kill -0 "$1" 2>/dev/null' _ "$SEQ"
 t "W7 r1 #3: B (serving early, no seat before the key): held, no key" bash -c 'grep -q "fx-nokey (no seat can serve)" <<<"$1" && ! grep -qs "would resume fx-nokey" "$2"/quota_resume.*.log' _ "$(line quota-resume-fx-host)" "$S"
 shift_all 130; live fx-nokey                                                         # C: serving
 t "W7 r1 #3: C after B's no: the count starts again, no early resume" bash -c 'grep -qE "fx-nokey \(waits [0-9]+ s for the reset\)" <<<"$1" && ! grep -qs "would resume fx-nokey" "$2"/quota_resume.*.log' _ "$(line)" "$S"
 rm -f "$T/fx-nokey.turn"
+
+# ── W7 Oracle round 2 notes ───────────────────────────────────────────────────────────────────────────────────────
+# Note 1: a pool wall whose footer says Claude Code resumes it by itself ("Continuing automatically at 1pm") is never
+#   typed into, on the early path or after the reset: a key would cancel Claude Code's own resume (the seat path's rule).
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+printf '%s\n' '● Working on it' '' "$WALL Quota resets in 1h 55m." '' '────────' '❯ ' '────────' '  Continuing automatically at 1pm · Esc to cancel' > "$T/fx-cont"
+echo c1 > "$T/fx-cont.turn"
+fresh_state; live fx-cont; shift_all 130; live fx-cont
+t "r2 note 1: a pool wall Claude Code resumes itself, a seat on two runs: no early key, named with its time" bash -c 'grep -qF "fx-cont (Claude Code resumes it at 1pm: not typed into)" <<<"$1" && ! grep -qs "would resume fx-cont" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+seed; live fx-cont
+t "r2 note 1: …and past the notice's reset: still no key" bash -c 'grep -qF "fx-cont (Claude Code resumes it at 1pm: not typed into)" <<<"$1" && ! grep -qs "would resume fx-cont" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+rm -f "$T/fx-cont.turn"
+# Note 3: faint text in the box is typed over on the pool path only when the box is positively the composer
+#   (not_a_composer, the seat path's rule): a faint menu option, plain ESC[2m or ESC[0;2m, is held.
+for sgr in '2' '0;2'; do
+  mk fx-fmenu 'Quota resets in 5m.' "$(printf '❯ \033[%sm1. Yes\033[0m' "$sgr")"
+  fresh_state; live fx-fmenu; seed; live fx-fmenu
+  t "r2 note 3: ESC[${sgr}m'1. Yes' in the box on the pool path: a menu option, never typed over" bash -c 'grep -qF "fx-fmenu (its line is shaped like a menu option: not typed into)" <<<"$1" && ! grep -qs "would resume fx-fmenu" "$2"/quota_resume.*.log' _ "$(line)" "$S"
+done
+mk fx-fok 'Quota resets in 5m.' "$(printf '❯ \033[0;2mTry asking about the tests\033[0m')"
+fresh_state; live fx-fok; seed; live fx-fok
+t "r2 note 3 control: an ESC[0;2m placeholder in a framed composer is still typed over" grep -qF "1 walled: fx-fok (resumed)" <<<"$(line)"
+# Note 2: an endpoint that accepts and never answers costs one timeout per RUN, not one per held wall: after the first
+#   unanswered ask the run's other panes get the same doubt without asking again.
+cat > "$T/hangstub.py" <<'PY'
+import socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
+open(sys.argv[1], "a").write(f"port {s.getsockname()[1]}\n")
+held = []
+while True:
+    c, _ = s.accept(); held.append(c); open(sys.argv[1], "a").write("conn\n")
+PY
+: > "$T/hang.log"
+python3 -I "$T/hangstub.py" "$T/hang.log" < /dev/null > /dev/null 2>&1 & HANG=$!; STUB_PIDS="$STUB_PIDS $HANG"
+for _ in $(seq 50); do grep -q '^port ' "$T/hang.log" && break; sleep 0.1; done
+HPORT=$(sed -n 's/^port //p' "$T/hang.log" | head -1)
+for n in 1 2 3; do mk "fx-hang$n" 'Quota resets in 1h 55m.' '❯ '; echo "h$n" > "$T/fx-hang$n.turn"; done
+fresh_state
+hs=$(date +%s)
+env -u QUOTA_RESUME_QUOTA_FILE QUOTA_RESUME_QUOTA_URL="http://127.0.0.1:$HPORT/teamclaude/quota" QUOTA_RESUME_STATE_DIR="$S" DREAMTEAM_CHECKS_DIR="$C" DREAMTEAM_CHECK_HOST=familiar \
+  timeout 60 python3 -I "$QR" --fixture "$T/fx-hang1" "$T/fx-hang2" "$T/fx-hang3" < /dev/null > "$T/out" 2>&1
+he=$(( $(date +%s) - hs ))
+kill "$HANG" 2>/dev/null; wait "$HANG" 2>/dev/null
+t "r2 note 2: a hung endpoint, three held walls: asked once in the run ($(grep -c '^conn' "$T/hang.log") connections, ${he} s)" bash -c '[ "$(grep -c "^conn" "$1")" = 1 ] && [ "$2" -lt 12 ]' _ "$T/hang.log" "$he"
+t "r2 note 2: …every pane still held, waiting for its reset" bash -c 'for n in 1 2 3; do grep -qE "fx-hang$n \(waits [0-9]+ s for the reset\)" <<<"$1" || exit 1; done' _ "$(line)"
+rm -f "$T"/fx-hang?.turn
 
 # #5: the allowance belongs to the tmux server AND the pane: three resumes on socket A hold A's pane, not B's
 #     unrelated pane of the same id; a pane-id-only list from before is not imported
