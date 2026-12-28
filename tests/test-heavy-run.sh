@@ -13,7 +13,8 @@
 # arrive exactly; the job holds the remote host's lock with ~/.local/bin and the mise shims first on PATH; this host
 # in the list runs here without ssh; bad names and an empty list are 22.
 # Inside a Claude Code session (CLAUDECODE): an attached run past HEAVY_RUN_ATTACHED_MAX is stopped (124, lock freed,
-# job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --probe and
+# job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --queue is never
+# capped (friction 214a367), --probe and
 # this host by --host cap at most once; --detach returns at once and its log ends with the job's status, the unit
 # gets only PATH (without the entries under ~/.claude) and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
 # --small: this host only, under ionice -c3 nice -n 15 (stubbed), on its own lock apart from the heavy one (default

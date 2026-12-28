@@ -107,7 +107,8 @@ mutant "stop is not 124"           'run it again with --detach LOG" >&2; exit 12
 mutant "status lost under cap"     '-- "$@"; r=$?
   case $r in'                                                                       '-- "$@"; r=0
   case $r in'
-mutant "probe capped"              'if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$ATTACHED" = 0 ] && [ -n'
+mutant "probe capped"              'if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n'
+mutant "queue capped"              'if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$PROBE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n'   # friction 214a367
 mutant "this host recapped"        'att=""; ! islocal "$pick" || att=" --attached"' 'att=""'
 mutant "detach status line lost"   'bash "$@"; echo "heavy-run: exit $? at'       'bash "$@"; echo "heavy-run: ran at'
 mutant "detach env leaks"          'envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do' 'envs=(); for v in $(compgen -e); do'
