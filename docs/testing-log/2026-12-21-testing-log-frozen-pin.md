@@ -15,3 +15,7 @@ sha), one character changed in place (1 FAIL: sha), the last line dropped (2 FAI
 
 **Not covered.** That an entry in `docs/testing-log/` is read before a suite changes (CLAUDE.md: none yet). A rewrite of the
 pins in the same PR as the change passes by design; review catches that.
+
+**Finish (drain-gpu1, Flow 09fa6cb4, 2026-12-28, main f22a2ab0 merged in):** the pins still match main (255 lines, sha256
+40c0401f…; the old log's last change is 59595b7). At the head 9/0; on a copy with one entry appended, 7/2 (both pins red);
+main's suite on the same copy, 7/0. test-claude-md-size 35/0.
