@@ -1378,6 +1378,67 @@ env -u TMUX_PANE SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22" HEAVY_RUN_LOCK="$
 [ $rc -eq 0 ] && grep -q ' by=lead@lh ' "$L23f.next" 2>/dev/null && grep -q ' by=lead@lh host=.* who=f-a reason=far gate$' "$L23f.next.log" 2>/dev/null \
   && ok "23h the far copy over ssh writes the mark, by the lead's host" || bad "23h far mark: rc $rc $(cat "$L23f.next" "$L23f.next.log" 2>&1)"
 touch "$T/rel23f"; wait $BG; BG=""; wait "${P23[@]}" 2>/dev/null
+# 23r. the one-mark check, the log line and the mark are one step under LOCK.next.lock (Oracle R2): while another holds
+# that lock, --next writes nothing; once it is let go, the mark lands. A reason holding " by=x at=y reason=z" shifts
+# neither the who nor the reason that --queue shows (N1).
+L23r="$T/lock23r"; Q23="$L23r.queue"
+HEAVY_RUN_LOCK="$L23r" bash "$S" --wait 60 --who h23r -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23r" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23r.holder' ]" || bad "23r: holder never appeared"
+HEAVY_RUN_LOCK="$L23r" bash "$S" --wait 60 --who r-a -- true 2>/dev/null & P23=($!)
+waitfor "q23 r-a" || bad "23r: r-a never queued"
+: > "$L23r.next.lock"; flock "$L23r.next.lock" bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23rl" & LK=$!
+sleep 0.5
+lead23 env HEAVY_RUN_LOCK="$L23r" bash "$S" --next r-a --reason "hold by=x at=y reason=z" > /dev/null 2> "$T/e23r" & NX=$!
+for i in $(seq 1 40); do { [ -e "$L23r.next" ] || [ -s "$L23r.next.log" ] || ! kill -0 $NX 2>/dev/null; } && break; sleep 0.2; done   # 8 s, or sooner once written
+kill -0 $NX 2>/dev/null && [ ! -e "$L23r.next" ] && [ ! -s "$L23r.next.log" ] && ok "23r --next while the mark lock is held: still waiting on it after 8 s, no log line, no mark" \
+  || bad "23r: past the mark lock: $(cat "$L23r.next" "$L23r.next.log" "$T/e23r" 2>&1)"
+touch "$T/rel23rl"; wait $LK; wait $NX; rc=$?
+[ $rc -eq 0 ] && grep -q '^ticket=[0-9.]* who=r-a ' "$L23r.next" 2>/dev/null && ok "23r the mark lands once the lock is let go" || bad "23r after: rc $rc $(cat "$T/e23r")"
+j=$(HEAVY_RUN_LOCK="$L23r" bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["r-a"] and q[0]["next"] == "hold by=x at=y reason=z", q' 2>/dev/null \
+  && ok "23r a reason holding by= and reason= shifts neither the who nor the reason" || bad "23r fields: $j"
+lead23 env HEAVY_RUN_LOCK="$L23r" bash "$S" --next r-a --reason "again" 2> "$T/e23r2"; rc=$?
+[ $rc -eq 75 ] && grep -q -- '--next: r-a is already marked to go next in this heavy queue (hold by=x at=y reason=z); ' "$T/e23r2" \
+  && ok "23r the refusal of a second mark names the who and the whole reason" || bad "23r second: rc $rc $(cat "$T/e23r2")"
+touch "$T/rel23r"; wait $BG; BG=""; wait "${P23[@]}" 2>/dev/null
+# 23w. the winner clears the mark under the same lock, and only while it still names it (Oracle R3): a marked waiter that
+# wins its slot while the lock is held does not clear the mark (nor run) until the lock is let go; a newer mark written
+# in that window (as a --next would: the winner's ticket is already gone, so the one-mark check passes) stays.
+L23w="$T/lock23w"; Q23="$L23w.queue"; rm -f "$O23"
+HEAVY_RUN_LOCK="$L23w" bash "$S" --wait 60 --who h23w -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23w" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23w.holder' ]" || bad "23w: holder never appeared"
+HEAVY_RUN_LOCK="$L23w" bash "$S" --wait 60 --who w-a -- sh -c 'echo "$0" >> "$1"' w-a "$O23" 2>/dev/null & P23=($!)
+waitfor "q23 w-a" || bad "23w: w-a never queued"
+lead23 env HEAVY_RUN_LOCK="$L23w" bash "$S" --next w-a --reason "first" >/dev/null 2>&1 || bad "23w: mark w-a failed"
+: > "$L23w.next.lock"; flock "$L23w.next.lock" bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23wl" & LK=$!
+sleep 0.5; touch "$T/rel23w"; wait $BG; BG=""
+waitfor "grep -qs '^who=w-a ' '$L23w.holder'" || bad "23w: w-a never took the slot"
+sleep 1
+grep -qs '^ticket=[0-9.]* who=w-a ' "$L23w.next" && [ ! -e "$O23" ] && ok "23w the winner waits for the mark lock: its mark is not cleared, its job not started" \
+  || bad "23w: cleared without the lock: $(cat "$L23w.next" 2>&1) ran=$(cat "$O23" 2>/dev/null)"
+sleep 30 & SP=$!; waitfor "[ -r /proc/$SP/stat ]"
+printf 'ticket=%s.%s.%s who=w-new by=lead@t at=x reason=newer\n' "09999999999999999999" "$SP" "$(pst $SP)" > "$L23w.next"
+touch "$T/rel23wl"; wait $LK; wait "${P23[@]}"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$O23" 2>/dev/null)" = w-a ] && grep -qs ' who=w-new ' "$L23w.next" \
+  && ok "23w then the winner runs, and a newer mark naming another ticket stays" || bad "23w after: rc $rc ran=$(cat "$O23" 2>/dev/null) mark=$(cat "$L23w.next" 2>&1)"
+kill $SP 2>/dev/null; wait $SP 2>/dev/null
+# 23g. the give-back: a waiter that wins the slot just as a mark lands lets it go to the marked ticket. g-a, first in
+# line, blocks on the lock (a long poll); g-b queues behind it and waits on a long queued look; the lead marks g-b and the
+# holder ends at once: g-a takes the slot, finds the mark ahead of it, says so, and lets it go; g-b runs first.
+L23g="$T/lock23g"; Q23="$L23g.queue"; rm -f "$O23"
+HEAVY_RUN_LOCK="$L23g" bash "$S" --wait 60 --who h23g -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23g" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23g.holder' ]" || bad "23g: holder never appeared"
+HEAVY_RUN_POLL=20 HEAVY_RUN_LOCK="$L23g" bash "$S" --wait 60 --who g-a -- sh -c 'echo "$0" >> "$1"' g-a "$O23" 2> "$T/e23g-a" & P23=($!)
+waitfor "grep -q 'waiting up to' '$T/e23g-a'" || bad "23g: g-a never waited"
+HEAVY_RUN_QPOLL=20 HEAVY_RUN_LOCK="$L23g" bash "$S" --wait 60 --who g-b -- sh -c 'echo "$0" >> "$1"' g-b "$O23" 2>/dev/null & P23+=($!)
+waitfor "q23 g-b" || bad "23g: g-b never queued"
+sleep 0.5
+lead23 env HEAVY_RUN_LOCK="$L23g" bash "$S" --next g-b --reason "give back" >/dev/null 2>&1 || bad "23g: mark g-b failed"
+touch "$T/rel23g"; wait $BG; BG=""
+for p in "${P23[@]}"; do wait "$p"; done
+[ "$(tr '\n' ' ' < "$O23" 2>/dev/null)" = "g-b g-a " ] && ok "23g the marked ticket ran first" || bad "23g order: $(tr '\n' ' ' < "$O23" 2>/dev/null)"
+grep -q "the lead's next mark came while this job took the slot: the slot is let go to it" "$T/e23g-a" \
+  && ok "23g the waiter that won the slot as the mark landed let it go, and said so" || bad "23g give-back: $(cat "$T/e23g-a")"
 unset HEAVY_RUN_QPOLL
 
 echo "heavy-run: $pass passed, $fail failed"
