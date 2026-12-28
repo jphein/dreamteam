@@ -231,6 +231,35 @@ gate_ok "$T/c8" && ok "control: a git root's own shards give ALL SUITES PASS (8/
 cover "$T/c9" "$G" "$T/h-a-g.out" "$T/h-h-m.out" "$T/h-n-z.out"
 refused "$T/c9" 'not the head of' && ok "cover: shards of another head than the git root's are refused" || bad "c9: rc $(cat "$T/c9.rc"), '$(tail -c 300 "$T/c9.out")'"
 
+# ── 3d. money r3 on dreamteam#802: after the shard line come only blank lines and at most ONE closing line of heavy-run
+# (exit N, or --summary end … exit N) with the line's own exit. A rerun that STARTED after the PASS and stated no shard
+# line (still queued, killed in the queue, an attached rerun that gave up or hit its cap) leaves the old PASS uncovered ──
+P0="$T/h-n-z.out"; X0="heavy-run: exit 0 at 2026-12-27T17:00:00-0800"
+U1="heavy-run: unit heavy-run-w3-1-2.service, class heavy, started 2026-12-27T17:30:00-0800"
+{ cat "$P0"; echo "$X0"; echo "$U1"; echo "heavy-run: on this host (serialhub), class heavy"
+  echo "heavy-run: waiting up to 2700s (2 heavy jobs at once on this host): w1 w2"; } > "$T/q.log"
+hl "$T/d1" "$T/q.log"
+refused "$T/d1" 'a later run started' && ok "cover: an old PASS and exit 0, then a rerun still queued, is refused" || bad "d1 queued rerun: rc $(cat "$T/d1.rc"), '$(tail -c 300 "$T/d1.out")'"
+{ cat "$P0"; echo "$X0"; echo "$U1"; } > "$T/qk.log"
+hl "$T/d2" "$T/qk.log"
+refused "$T/d2" 'a later run started' && ok "cover: an old PASS and exit 0, then a rerun killed in the queue, is refused" || bad "d2 killed in queue: rc $(cat "$T/d2.rc"), '$(tail -c 300 "$T/d2.out")'"
+{ cat "$P0"; echo "heavy-run: attached inside a Claude Code session: limited to 60s (its reaper kills session background shells); a long job: --detach LOG"
+  echo "heavy-run: stopped after 60s (attached inside a Claude Code session); run it again with --detach LOG"; } > "$T/att.log"
+hl "$T/d3" "$T/att.log"
+refused "$T/d3" 'a later run started' && ok "cover: a PASS, then an attached rerun (>>) stopped at the 60 s cap, is refused" || bad "d3 attached cap: rc $(cat "$T/d3.rc"), '$(tail -c 300 "$T/d3.out")'"
+{ cat "$P0"; echo "heavy-run: not acquired in 2700s; CMD not run"; } > "$T/na.log"
+hl "$T/d4" "$T/na.log"
+refused "$T/d4" 'a later run started' && ok "cover: a PASS, then an attached rerun (>>) that gave up in the queue, is refused" || bad "d4 gave up: rc $(cat "$T/d4.rc"), '$(tail -c 300 "$T/d4.out")'"
+{ cat "$P0"; echo "$X0"; echo "heavy-run: exit 0 at 2026-12-27T17:40:00-0800"; } > "$T/x2.log"
+hl "$T/d5" "$T/x2.log"
+refused "$T/d5" 'a later run started' && ok "cover: two closing lines after one shard line (a second run's exit) are refused" || bad "d5 two exits: rc $(cat "$T/d5.rc"), '$(tail -c 300 "$T/d5.out")'"
+{ cat "$P0"; echo; echo "$X0"; echo; echo; } > "$T/xb.log"
+hl "$T/d6" "$T/xb.log"
+gate_ok "$T/d6" && ok "control: blank lines around the one closing line are fine" || bad "d6: rc $(cat "$T/d6.rc"), '$(tail -c 300 "$T/d6.out")'"
+# note 2: a root that is not a git top skips the root-head check, and says so; a git root does not
+grep -q 'root head not checked' "$T/c0.out" && ok "cover: a root that is not a git top says the root head is not checked" || bad "d7 no-git note: '$(tail -c 300 "$T/c0.out")'"
+! grep -q 'root head not checked' "$T/c8.out" && ok "cover: a git root's run does not say the root head is not checked" || bad "d8 git root note: '$(tail -c 300 "$T/c8.out")'"
+
 # ── 4. RUN_SHARD never reaches the suites (gate dt802g 15:49: test-self-audit.sh runs a copied run.sh on its own probe
 # suite in a temp root with no split-suites.sh; RUN_SHARD=s-s leaked into it, the nested run.sh sharded, found no list and
 # ran nothing: 5 FAIL). A kept suite sees RUN_SHARD unset, and a suite that runs a copied run.sh runs that run's probe ──
