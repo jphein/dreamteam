@@ -1147,7 +1147,8 @@ rm -f "$Q"/* 2>/dev/null
 # it ahead and not take the free slot (exit 75 at its deadline), and --queue in en_US must list it first.
 # The planted ticket appears AFTER the waiter queued, so the waiter is first in line until its next look: it waits on the
 # lock with a 5 s poll, the ticket is planted while it blocks there, and the holder ends at once. (A 5x run at a low load
-# failed 2 of 5 this way: the waiter took the slot inside a flock it began before the plant.) A partner exists only when
+# failed 2 of 5 this way: the waiter took the slot inside a flock it began before the plant.) So the holder ends only once
+# the waiter's own line says 1 queued ahead. A partner exists only when
 # the waiter's pid has a live prefix pid with the right start digits, and pids of one burst share their leading digits,
 # so between tries the test spends 1100 pids to move on to other leading digits.
 if ! locale -a 2>/dev/null | grep -qix 'en_us\.utf-\{0,1\}8'; then echo "SKIP: 20v needs the en_US.UTF-8 locale"
@@ -1186,6 +1187,10 @@ for p in sorted(int(x) for x in os.listdir("/proc") if x.isdigit()):
     j=$(LC_ALL=en_US.UTF-8 bash "$S" --queue --json 2>&1)
     printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["v-c", "v-en"], q' 2>/dev/null \
       && ok "queue in en_US.UTF-8: a tie on the 20 digits listed in byte order" || bad "20v queue order ($f vs $me): $j"
+    # the waiter must have SEEN the planted ticket (its line says 1 queued ahead) before the holder ends: a look made
+    # before the plant may be a flock that takes the slot, which a tie from the past is the only way to meet
+    for i in $(seq 1 100); do grep -q '; 1 queued ahead' "$T/e20v" && break; sleep 0.2; done
+    grep -q '; 1 queued ahead' "$T/e20v" || bad "20v: the en_US waiter never counted the planted ticket ahead: $(tr '\n' '|' < "$T/e20v" | cut -c1-300)"
     touch "$T/rel20v"; wait $BG 2>/dev/null; BG=""
     wait "$W1"; rc=$?
     [ $rc -eq 75 ] && [ ! -e "$T/ran20v" ] && ok "a waiter in en_US.UTF-8 counts a byte-order-earlier tie ahead and leaves the slot to it" \
