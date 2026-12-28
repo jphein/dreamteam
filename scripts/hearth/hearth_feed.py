@@ -2,8 +2,8 @@
 """hearth feed: writes the hearth/1 feed (contract: ~/.local/state/hearth/CONTRACT.md on familiar; Flow 0e097724).
 
 Every tick (about 5 s) on familiar:
-  - hearth_collect.py here (familiar's lanes), and over ONE ssh each on serialhub (lanes + gate) and gpu0, gpu1 (gate
-    only), in parallel; each host's lines are redacted on that host before they leave it;
+  - hearth_collect.py here (familiar's lanes), and over ONE ssh each on serialhub, gpu0 and gpu1 (lanes + gate),
+    in parallel; each host's lines are redacted on that host before they leave it;
   - the plan's /api/flow (one read): each lane's current row (in-progress, else blocked, else needs-jp, else ordered;
     the newest), blocked_since = state_at while the row is blocked;
   - hearth_edges.py in the hearth venv: the broker's per-subject counts as the read-only checker; an edge is the rise of
@@ -33,7 +33,7 @@ sys.path.insert(0, HERE)
 from hearth_collect import flight  # noqa: E402  (one shape rule for a raven in flight, on the host and here)
 OUT = os.path.expanduser("~/.local/state/hearth/fleet.json")
 WINDOW_S, STALE_S = 5, 15
-LANE_HOSTS = ("familiar", "serialhub")
+LANE_HOSTS = ("familiar", "serialhub", "gpu0", "gpu1")
 GATE_HOSTS = ("serialhub", "gpu0", "gpu1")
 ORDER = {"in-progress": 0, "blocked": 1, "needs-jp": 2, "ordered": 3}
 OPEN = set(ORDER)

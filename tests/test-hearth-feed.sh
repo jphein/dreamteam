@@ -335,6 +335,18 @@ is "feed: a known host keeps its half; an unknown host is the bare agent name; b
    "[('ha', 'sen@familiar'), ('sen@familiar', 'lane-x')]"
 case "$(cat "$T/state/stray.json" 2>/dev/null)" in *STRAYHOST-5d1e*) bad "a host outside the feed's list reached fleet.json" ;; *) ok ;; esac
 
+# agents work on the gate hosts gpu0 and gpu1 too (Flow d57dbe69: three on gpu1, none in the feed): the feed's own ssh
+# call must ask every host it reads for its lanes, by default, and a gate host keeps its gate beside them
+rm -f "$T/down"; printf 'lane-g\t0\t0\t%%1\tclaude\n' > "$T/panes.list"; printf '%s loaded active running x\n' "$U2" > "$T/units.list"
+for h in serialhub gpu0 gpu1; do
+  HEARTH_GITLEAKS="$GL_FAST" HEARTH_HOSTS=$h HEARTH_SSH="$T/bin/ssh -o BatchMode=yes -o ConnectTimeout=4" HEARTH_REMOTE_COLLECT="$H/hearth_collect.py" \
+    HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" python3 -I -c "
+import sys; sys.path.insert(0, '$H'); import hearth_feed as F
+info, names = F.registry(); got, _ = F.run_json(F.collect_cmd('$h', info, names), 6)
+print([(l['name'], l['host']) for l in F.Feed().tick()['lanes']], [u['lane'] for u in got['gate']])" > "$T/lanes.$h" 2>&1
+  is "$h: its lanes are in the feed, its gate is read" "$(tail -n 1 "$T/lanes.$h")" "[('lane-g', '$h')] ['lane-a']"
+done
+
 # the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else
 U="$ROOT/systemd/hearth-feed.service"
 is "the unit has one ExecStart" "$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=' "$U")" "1"
