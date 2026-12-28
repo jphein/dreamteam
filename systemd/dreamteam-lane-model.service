@@ -10,4 +10,5 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.npm-global/bin
 # exit 1 = a lane is not on Opus: the unit then shows as failed, on purpose
 ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/lane-model-check.sh
 Nice=10
-TimeoutStartSec=3min
+# seven hosts, each at most 22 s
+TimeoutStartSec=4min

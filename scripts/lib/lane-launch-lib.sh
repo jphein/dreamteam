@@ -37,7 +37,12 @@ ready() {   # the input box is on the screen: only a box state the parser recogn
   case "$st" in typed|queued|ghost|empty) return 0;; *) return 1;; esac
 }
 
-# lane_model_ok <model>: may a LANE run on it? 0 for none (the fleet default, claude-opus-*: docs/MODEL-POLICY.md) and for a
+# The fleet default: what launch() passes as --model for a lane that names no model. Never left out (review r1 on PR 827):
+# without --model, ANTHROPIC_MODEL from the env file or from the settings sidecar's env, or the sidecar's own model, decides,
+# and `cc sonnet` on a host would start its lanes on Sonnet. --model outranks all three (measured on Claude Code 2.1.358
+# against a local stub API). The same id as EXPECTED_DEFAULT in model-default-check.sh; that one's suite pins the two.
+LANE_DEFAULT_MODEL="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"
+# lane_model_ok <model>: may a LANE run on it? 0 for none (launch() then passes LANE_DEFAULT_MODEL) and for a
 # claude-opus-* id, with a [1m]-style suffix or without; 1 for anything else, the CLI's short names (opus, sonnet)
 # included: what they mean changes with the CLI. JP 2026-12-27 18:30, a hard rule (Flow b6616c9d): "lanes themselves have
 # to be opus". The one test; lane-launch.sh, lane-relaunch.sh and lane-model-check.sh all ask it.
@@ -45,15 +50,18 @@ lane_model_ok() { [ -z "$1" ] || [[ "$1" =~ ^claude-opus-[A-Za-z0-9._-]+(\[[A-Za
 LANE_MODEL_RULE="every lane runs on Opus (docs/MODEL-POLICY.md): Sonnet and Haiku are for a lane's subagents"
 
 # lane_host_ok <host> <reason>: may a lane start on this host? Every host but ubox0, the production VM host (JP 2026-12-27
-# 18:36; docs/MODEL-POLICY.md "Lane hosts"). ubox0 needs a dated reason, "YYYY-MM-DD: why", its date real and not in the
-# future; a boot relaunch gives none, so it starts nothing there.
+# 18:36; docs/MODEL-POLICY.md "Lane hosts"). ubox0 (its full name too) needs a dated reason, "YYYY-MM-DD: why": a real date,
+# not in the future and at most 7 days old, so a reason kept in a script or a shell history runs out, and a word in the why.
+# A boot relaunch gives none, so it starts nothing there. A host given as an address is not recognised.
+lane_host_is_ubox0() { [ "${1%%.*}" = ubox0 ]; }
 lane_host_ok() {
-  [ "$1" = ubox0 ] || return 0
-  [[ "$2" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}):\ *[^[:space:]] ]] && [[ "$2" != *[[:cntrl:]]* ]] || return 1
-  local d=${BASH_REMATCH[1]}
-  [ "$(date -d "$d" +%F 2>/dev/null)" = "$d" ] && [[ ! "$d" > "$(date +%F)" ]]
+  lane_host_is_ubox0 "$1" || return 0
+  [[ "$2" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}):\ *(.*)$ ]] && [[ "$2" != *[[:cntrl:]]* ]] || return 1
+  local d=${BASH_REMATCH[1]} why=${BASH_REMATCH[2]}
+  [[ "$why" =~ [[:alpha:]]{3} ]] || return 1
+  [ "$(date -d "$d" +%F 2>/dev/null)" = "$d" ] && [[ ! "$d" > "$(date +%F)" ]] && [[ ! "$d" < "$(date -d "$(date +%F) -7 days" +%F)" ]]
 }
-LANE_HOST_RULE='ubox0 carries no lane (docs/MODEL-POLICY.md "Lane hosts") without --host-reason "YYYY-MM-DD: why"'
+LANE_HOST_RULE='ubox0 carries no lane (docs/MODEL-POLICY.md "Lane hosts") without --host-reason "YYYY-MM-DD: why" (a date of the last 7 days, and a word or more)'
 
 # resumable <cwd> <sid>: may this session id be resumed in this directory?
 #   0 yes: its transcript is a plain file under the project dir Claude Code derives from <cwd> (every character
@@ -216,7 +224,7 @@ _lane_session_key() {   # the body; only lane_session_key calls it, with xtrace 
   return 1
 }
 
-# launch <name> <cwd> <sid or ""> <model or "">: a detached tmux session of that name in that directory running
+# launch <name> <cwd> <sid or ""> <model or "" for LANE_DEFAULT_MODEL>: a detached tmux session of that name in that directory running
 # Claude Code (resuming <sid> when one is given, with --settings <its sidecar> when lane_settings names one), and
 # the env file's placeholder key in the session env (lane_session_key); prints the new pane's id (%N).
 # Exit: tmux's, or 3 when the sidecar is refused (nothing is started).
@@ -241,7 +249,7 @@ launch() {
   elif [ "$wrc" = 22 ] || [ "$wrc" = 78 ]; then
     echo "lane-launch-lib: raven where $1 failed (exit $wrc: $(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)): AGENT_MAIL_FROM=$1 kept" >&2
   fi
-  local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
+  local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions --model \"${4:-$LANE_DEFAULT_MODEL}\"${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")

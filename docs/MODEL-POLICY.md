@@ -4,7 +4,8 @@
 Sonnet and Haiku. Lanes can still use sonnet and haiku for discrete tasks, but lanes themselves have to be opus."
 
 - **Every lane session runs on Opus** (`claude-opus-*`). No exceptions, no step down for one row. No `--model` means the
-  fleet default below, which is Opus.
+  fleet default below, and the launch passes that id by name: left out, `ANTHROPIC_MODEL` (which `cc sonnet` sets on a host)
+  or a model in the lane's settings sidecar would decide.
 - **Sonnet and Haiku are for a lane's discrete subagent tasks**, with the `MODEL-REASON:` first line
   `agent-model-guard.sh` demands.
 - **The lead stays on Mythos.** It is not a lane.
@@ -63,7 +64,7 @@ lane goes on the first host in this order that has room:
 5. exchange
 
 **ubox0 carries no lane:** it is the production VM host. `lane-launch.sh` and `lane-relaunch.sh` refuse to start one there
-without a dated reason (`--host-reason "YYYY-MM-DD: why"`), so a boot relaunch never does. The order itself is not
+without a dated reason of the last 7 days (`--host-reason "YYYY-MM-DD: why"`), so a boot relaunch never does. The order itself is not
 enforced: the scripts know the host they run on, not whether an earlier one has room.
 
 ## Fleet default
@@ -71,7 +72,8 @@ enforced: the scripts know the host they run on, not whether an earlier one has 
 `claude-opus-5-5` is the fleet default: the `.model` in `~/.claude/settings.json` on every fleet host (familiar,
 katana, serialhub, gpu0, gpu1), the model a session starts on when nothing names another. A lane's own model comes
 from the table above, through the registry. Watched by CHECK model-default (`scripts/model-default-check.sh`, hourly;
-friction row b64488d), whose constant `EXPECTED_DEFAULT` must change together with this line.
+friction row b64488d), whose constant `EXPECTED_DEFAULT` must change together with this line, and with `LANE_DEFAULT_MODEL` in
+`scripts/lib/lane-launch-lib.sh` (the id a lane that names no model is started with).
 
 ## Mechanism
 

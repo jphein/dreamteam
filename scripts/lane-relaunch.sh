@@ -60,8 +60,9 @@
 #                                  is typed; the lib's log line names the file)
 # How a lane is started (the lead's 12-04 procedure, verbatim):
 #   tmux new-session -d -s <name> -c <cwd> "bash -lc '. ~/.config/claude-code/env.sh; claude --resume <sid>
-#                                                     --permission-mode bypassPermissions [--model <model>]
+#                                                     --permission-mode bypassPermissions --model <model>
 #                                                     [--settings <registry dir>/<name>.settings]'"
+# <model> is the record's, or the fleet default when it names none: always said, or the env file or the sidecar decides.
 # then, once the prompt is there, the brief: C-u, the text typed literally, a PAUSE of 2 s, Enter, and the input box
 # read back. A line typed without the pause does not submit on Claude Code 2.1.335 and later (TOOLING-FRICTION rows
 # ce77238, bbec73a); if the text is still in the box after Enter, Enter is pressed once more, and what is true then
@@ -222,7 +223,7 @@ while IFS= read -r name; do
   fi
   lane_model_ok "$model" || { say "lane $name: not started: its record says $model, and $LANE_MODEL_RULE$now" >&2; rc=1; continue; }
   lane_host_ok "$HOST" "$HREASON" || { say "lane $name: not started: $LANE_HOST_RULE$now" >&2; rc=1; continue; }
-  [ "$HOST" != ubox0 ] || say "lane $name: on $HOST, reason given: $HREASON" >&2
+  ! lane_host_is_ubox0 "$HOST" || say "lane $name: on $HOST, reason given: $HREASON" >&2
   [ -n "$sid" ] || { say "lane $name: skipped: no session id recorded$now"; rc=1; continue; }
   [ -d "$cwd" ] || { say "lane $name: skipped: its directory $cwd is not there$now"; rc=1; continue; }
   resumable "$cwd" "$sid"

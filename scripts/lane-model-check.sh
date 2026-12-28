@@ -11,7 +11,7 @@
 #   runs     what the lane's pane title says now, "🕯 <Model> · <effort>", which scripts/statusline.sh writes. Only the
 #            lane's OWN pane counts, the one its record names: teammates in the same tmux session may run Sonnet or Haiku.
 #            When that pane is gone, the session's only pane counts; with several there is no telling, so: unjudged
-#   record   the record's model=, what a relaunch would start it on (none = the fleet default, which is Opus). Judged by
+#   record   the record's model=, what a relaunch would start it on (none = the fleet default, which launch() passes). Judged by
 #            lane_model_ok in scripts/lib/lane-launch-lib.sh, the test the launch itself uses
 # A lane is bad when either is not Opus. A lane that is not running (no session, or only a shell in its pane) is judged by
 # its record alone, parked or not, and counted as such.
@@ -21,15 +21,16 @@
 # with their number; an answer without that end line is no answer.
 #
 # Status: fail when a lane is known not to be on Opus. warn when a host or a lane could not be judged (unreachable, a
-# title that names no model, a refused record) or no lane was seen at all: never ok. fail wins, and names both.
+# title that names no model, a refused record, a host whose registry is not there or cannot be read) or no lane was
+# seen at all: never ok. fail wins, and names both.
 # It raises no Flow row itself (no CHECK in this repo does): it prints the line and exits 1, so its unit shows as failed.
 #
 # Line:  CHECK lane-model ok   · 17 lanes on Opus on 5 hosts (2 not running: judged by the record) · nightly, owner Sen
 #        CHECK lane-model fail · <lane>@<host> runs Sonnet 5.5, record claude-sonnet-5-5; 16 of 17 lanes on Opus · …
 #        CHECK lane-model warn · katana unreachable (ssh rc 255); 14 of 14 lanes on Opus · nightly, owner Sen
-# Not seen: a Claude session nobody registered; the lead (never in the registry; it runs on Mythos); a model= in a lane's
-# settings sidecar, until the lane runs and its title shows it.
-# Seams (tests): DREAMTEAM_LANE_MODEL_HOSTS (default "familiar katana serialhub gpu0 gpu1"), _SSH (the ssh command),
+# Not seen: a Claude session nobody registered; the lead (never in the registry; it runs on Mythos); a model in a lane's
+# settings sidecar, which the launch's --model outranks.
+# Seams (tests): DREAMTEAM_LANE_MODEL_HOSTS (default: LANE_HOSTS below), _SSH (the ssh command),
 #        _LOCAL (the host read locally), _TIMEOUT (seconds per host, default 20), DREAMTEAM_LANE_REGISTRY (the local
 #        registry), DREAMTEAM_TMUX_SOCKET (the local tmux -L name); LANE_MODEL_HOSTNAME (a remote's own name).
 # Exit: 0 no lane known to be off Opus (ok or warn) · 1 at least one lane is not on Opus · 3 the line was not published
@@ -43,22 +44,31 @@ ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 ONE=0
 case "$#:${1:-}" in 0:) ;; 1:--local) ONE=1 ;; *) echo "usage: lane-model-check.sh [--local]" >&2; exit 22 ;; esac
 
+# Every host docs/MODEL-POLICY.md "Lane hosts" lets a lane run on, and ubox0 (a lane there needs a dated reason, so there
+# can be one). The suite compares this list with that section.
+LANE_HOSTS="familiar serialhub gpu0 gpu1 katana exchange ubox0"
 LOCAL="${DREAMTEAM_LANE_MODEL_LOCAL:-$(hostname -s 2>/dev/null)}"; LOCAL=${LOCAL,,}
-HOSTS="${DREAMTEAM_LANE_MODEL_HOSTS:-familiar katana serialhub gpu0 gpu1}"
+HOSTS="${DREAMTEAM_LANE_MODEL_HOSTS:-$LANE_HOSTS}"
 [ "$ONE" = 0 ] || HOSTS=$LOCAL
 TMO="${DREAMTEAM_LANE_MODEL_TIMEOUT:-20}"; [[ "$TMO" =~ ^[1-9][0-9]{0,2}$ ]] || TMO=20
 read -r -a SSH <<<"${DREAMTEAM_LANE_MODEL_SSH:-ssh -o BatchMode=yes -o ConnectTimeout=5}"
 
 # The probe: python3 -I - <registry dir> <seconds for tmux> [<host name> [<tmux socket>]]. One line per lane of that
-# host, tab-separated: "lane", name, record (ok | refused), record model, run (down | title | none | gone | unread), model
-# in the title. Then "end", their number.
-PROBE='import glob, os, re, stat, subprocess, sys
+# host, tab-separated: "lane", name, record (ok | refused | as:<the host it names, when that is this host spelled another
+# way: a relaunch compares the exact short name and would not find it>), record model,
+# run (down | title | none | gone | unread), model in the title. Then "end", their number. A registry directory that is not there or cannot be read is ONE line,
+# "noreg" and the reason ("" = not there), and no end: never a host without lanes.
+PROBE='import os, re, stat, subprocess, sys
 def esc(v, n=60):
     s = "".join(c if 0x20 <= ord(c) < 0x7f else "\\x%02x" % ord(c) if ord(c) < 0x100 else "\\u%04x" % ord(c) for c in v)
     return s if len(s) <= n else s[:n - 3] + "..."
 a = sys.argv[1:] + ["", ""]
 reg, secs = os.path.expanduser(a[0]), float(a[1])
 host = (a[2] or os.environ.get("LANE_MODEL_HOSTNAME") or os.uname().nodename).split(".")[0].lower()
+try:
+    files = sorted(x for x in os.listdir(reg) if x.endswith(".lane") and not x.startswith("."))
+except OSError as e:
+    print("noreg", "" if isinstance(e, FileNotFoundError) else type(e).__name__, sep="\t"); sys.exit(0)
 panes, tmux_ok = {}, True
 try:
     p = subprocess.run(["tmux", "-u"] + (["-L", a[3]] if a[3] else []) + ["list-panes", "-a", "-F",
@@ -85,9 +95,9 @@ def record(f):
         if not s or k in d:
             return None
         d[k] = v
-    return d if all(k in d for k in ("name", "host", "pane", "model")) and d["name"] == os.path.basename(f)[:-5] else None
+    return d if all(k in d for k in ("name", "host", "pane", "model")) and d["host"] and d["name"] == os.path.basename(f)[:-5] else None
 n = 0
-for f in sorted(glob.glob(os.path.join(glob.escape(reg), "*.lane"))):
+for f in (os.path.join(reg, x) for x in files):
     try:
         d = record(f)
     except OSError:
@@ -96,7 +106,7 @@ for f in sorted(glob.glob(os.path.join(glob.escape(reg), "*.lane"))):
     n += 1
     if d is None:
         print("lane", name, "refused", "", "none", "", sep="\t"); continue
-    if d["host"].lower() != host:
+    if d["host"].split(".")[0].lower() != host:
         n -= 1; continue
     mine, run, m = panes.get(d["name"], {}), "down", None
     if not tmux_ok:
@@ -107,39 +117,44 @@ for f in sorted(glob.glob(os.path.join(glob.escape(reg), "*.lane"))):
             run = "gone"
         elif at[0] not in SHELLS:
             m = TITLE.match(at[1]); run = "title" if m else "none"
-    print("lane", name, "ok", esc(d["model"]), run, esc(m.group(1) + " " + m.group(2)) if m else "", sep="\t")
+    print("lane", name, "ok" if d["host"] == host else "as:" + esc(d["host"], 40), esc(d["model"]), run, esc(m.group(1) + " " + m.group(2)) if m else "", sep="\t")
 print("end", n, sep="\t")
 '
 
 WHY=""; ROWS=""
-probe() {   # probe <host>: 0 and the lane lines in ROWS, or 1 and the reason in WHY
+probe() {   # probe <host>: 0 and the lane lines in ROWS, or 1 and in WHY what to say of the host
   local h="$1" out rc n
   if [ "$h" = "$LOCAL" ]; then
-    out=$(printf '%s' "$PROBE" | timeout "$TMO" python3 -I - "${DREAMTEAM_LANE_REGISTRY:-$HOME/.claude/state/dreamteam/lanes}" "$((TMO > 5 ? 5 : TMO - 1)).5" "$h" "${DREAMTEAM_TMUX_SOCKET:-}" 2>/dev/null); rc=$?
-    [ "$rc" = 0 ] || { WHY="the local probe failed, rc $rc"; return 1; }
+    out=$(printf '%s' "$PROBE" | timeout -k 2 "$TMO" python3 -I - "${DREAMTEAM_LANE_REGISTRY:-$HOME/.claude/state/dreamteam/lanes}" "$((TMO > 5 ? 5 : TMO - 1)).5" "$h" "${DREAMTEAM_TMUX_SOCKET:-}" 2>/dev/null); rc=$?
+    [ "$rc" = 0 ] || { WHY="unreachable (the local probe failed, rc $rc)"; return 1; }
   else
     # the ~ is the REMOTE home: it must reach the remote side unexpanded (the probe expands it itself)
     # shellcheck disable=SC2088
-    out=$(printf '%s' "$PROBE" | timeout "$TMO" "${SSH[@]}" "$h" python3 -I - "'~/.claude/state/dreamteam/lanes'" "$((TMO > 5 ? 5 : TMO - 1)).5" 2>/dev/null); rc=$?
-    [ "$rc" = 0 ] || { if [ "$rc" = 124 ]; then WHY="no answer in ${TMO}s"; else WHY="ssh rc $rc"; fi; return 1; }
+    out=$(printf '%s' "$PROBE" | timeout -k 2 "$TMO" "${SSH[@]}" "$h" python3 -I - "'~/.claude/state/dreamteam/lanes'" "$((TMO > 5 ? 5 : TMO - 1)).5" 2>/dev/null); rc=$?
+    [ "$rc" = 0 ] || { case "$rc" in 124|137) WHY="unreachable (no answer in ${TMO}s)" ;; *) WHY="unreachable (ssh rc $rc)" ;; esac; return 1; }
   fi
+  case "$out" in
+    noreg$'\t')  WHY="unjudged (it has no lane registry)"; return 1 ;;
+    noreg$'\t'*) out=${out#*$'\t'}; WHY="unjudged (its lane registry could not be read: ${out//[^A-Za-z]/})"; return 1 ;;
+  esac
   ROWS=$(grep '^lane'$'\t' <<<"$out"); n=$(grep -c . <<<"$ROWS")
-  [ "$(tail -n 1 <<<"$out")" = "end"$'\t'"$n" ] || { WHY="the probe printed nothing usable"; return 1; }
+  [ "$(tail -n 1 <<<"$out")" = "end"$'\t'"$n" ] || { WHY="unreachable (the probe printed nothing usable)"; return 1; }
 }
 
 bad=(); odd=(); total=0; on=0; down=0; hosts=0
 for h in $HOSTS; do
   [[ "$h" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || { odd+=("a host name that is not one ($(printf '%q' "${h:0:40}")) unjudged"); continue; }
-  probe "$h" || { odd+=("$h unreachable ($WHY)"); continue; }
+  probe "$h" || { odd+=("$h $WHY"); continue; }
   hosts=$((hosts + 1))
   # a tab is IFS white space, so empty fields would fold: every field is read with a different separator
   while IFS=$'\x1f' read -r _ name rec model run title; do
     [ -n "$name" ] || continue
     total=$((total + 1)); why=""; who="$name@$h"
-    [ "$rec" = ok ] || { odd+=("$who unjudged (its record is refused)"); continue; }
+    [ "$rec" != refused ] || { odd+=("$who unjudged (its record is refused)"); continue; }
     [ "$run" != title ] || [ "${title%% *}" = Opus ] || why="runs $title"
     lane_model_ok "$model" || why="${why:+$why, }record $model"
     if [ -n "$why" ]; then bad+=("$who $why"); continue; fi
+    [ "$rec" = ok ] || { odd+=("$who unjudged (its record names the host ${rec#as:})"); continue; }
     case "$run" in
       title) on=$((on + 1)) ;;
       down)  on=$((on + 1)); down=$((down + 1)) ;;

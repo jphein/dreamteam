@@ -11,9 +11,10 @@
 #   --cwd      the directory its Claude Code runs in (must exist)
 #   --sid      resume this Claude Code session; without it a NEW session is started, and its id reaches the record
 #              through the SessionStart hook (`lane-registry.sh record --hook` refreshes a registered lane)
-#   --model    passed to claude as --model: a claude-opus-* id, or left out for the fleet default. Every lane runs on
+#   --model    passed to claude as --model: a claude-opus-* id, or left out for the fleet default, which is
+#              then passed to claude by name (LANE_DEFAULT_MODEL in the lib). Every lane runs on
 #              Opus (JP 2026-12-27, Flow b6616c9d; docs/MODEL-POLICY.md): anything else is refused
-#   --host-reason  needed on ubox0 only, which carries no lane: a dated reason, said on stderr
+#   --host-reason  needed on ubox0 only, which carries no lane: a dated reason (the last 7 days), said on stderr
 #   --brief    one line typed into the lane once its prompt is there (C-u, the text, a 2 s pause, Enter, the input
 #              box read back); without it nothing is typed
 #
@@ -67,7 +68,7 @@ done
 [ -n "$cwd" ] || fail "--cwd is needed" 22
 lane_model_ok "$model" || fail "$name on $model: refused, nothing started: $LANE_MODEL_RULE"
 lane_host_ok "$HOST" "$HREASON" || fail "$name on $HOST: refused, nothing started: $LANE_HOST_RULE"
-[ "$HOST" != ubox0 ] || echo "lane-launch: $name on $HOST, reason given: $HREASON" >&2
+! lane_host_is_ubox0 "$HOST" || echo "lane-launch: $name on $HOST, reason given: $HREASON" >&2
 [[ "$ENVF" =~ ^/[A-Za-z0-9_./-]+$ ]] || fail "the env file path is not plain" 22
 [[ "$READY_S" =~ ^[0-9]+$ ]] && [[ "$PAUSE_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$STEP_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$LOCK_WAIT_S" =~ ^[0-9]+$ ]] || fail "the wait settings must be numbers" 22
 
