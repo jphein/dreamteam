@@ -6,7 +6,8 @@
 # state via the scripts' DREAMTEAM_* env seams — no production script is touched).
 #
 # Usage: bash tests/run.sh        # exit 0 iff every suite is green
-#        RUN_SHARD=a-g bash tests/run.sh   # only the suites scripts/split-suites.sh keeps for that range (below)
+#        RUN_SHARD=a-g bash tests/run.sh   # only the suites scripts/split-suites.sh keeps for that range (below);
+#                                          # its last line is the shard's own; scripts/shard-cover.sh joins shards
 set -uo pipefail
 # friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
@@ -22,9 +23,15 @@ case "$RUN_TMPDIR_MIN" in ''|*[!0-9]*) echo "run.sh: RUN_TMPDIR_MIN must be a wh
 # suite those name, down the chain (carried, run as suites of their own beside the kept ones, as the --apply gate tree
 # ran them). Nothing is deleted: a suite that runs others itself (test-compact-guard-hermetic.sh) finds the whole tree.
 # The range is one letter or first-last with first <= last (g-a would keep nothing); anything else, or set but empty,
-# runs no suite. Unset: every suite, as always.
+# runs no suite. Unset: every suite, as always. The check runs in the C locale: in en_US.UTF-8 [a-z] matches é.
+# A shard never ends with the full gate's line (Oracle r1 on dreamteam#802: heavy-run --summary read a shard's
+# "ALL SUITES PASS (21/21)" as "suites 21/21 pass", and self-audit would have published it as the suite result). Its
+# last line is "SHARD R PASS (n/n of T suites)" or "SHARD R FAILED: k/n of T suites — names", T being every suite in
+# the tree; only scripts/shard-cover.sh prints "ALL SUITES PASS (T/T)", from shard lines that keep every suite once.
+# heavy-run forwards only PATH and HEAVY_RUN_*: a shard is "heavy-run.sh … -- env RUN_SHARD=a-g bash tests/run.sh".
+shard_ok() ( LC_ALL=C; [[ "$1" =~ ^[a-z](-[a-z])?$ ]] && ! { [ "${#1}" -eq 3 ] && [[ "${1:2:1}" < "${1:0:1}" ]]; } )
 if [ -n "${RUN_SHARD+x}" ]; then
-  if ! [[ "$RUN_SHARD" =~ ^[a-z](-[a-z])?$ ]] || { [ "${#RUN_SHARD}" -eq 3 ] && [[ "${RUN_SHARD:2:1}" < "${RUN_SHARD:0:1}" ]]; }; then
+  if ! shard_ok "$RUN_SHARD"; then
     echo "run.sh: RUN_SHARD must be a letter or a range like a-g (first <= last), got '$RUN_SHARD'; no suite run"; exit 1
   fi
 fi
@@ -102,10 +109,10 @@ if [ -n "${RUN_SHARD+x}" ]; then
   echo "run.sh: shard $RUN_SHARD: kept $sk, carried $sc, skipped $sd" >&2
 fi
 
-fail=0; ran=0; failed_suites=""
+fail=0; ran=0; total=0; failed_suites=""
 for t in "$DIR"/test-*.sh; do
   [ -f "$t" ] || continue
-  name="$(basename "$t")"
+  name="$(basename "$t")"; total=$((total + 1))
   [ -n "${RUN_SHARD+x}" ] && [ -z "${SHARD[$name]:-}" ] && continue
   ran=$((ran + 1))
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ $name"
@@ -152,6 +159,10 @@ if [ -s "$PRIV/systemd-run.user-calls" ]; then
   echo "The REAL user manager would have been reached (Flow row 4fc22976; such checks are tests/probe-*.sh, by hand), from:"
   sed 's/^/  /' "$PRIV/systemd-run.user-calls" | head -20
   fail=$((fail + 1)); failed_suites="$failed_suites (a --user systemd-run reached)"
+fi
+if [ -n "${RUN_SHARD+x}" ]; then
+  if [ "$fail" -eq 0 ]; then echo "SHARD $RUN_SHARD PASS ($ran/$ran of $total suites)"; exit 0; fi
+  echo "SHARD $RUN_SHARD FAILED: $fail/$ran of $total suites —$failed_suites"; exit 1
 fi
 if [ "$fail" -eq 0 ]; then
   echo "ALL SUITES PASS ($ran/$ran)"; exit 0
