@@ -58,6 +58,10 @@ M = {
  "M36 kept branch exits 0":             (G, '    XRC=5\n', ''),
  "M37 retargeted to a literal main":    (G, '-f "base=$base" --jq \'.base.ref\'', '-f "base=main" --jq \'.base.ref\''),
  "M38 cascade calls it a failed merge": ("scripts/cascade.sh", 'if [ "$mrc" -eq 5 ]; then', 'if false; then'),
+ # Flow 343a0ea8 (2026-12-25): on a sensitive PR, --gated-sha needs --gate-rc 0 --suite (the full-suite line)
+ "M39 sensitive --gated-sha alone merges": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if false; then'),
+ "M40 every --gated-sha needs the suite":  (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ "$HAS_SUITE" != 1 ]; then'),
+ "M41 the suite flag not required":        (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && false; then'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

@@ -12,10 +12,23 @@ pass=0; fail=0
 ok() { pass=$((pass+1)); }
 bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
 is() { [ "$2" = "$3" ] && ok || bad "$1: got '$2', want '$3'"; }
+ms() { local u=${EPOCHREALTIME/[.,]/}; echo $((u / 1000)); }   # wall clock in ms: $SECONDS counts whole seconds (2.87 s read as 3)
 T=$(mktemp -d -p "${TMPDIR:-/tmp}" hearth.XXXXXX) || { echo "FAIL: no temp dir"; exit 1; }
 trap 'rm -rf -- "$T"' EXIT
 REALHOME=${DREAMTEAM_REAL_HOME:-$HOME}
-GL="$REALHOME/.local/bin/mise exec gitleaks@8.30.1 -- gitleaks"
+# the pinned gitleaks through the collector's own resolver (hearth_collect.gitleaks_cmd), from the REAL home: run.sh points
+# HOME at a private dir. None here is a FAIL with its reason; the redaction rows below then fail with it (lines dropped).
+GLWHY=$(env -u HEARTH_GITLEAKS python3 -I -c 'import shlex, sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+c, why = h.gitleaks_cmd(home=sys.argv[2]); print(shlex.join(c) if c else "NONE: " + why)' "$ROOT/scripts/hearth" "$REALHOME" 2>&1 | tail -n 1)
+case "$GLWHY" in
+  NONE:*|'') GL=false; bad "no gitleaks 8.30.1 on $(hostname -s): ${GLWHY#NONE: } (install mise, or gitleaks 8.30.1 on PATH)" ;;
+  *) GL=$GLWHY ;;
+esac
+# The timed cases (the whole tick: the local host's collector gets 4 s; the hung raven: under 3 s) test the feed's tick and
+# raven's timeout, not redaction, so they run GL_FAST: an instant stand-in that reports the fixture token wherever it
+# appears, in gitleaks' report shape. The real gitleaks start is slow on a loaded host (4.2 s a call at load 22,
+# 1.4-7.7 s at load 45) and would be timed with them. The redaction cases keep the REAL gitleaks (GL).
+GL_FAST="$T/bin/gitleaks-fast"
 E=$'\033'
 TOKEN="ghp_""aB3dEfGh1JkLmN0pQrStUvWxYz0123456789"     # a fake token in gitleaks' github-pat shape
 
@@ -45,6 +58,10 @@ echo "\$*" >> "$T/raven.calls"
 [ -e "$T/flights.sleep" ] && sleep "\$(cat "$T/flights.sleep")"
 [ -e "$T/flights.ans" ] && { cat "$T/flights.ans"; exit "\$(cat "$T/flights.rc" 2>/dev/null || echo 0)"; }
 echo '{"code":22,"error":"unknown command \"flights\" (raven help)","ok":false}'; echo 'raven: unknown command "flights" (raven help)' >&2; exit 22
+EOF
+cat > "$T/bin/gitleaks-fast" <<EOF
+#!/bin/bash
+exec awk -v t="$TOKEN" 'BEGIN { printf "[" } index(\$0, t) { printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR, NR } END { print "]" }'
 EOF
 chmod +x "$T/bin/"*
 export HEARTH_TMUX="$T/bin/tmux" HEARTH_SYSTEMCTL="$T/bin/systemctl" HEARTH_MAILDIR="$T/mail" \
@@ -167,7 +184,7 @@ echo '{"ok": true, "subjects": {"raven.inbox.sen.from.lane-a": 4}}'
 EOF
 chmod +x "$T/bin/edges"
 printf 'spire\t0\t0\t%%1\tclaude\n' > "$T/panes.list"; printf '' > "$T/units.list"
-HEARTH_HOSTS=familiar,serialhub HEARTH_SSH=false HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+HEARTH_GITLEAKS="$GL_FAST" HEARTH_HOSTS=familiar,serialhub HEARTH_SSH=false HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
   python3 -I "$H/hearth_feed.py" --once --out "$T/state/fleet.json" || bad "feed --once exits 0"
 F="$T/state/fleet.json"
 is "fleet.json mode 0640" "$(stat -c %a "$F" 2>/dev/null)" "640"
@@ -250,9 +267,9 @@ is "flights: an int unreadable keeps the doc and the messages" "$(q '(len(d["lan
 python3 -I -c 'print("[" * 200000 + "]" * 200000)' > "$T/fl.deep"; fl "$T/fl.deep"; OUT=$(collect) || bad "collect (deep answer) exits 0"
 is "flights: an answer past the parser's depth is an error, the doc stays" "$(q '(len(d["lanes"]) > 0, d.get("messages"), d.get("messages_error"))')" "(True, [], 'flights: RecursionError')"
 # (787 r1 M2) a hung raven costs at most 1 s and says so: never the familiar doc's 4 s bound
-fl "$T/fl.good"; echo 5 > "$T/flights.sleep"; t0=$SECONDS; OUT=$(collect) || bad "collect (hung raven) exits 0"; rm -f "$T/flights.sleep"
+fl "$T/fl.good"; echo 5 > "$T/flights.sleep"; t0=$(ms); OUT=$(HEARTH_GITLEAKS="$GL_FAST" collect) || bad "collect (hung raven) exits 0"; rm -f "$T/flights.sleep"
 is "flights: a hung raven is an empty list and TimeoutExpired" "$(q '(d.get("messages"), d.get("messages_error"))')" "([], 'flights: TimeoutExpired')"
-is "flights: a hung raven costs under 3 s of the collector" "$([ $((SECONDS - t0)) -lt 3 ] && echo yes || echo "no ($((SECONDS - t0)) s)")" "yes"
+is "flights: a hung raven costs under 3 s of the collector" "$(d=$(( $(ms) - t0 )); [ "$d" -lt 3000 ] && echo yes || echo "no ($d ms)")" "yes"
 # (787 r1 L1) the shapes are whole and ASCII: a trailing newline or a non-ASCII digit is not a raven in flight
 cat > "$T/fl.shape" <<EOF
 {"ok": true, "partial": false, "unreadable": [], "messages": [
@@ -324,6 +341,33 @@ is "the unit has one ExecStart" "$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=
 EX=$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$U" | cut -d= -f2-)
 is "the unit runs python3 -I on the feed" "$EX" "/usr/bin/python3 -I %h/Projects/dreamteam/scripts/hearth/hearth_feed.py"
 is "the script the unit names exists in this repo" "$([ -f "$ROOT/scripts/hearth/hearth_feed.py" ] && echo yes)" "yes"
+
+# --- which gitleaks 8.30.1 (Flow 4e34f033: on exchange, no mise and a source-built gitleaks that prints no version, the
+# redaction rows failed as an IndexError, a 0 count and a FileNotFoundError, and a dropped-lines cascade 30 rows later).
+# ONE resolver, hearth_collect.gitleaks_cmd(home, path), serves the collector and this test: HEARTH_GITLEAKS (a seam),
+# else mise on PATH, else <home>/.local/bin/mise (each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on
+# PATH whose `version` prints 8.30.1; else none, with the reason. Stubs only, on a PATH and a home made here.
+G="$T/gl"; mkdir -p "$G/pm" "$G/pg" "$G/pbad" "$G/empty" "$G/home/.local/bin" "$G/nohome"
+printf '#!/bin/bash\nwhile read -r _; do :; done\nprintf "%%s\\n" "$*" >> "%s/mise.calls"\necho "[]"\n' "$G" > "$G/pm/mise"
+cp "$G/pm/mise" "$G/home/.local/bin/mise"
+printf '#!/bin/bash\n[ "$1" = version ] && { echo v8.30.1; exit 0; }\nexit 9\n' > "$G/pg/gitleaks"
+printf '#!/bin/bash\n[ "$1" = version ] && { echo "version is set by build process"; exit 0; }\nexit 9\n' > "$G/pbad/gitleaks"
+chmod +x "$G/pm/mise" "$G/home/.local/bin/mise" "$G/pg/gitleaks" "$G/pbad/gitleaks"
+gc() { env -u HEARTH_GITLEAKS python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+c, why = h.gitleaks_cmd(home=sys.argv[2], path=sys.argv[3]); print(" ".join(c) if c else "NONE: " + why)' "$H" "$1" "$2" 2>&1 | tail -n 1; }
+is "gitleaks: mise on PATH first" "$(gc "$G/home" "$G/pm:$G/pg")" "$G/pm/mise exec gitleaks@8.30.1 -- gitleaks"
+is "gitleaks: else <home>/.local/bin/mise" "$(gc "$G/home" "$G/empty:$G/pg")" "$G/home/.local/bin/mise exec gitleaks@8.30.1 -- gitleaks"
+is "gitleaks: else a gitleaks on PATH that prints 8.30.1" "$(gc "$G/nohome" "$G/empty:$G/pg")" "$G/pg/gitleaks"
+is "gitleaks: a gitleaks without that version is no gitleaks 8.30.1, and the reason says so" \
+  "$(gc "$G/nohome" "$G/pbad" | grep -c "NONE: .*$G/pbad/gitleaks.*version is set by build process")" "1"
+is "gitleaks: nothing at all is none, with a reason" "$(gc "$G/nohome" "$G/empty" | grep -c '^NONE: .*no mise')" "1"
+is "gitleaks: HEARTH_GITLEAKS wins (the test seam)" \
+  "$(HEARTH_GITLEAKS="/x/gl --flag" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+print(" ".join(h.gitleaks_cmd(home="/nowhere", path="")[0]))' "$H" 2>&1 | tail -n 1)" "/x/gl --flag"
+# the collector itself goes through the resolver: no seam, a home without mise, mise on PATH -> that mise runs the pass
+OUTG=$(env -u HEARTH_GITLEAKS HOME="$G/nohome" PATH="$G/pm:/usr/bin:/bin" python3 -I "$H/hearth_collect.py" --host testhost 2>&1)
+is "the collector with mise only on PATH: no redaction error" "$(printf '%s' "$OUTG" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["errors"])' 2>&1 | tail -n 1)" "[]"
+is "the collector ran the pinned pass through the PATH mise" "$(grep -c '^exec gitleaks@8.30.1 -- gitleaks stdin' "$G/mise.calls" 2>/dev/null)" "1"
 
 echo "test-hearth-feed: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
