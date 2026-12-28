@@ -12,7 +12,7 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st" CLAUDE_PLUGIN_ROOT="$ROOT"
-unset TMUX COMPACT_LOG_MAX
+unset TMUX COMPACT_LOG_MAX HOOK BASE_HOOK
 # The HANDOFF rotation compact-guard.sh launches on PreCompact: a fixture host (its overlay never exists, so the shipped
 # config's empty lane list applies), a temp lane registry and a temp log; never this host's overlay or real state
 # (tests/test-compact-guard-hermetic.sh runs this suite standalone on a lane host's shape to prove it).
@@ -29,9 +29,9 @@ LOG="$TMP/st/compactions-$HOST.jsonl"
 pre() { jq -cn --arg sid "$1" --arg cwd "$2" --arg tr "${3:-auto}" \
           '{hook_event_name:"PreCompact", trigger:$tr, session_id:$sid, cwd:$cwd, transcript_path:"/x/secret-transcript.jsonl", custom_instructions:"TRANSCRIPT TEXT"}'; }
 run() { local t0=$SECONDS
-  printf '%s' "$1" | bash "$CG" >"$TMP/out" 2>"$TMP/err"; RC=$?; SECS=$((SECONDS - t0))
+  printf '%s' "$1" | bash "${HOOK:-$CG}" >"$TMP/out" 2>"$TMP/err"; RC=$?; SECS=$((SECONDS - t0))
   OUT="$(cat "$TMP/out")"; ERR="$(cat "$TMP/err")"
-  t0=$SECONDS; printf '%s' "$1" | bash "$TMP/cg-base.sh" >"$TMP/base" 2>/dev/null; BASE_S=$((SECONDS - t0)); }
+  t0=$SECONDS; printf '%s' "$1" | bash "${BASE_HOOK:-$TMP/cg-base.sh}" >"$TMP/base" 2>/dev/null; BASE_S=$((SECONDS - t0)); }
 # within <s>: the hook took at most <s> seconds, plus twice what the hook without the logger took just after (0 at rest;
 # seconds on a loaded host, where 8 s read as a hang, 2026-12-27)
 within() { [ "$SECS" -le $(($1 + 2 * BASE_S)) ]; }
@@ -50,8 +50,11 @@ printf '%s' "$L" | jq -e --arg h "$HOST" '.event=="PreCompact" and .trigger=="ma
 printf '%s' "$L" | jq -e '.ts | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[+-][0-9]{2}:[0-9]{2}$")' >/dev/null && ok "ts carries its offset" || bad "ts: $L"
 grep -q -e TRANSCRIPT -e secret-transcript "$LOG" && bad "transcript text or path in the log" || ok "no transcript text or path"
 
-# 2. PostCompact adds nothing
-run '{"hook_event_name":"PostCompact"}'
+# 2. PostCompact adds nothing. Its texts have fallbacks for when the hook's 6 s budget runs out, so on a loaded host the
+#    two hooks said different things: here both run as copies with a 60 s budget (the budget is not what this case tests)
+for f in "$CG" "$TMP/cg-base.sh"; do sed 's/\[ "\$_b" -le 6500 \] || _b=6500/_b=60000/' "$f" > "$TMP/long-${f##*/}"; done
+[ "$(grep -l '_b=60000' "$TMP"/long-*.sh | wc -l)" = 2 ] || { echo "the long-budget copies kept their budget"; exit 2; }
+HOOK="$TMP/long-${CG##*/}" BASE_HOOK="$TMP/long-cg-base.sh" run '{"hook_event_name":"PostCompact"}'
 [ "$(wc -l < "$LOG")" = 1 ] && same && ok "PostCompact: no line, stdout unchanged" || bad "PostCompact wrote or changed: $(cat "$LOG")"
 
 # 3. hostile session id, trigger and cwd: data, one valid line, nothing run
