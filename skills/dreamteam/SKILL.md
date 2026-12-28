@@ -666,7 +666,7 @@ Three scripts, REST-only, no polling anywhere:
 | script | question it answers |
 |---|---|
 | `scripts/pr-gate.sh <owner/repo> <pr>` | is this PR *actually* green? |
-| `scripts/pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash\|merge] <owner/repo> <pr>` | gate, then squash-merge (`--method merge`: a merge commit) |
+| `scripts/pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> --gate-rc 0 --suite <cmd>] [--method squash\|merge] <owner/repo> <pr>` | gate, then squash-merge (`--gated-sha` always with the local gate's rc and suite; `--suite none` only for a docs-only PR) (`--method merge`: a merge commit) |
 | `scripts/cascade.sh <owner/repo> <pr>[:<lane>] …` | merge a queue in order, rebasing just in time |
 
 **Why just-in-time.** Every merge invalidates every other open PR that touches a
