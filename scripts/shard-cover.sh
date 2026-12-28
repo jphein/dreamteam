@@ -5,8 +5,12 @@
 #   the log's last run: after it come only heavy-run's own lines ("heavy-run: …"), and the last exit heavy-run states
 #   after it is the line's own (0 for PASS, 1 for FAILED). heavy-run --summary and --detach APPEND to a log, so an old
 #   PASS above a rerun that was cut off (exit 124, no SHARD line) is refused, never read as passed (money r2 on #802).
+#   After the shard line come only blank lines and at most ONE closing line (heavy-run: exit N at …, or heavy-run:
+#   --summary end … exit N): any other heavy-run line means a later run started (queued, killed in the queue, an attached
+#   rerun that gave up or hit its cap) and stated no shard line of its own, so the old PASS is refused (money r3 on #802).
 #   Every shard names the same HEAD, never "unknown", and when TREE is the top of a git checkout HEAD is its HEAD (N1:
-#   the suite count alone let shards of different heads join).
+#   the suite count alone let shards of different heads join); when TREE is not one, that check is skipped and the
+#   script says "root head not checked" on stderr.
 #   The full gate's line is printed only when those shard lines keep every suite of TREE/tests exactly once (a suite
 #   is kept by the range holding its first letter after "test-"; carried suites run again by design and do not count)
 #   and every T equals the suites TREE/tests holds now:
@@ -27,6 +31,7 @@ refuse() { echo "shard-cover: $*"; echo "shard-cover: NOT the full gate; no gate
 
 root_head=""; top=$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null) \
   && [ "$(cd "$top" 2>/dev/null && pwd -P)" = "$(cd "$ROOT" && pwd -P)" ] && root_head=$(git -C "$ROOT" rev-parse --verify -q HEAD 2>/dev/null)
+[ -n "$root_head" ] || echo "shard-cover: $ROOT is not the top of a git checkout: root head not checked (the shards must still name one head)" >&2
 suites=(); for t in "$ROOT"/tests/test-*.sh; do [ -f "$t" ] && suites+=("${t##*/}"); done
 T=${#suites[@]}
 [ "$T" -gt 0 ] || refuse "no suites under $ROOT/tests"
@@ -56,6 +61,13 @@ for log in "$@"; do
     refuse "$log: unreadable shard line: $(printf '%s' "$l" | head -c 200 | tr -c '[:print:]' '?')"
   fi
   [ -z "$hx" ] || [ "$hx" = "$want" ] || refuse "$log: shard $r's line is followed by heavy-run's exit $hx (want $want): a later run ended otherwise"
+  # at most one closing line, and nothing else: a second heavy-run line is a later run's (money r3 on #802)
+  if [ -n "$after" ]; then
+    l1=$(head -n 1 <<< "$after")
+    if grep -a -q -E '^heavy-run: (exit [0-9]+( .*)?|--summary end [0-9a-f]+ lines [0-9]+ exit [0-9]+)$' <<< "$l1"; then
+      extra=$(sed -n 2p <<< "$after"); else extra=$l1; fi
+    [ -z "$extra" ] || refuse "$log: a later run started after shard $r's line and stated no shard line of its own (later: $(printf '%s' "$extra" | head -c 120 | tr -c '[:print:]' '?'))"
+  fi
   [ "$lh" != unknown ] || refuse "$log: shard $r names no head (run it in a git checkout, or give RUN_SHARD_HEAD=<sha40>)"
   [ -z "$head" ] || [ "$lh" = "$head" ] || refuse "$log: shards of different heads (${head:0:12} and ${lh:0:12})"
   head=$lh
