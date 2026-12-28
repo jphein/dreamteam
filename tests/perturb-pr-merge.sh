@@ -58,14 +58,33 @@ M = {
  "M36 kept branch exits 0":             (G, '    XRC=5\n', ''),
  "M37 retargeted to a literal main":    (G, '-f "base=$base" --jq \'.base.ref\'', '-f "base=main" --jq \'.base.ref\''),
  "M38 cascade calls it a failed merge": ("scripts/cascade.sh", 'if [ "$mrc" -eq 5 ]; then', 'if false; then'),
- # Flow 343a0ea8 (2026-12-25): on a sensitive PR, --gated-sha needs --gate-rc 0 --suite (the full-suite line)
- "M39 sensitive --gated-sha alone merges": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if false; then'),
- "M40 every --gated-sha needs the suite":  (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ "$HAS_SUITE" != 1 ]; then'),
- "M41 the suite flag not required":        (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && false; then'),
+ # Flow fb20a266 (2026-12-27; 343a0ea8 before it): every --gated-sha needs --gate-rc 0 --suite; --suite none is docs only
+ "M39 --gated-sha alone merges":           (G, 'if [ -n "$GATED_SHA" ] && { [ "$HAS_RC" != 1 ] || [ "$HAS_SUITE" != 1 ]; }; then', 'if false; then'),
+ "M40 a missing suite says only usage":    (G, '{ [ "$HAS_RC" != 1 ] || [ "$HAS_SUITE" != 1 ]; }', '[ "$HAS_RC" != 1 ]'),
+ "M41 a missing rc says only usage":       (G, '{ [ "$HAS_RC" != 1 ] || [ "$HAS_SUITE" != 1 ]; }', '[ "$HAS_SUITE" != 1 ]'),
+ "M42 --suite none unchecked":             (G, 'if [[ "${SUITE,,}" =~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]; then', 'if false; then'),
+ "M43 None and NONE unchecked":            (G, '"${SUITE,,}" =~', '"${SUITE}" =~'),
+ "M44 file names not judged":              (G, 'if ! [[ "$f" =~ $DOCS_RE ]] || ', 'if '),
+ "M45 what agents run on counts as docs":  (G, ' || [[ "$f" =~ $AGENT_RE ]]', ''),
+ "M46 a sensitive path counts as docs":    (G, ' || grep -qE "$SENSITIVE_RE" <<< "$f"; then', '; then'),
+ "M47 modes not judged":                   (G, '"gone "|*" 100644") ;;', '*) ;;'),
+ "M48 an executable passes":               (G, '*" 100644") ;;', '*" 100644"|*" 100755") ;;'),
+ "M49 a symlink passes":                   (G, '*" 100644") ;;', '*" 100644"|*" 120000") ;;'),
+ "M50 a truncated tree is believed":       (G, 'if .truncated == false and (.tree', 'if (.tree'),
+ "M51 a red rc accepted":                  (G, '[ "$GATE_RC" = 0 ] || {', 'true || {'),
+ # Oracle r1 on dreamteam 815: names and tree paths joined by newlines let a name forge or hide an entry
+ "M52 changed names not encoded":          (G, '(.filename | @json), (.previous', '.filename, (.previous'),
+ "M53 tree paths not encoded":             (G, '\\(.path | @json)"', '\\"\\(.path)\\""'),
+ "M54 an absent path is taken as deleted": (G, '"gone "|*" 100644") ;;', '"gone "|"here "|*" 100644") ;;'),
+ "M55 over 300 files not refused":         (G, 'if [ "$nchanged" -gt 300 ]; then', 'if false; then'),
+ "M56 only the bare word none checked":    (G, '=~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]', '=~ ^[[:space:]]*none[[:space:]]*$ ]]'),
+ "M57 an output style counts as a document": (G, '|commands|output-styles)/', '|commands)/'),
+ "M58 a rename's old name not judged":     (G, ', (.previous_filename // empty | \\"gone \\" + @json)) else', ') else'),
+ "M59 any directory name above docs/":     (G, '|^([A-Za-z0-9._ -]+/)*docs/', '|^(.*/)?docs/'),
  # Flow 08af72fa (2026-12-27): on a sensitive PR the suite line counts for the head it ran on only
- "M42 a suite line for another head passes": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if false; then'),
- "M43 every moved head refused":             (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" != "$headsha" ]; then'),
- "M44 a dry run lets it pass":               (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ] && [ "$DRY" -eq 0 ]; then'),
+ "M60 a suite line for another head passes": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if false; then'),
+ "M61 every moved head refused":             (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" != "$headsha" ]; then'),
+ "M62 a dry run lets it pass":               (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ] && [ "$DRY" -eq 0 ]; then'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
@@ -83,26 +102,30 @@ PY
 mk() {
   rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts" "$WORK/t/tests"
   cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$WORK/t/scripts/"
-  cp "$ROOT/tests/test-pr-tools.sh" "$ROOT/tests/test-pr-merge-stamp.sh" "$WORK/t/tests/"
+  cp "$ROOT/tests/test-pr-tools.sh" "$ROOT/tests/test-pr-merge-stamp.sh" "$ROOT/tests/test-pr-merge-gate-line.sh" "$WORK/t/tests/"
 }
-suite() { # RC 0 = both passed; 1 = every failing suite failed by its own FAIL lines; anything else = BROKEN (rc 99)
-  local o1 o2 r1 r2 ok1 ok2
+suite() { # RC 0 = all passed; 1 = every failing suite failed by its own FAIL lines; anything else = BROKEN (rc 99)
+  local o1 o2 o3 r1 r2 r3 ok1 ok2 ok3
   o1="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-tools.sh" </dev/null 2>&1)"; r1=$?
   o2="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-merge-stamp.sh" </dev/null 2>&1)"; r2=$?
-  OUT="$o1"$'\n'"$o2"
+  o3="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-merge-gate-line.sh" </dev/null 2>&1)"; r3=$?
+  OUT="$o1"$'\n'"$o2"$'\n'"$o3"
   # test-pr-tools exits 1 with a SUMMARY line; test-pr-merge-stamp exits with its count of FAILs and says so
   ok1=0; { [ "$r1" -eq 0 ] || { [ "$r1" -eq 1 ] && grep -q '^FAIL:' <<<"$o1" && grep -q '^SUMMARY:' <<<"$o1"; }; } && ok1=1
   ok2=0; { [ "$r2" -eq 0 ] || { grep -q "^pr-merge-stamp: $r2 FAILED$" <<<"$o2" && grep -q '^FAIL:' <<<"$o2"; }; } && ok2=1
-  if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ]; then RC=0
-  elif [ "$ok1" -eq 1 ] && [ "$ok2" -eq 1 ]; then RC=1
+  ok3=0; { [ "$r3" -eq 0 ] || { grep -q "^pr-merge-gate-line: $r3 FAILED$" <<<"$o3" && grep -q '^FAIL:' <<<"$o3"; }; } && ok3=1
+  if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ] && [ "$r3" -eq 0 ]; then RC=0
+  elif [ "$ok1" -eq 1 ] && [ "$ok2" -eq 1 ] && [ "$ok3" -eq 1 ]; then RC=1
   else RC=99; fi
 }
 
 mk; suite
 if [ "$RC" -ne 0 ]; then echo "BASELINE: FAILED (rc $RC); no mutant can be judged"; printf '%s\n' "$OUT" | grep -E 'FAIL' | head; exit 2; fi
-echo "BASELINE: $(printf '%s\n' "$OUT" | grep -E '^SUMMARY|pr-merge-stamp:' | tr '\n' ' ')"
+echo "BASELINE: $(printf '%s\n' "$OUT" | grep -E '^SUMMARY|pr-merge-(stamp|gate-line):' | tr '\n' ' ')"
 red=0 problems=0 n=0
 names="$(python3 -B "$WORK/apply.py" --list)" && [ -n "$names" ] || { echo "MUTANT LIST: unreadable or empty; nothing was judged"; exit 2; }
+# an argument is a regex: judge only the mutants whose name matches it (so shards can run side by side)
+[ $# -eq 0 ] || names="$(grep -E -- "$1" <<<"$names")" || { echo "MUTANT LIST: no name matches '$1'; nothing was judged"; exit 2; }
 while IFS= read -r name; do
   n=$((n+1)); mk
   why="$(python3 -B "$WORK/apply.py" "$WORK/t" "$name")"; arc=$?

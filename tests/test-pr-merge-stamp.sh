@@ -52,12 +52,12 @@ case "$*" in
   *"--jq .changed_files"*) echo "${CHANGED-2}" ;;
   *"--jq .head.sha"*) if [ -f "$T/head-moved" ]; then echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; else echo "${HEAD2-$HEAD}"; fi ;;
   *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the big-PR path (over 300 files)
-  *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
+  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # the row the script's own jq asks for
   *"/commits/main"*) echo 1111111111 ;;
 esac
 FAKE
-chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
-export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
+printf '#!/bin/sh\nexit 0\n' | tee "$t/gate" > "$t/lgs"; chmod +x "$t/gh" "$t/gate" "$t/lgs"   # a poster that works: /bin/true run by bash is exit 126
+export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
 run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
@@ -65,16 +65,16 @@ merged(){ grep -q -- "-X PUT" "$t/calls"; }
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"; : > "$t/comments"
 run; [ "$rc" = 4 ] && ! merged && grep -q "no Sen stamp" <<<"$out" && ok "ordinary code with no stamp is refused too (Flow 696adf23)" || bad "ordinary [$rc $out]"
 # Flow 696adf23 (dt#635 12:40): --gated-sha at the head merged with no stamp ('gate skipped: caller already cleared')
-run --gated-sha "$HEAD"; [ "$rc" = 4 ] && ! merged && ! grep -q "gate skipped" <<<"$out" && grep -q "no Sen stamp" <<<"$out" \
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 4 ] && ! merged && ! grep -q "gate skipped" <<<"$out" && grep -q "no Sen stamp" <<<"$out" \
   && ok "--gated-sha at the head with no stamp is refused, before the gate is skipped" || bad "gated-unstamped [$rc $out]"
-run --dry-run --gated-sha "$HEAD"; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" \
+run --dry-run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" \
   && ok "a dry run with no stamp says it would be refused (exit 4)" || bad "dry-unstamped [$rc $out]"
 printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"
-run --gated-sha "$HEAD"; [ "$rc" = 0 ] && merged && grep -q "gate skipped" <<<"$out" \
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 0 ] && merged && grep -q "gate skipped" <<<"$out" \
   && ok "--gated-sha with Sen's stamp (the full sha) at the head merges, the gate skipped" || bad "gated-stamped [$rc $out]"
 run; [ "$rc" = 0 ] && merged && ok "ordinary code with a stamp at the head merges through the gate" || bad "ordinary-stamped [$rc $out]"
 printf 'sen-stamp: 0000000\n' > "$t/comments"
-run --gated-sha "$HEAD"; [ "$rc" = 4 ] && ! merged && ok "--gated-sha with a stamp at ANOTHER sha is refused" || bad "gated-oldstamp [$rc $out]"
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 4 ] && ! merged && ok "--gated-sha with a stamp at ANOTHER sha is refused" || bad "gated-oldstamp [$rc $out]"
 
 for p in systemd/system/x.conf scripts/vault-rename-item.sh hooks/guard.sh .github/workflows/ci.yml deploy/Caddyfile infra/main.tf etc/foo.service etc/foo.timer sudoers.d/x scripts/host/io-shield-install .claude/settings.json; do
   printf 'src/app.py\n%s\n' "$p" > "$t/files"; : > "$t/comments"; run
@@ -132,7 +132,7 @@ printf '#!/bin/sh\nexit 4\n' > "$t/gate4"; chmod +x "$t/gate4"
 printf 'src/app.py\n' > "$t/files"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"   # stamped: the gate is what is tested
 DREAMTEAM_PR_GATE="$t/gate4" run
 [ "$rc" = 1 ] && ! merged && grep -q -- "--gated-sha $HEAD" <<<"$out" && ok "NO CHECKS refusal names --gated-sha and the head" || bad "gated-sha hint [$rc $out]"
-grep -q -- "--gate-rc 0 --suite" <<<"$out" && ok "... and the suite flags a sensitive PR needs" || bad "suite hint [$out]"
+grep -q -- "--gate-rc 0 --suite" <<<"$out" && ok "... and the suite flags it needs" || bad "suite hint [$out]"
 printf '#!/bin/sh\nexit 1\n' > "$t/gate1"; chmod +x "$t/gate1"
 DREAMTEAM_PR_GATE="$t/gate1" run
 [ "$rc" = 1 ] && ! grep -q -- "--gated-sha" <<<"$out" && ok "a red gate (exit 1) gets no gated-sha hint" || bad "red gate hint [$rc $out]"
@@ -273,13 +273,13 @@ run --dry-run; [ "$rc" = 0 ] && grep -q "DRY RUN: would merge (squash) o/r#7 .* 
 HEAD2=ffffffffffffffffffffffffffffffffffffffff run --dry-run
 [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && grep -q "moved" <<<"$out" \
   && ok "r1 #2: a head that moved before the dry run's answer is refused (exit 3)" || bad "r1 #2 moved [$rc $out]"
-HEAD2=ffffffffffffffffffffffffffffffffffffffff run --dry-run --gated-sha "$HEAD"
+HEAD2=ffffffffffffffffffffffffffffffffffffffff run --dry-run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"
 [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r1 #2: ... the gated shortcut too" || bad "r1 #2 moved gated [$rc $out]"
 
 # #3: the comments are read again just before the merge call, with the same filter, failing closed
 mkdir -p "$t/later"; : > "$t/later/comments"
 COMMENTS_FROM=2 run; [ "$rc" = 4 ] && ! merged && ok "r1 #3: a stamp gone by the second read (before the merge) does not merge" || bad "r1 #3 gone [$rc $out]"
-COMMENTS_FROM=2 run --gated-sha "$HEAD"; [ "$rc" = 4 ] && ! merged && ok "r1 #3: ... with --gated-sha too" || bad "r1 #3 gone gated [$rc $out]"
+COMMENTS_FROM=2 run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 4 ] && ! merged && ok "r1 #3: ... with --gated-sha too" || bad "r1 #3 gone gated [$rc $out]"
 COMMENTS_FROM=2 run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "r1 #3: ... and the dry run says so" || bad "r1 #3 gone dry [$rc $out]"
 printf 'sen-stamp: abc1234\n' > "$t/later/comments"; printf 'x\n' > "$t/comments"
 COMMENTS_FROM=2 run; [ "$rc" = 4 ] && ! merged && ok "r1 #3: the first read still decides: no stamp then, none merged" || bad "r1 #3 first [$rc $out]"
@@ -301,14 +301,15 @@ grep -q 'A new push moves the head and voids the stamp\.' "$M" && bad "r1 #6: th
 rm -rf "$t/later"
 
 # Flow 343a0ea8 (a guard PR, 2026-12-25 03:24): the stamp's condition was the full suite at the head, and the merge went
-# through on --gated-sha before that line existed. On a sensitive PR, --gated-sha now needs --gate-rc 0 --suite <cmd>
-# (the full-suite line); alone it is a usage error (exit 2) that names the allowed form. Other PRs are unchanged.
+# through on --gated-sha before that line existed. --gated-sha needs --gate-rc 0 --suite <cmd> (the full-suite line);
+# alone it is a usage error (exit 2) that names the allowed form. Since Flow fb20a266 that holds for every PR
+# (tests/test-pr-merge-gate-line.sh); here: a stamped sensitive PR is no exception.
 nopages; printf 'src/app.py\nhooks/guard.sh\n' > "$t/files"; printf 'sen-stamp: abc1234\n' > "$t/comments"
-run --gated-sha "$HEAD"; [ "$rc" = 2 ] && ! merged && grep -qF -- "--gated-sha $HEAD --gate-rc 0 --suite" <<<"$out" && grep -q "hooks/guard.sh" <<<"$out" \
-  && ok "a sensitive PR with --gated-sha alone is refused (exit 2), naming the path and the allowed form" || bad "sens-gated [$rc $out]"
+run --gated-sha "$HEAD"; [ "$rc" = 2 ] && ! merged && grep -qF -- "--gated-sha $HEAD --gate-rc 0 --suite" <<<"$out" \
+  && ok "a sensitive PR with --gated-sha alone is refused (exit 2), naming the allowed form" || bad "sens-gated [$rc $out]"
 run --dry-run --gated-sha "$HEAD"; [ "$rc" = 2 ] && ! merged && ! grep -q "DRY RUN: would merge" <<<"$out" \
   && ok "... and a dry run says the same (exit 2)" || bad "sens-gated dry [$rc $out]"
-DREAMTEAM_LOCAL_GATE_STATUS=/bin/true run --gated-sha "$HEAD" --gate-rc 0 --suite "bash tests/run.sh"
+DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs" run --gated-sha "$HEAD" --gate-rc 0 --suite "bash tests/run.sh"
 [ "$rc" = 0 ] && merged && grep -q "gate skipped" <<<"$out" && ok "with --gate-rc 0 --suite the sensitive PR merges on the gated head" || bad "sens-suite [$rc $out]"
 old=ffffffffffffffffffffffffffffffffffffffff   # the line counts for the head it ran on only (review of dt#799, round 2)
 for d in "" --dry-run; do
@@ -319,7 +320,7 @@ for d in "" --dry-run; do
 done
 run; [ "$rc" = 0 ] && merged && ok "a sensitive PR without --gated-sha goes through the CI gate as before" || bad "sens-ci [$rc $out]"
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"
-run --gated-sha "$HEAD"; [ "$rc" = 0 ] && merged && ok "an ordinary PR with --gated-sha alone still merges (old behaviour)" || bad "plain-gated [$rc $out]"
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 0 ] && merged && ok "an ordinary PR merges on the gated head with its suite line" || bad "plain-gated [$rc $out]"
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"

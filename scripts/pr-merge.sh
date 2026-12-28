@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha>] [--method squash|merge] <owner/repo> <pr>
+# dreamteam — pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> --gate-rc 0 --suite <cmd>] [--method squash|merge] <owner/repo> <pr>
 #
 # Squash-merge (or, with --method merge, merge-commit) a PR via REST, but only after pr-gate.sh says it is green.
 # REST, not GraphQL, for the reason in pr-gate.sh's header.
@@ -33,10 +33,16 @@
 #   refused it with a 422, and the job that printed the refusal exited 0).
 #   It skips the CI gate, never the stamp: the head must also carry Sen's stamp (below), or nothing merges (Flow
 #   696adf23, dt#635 12:40: a --gated-sha merge went through with no stamp, "gate skipped: caller already cleared").
-#   On a PR that touches a sensitive path (SENSITIVE_RE below) --gated-sha also needs --gate-rc 0 --suite <cmd>, the
-#   full-suite line; alone it is exit 2, after the file list is read, naming the allowed form (Flow 343a0ea8, 2026-12-25:
-#   a guard PR merged on --gated-sha before the full-suite line its stamp's condition named). And there --gated-sha must
-#   BE the head: a head that moved since the suite is exit 2 with both shas named, never a CI re-gate.
+#   It always needs the gate's result with it: --gate-rc 0 --suite <cmd>, on every PR, sensitive path or not (Sen
+#   2026-12-27 15:52, Flow fb20a266: a PR merged with one suite red, disclosed but tracked nowhere; before that only a
+#   sensitive PR needed it, Flow 343a0ea8). Without both: exit 2 before any API call, naming the allowed form.
+#   --suite none is for a docs-only PR with no executable file, and still needs --gate-rc 0: every changed path, a
+#   rename's old one too, is documentation (DOCS_RE below) on no sensitive path, and what the head's git tree holds
+#   there is a plain file (mode 100644). Anything else with --suite none is exit 2, the offending paths named; a tree
+#   that cannot be read whole is exit 3. "none.", "none (docs only)" and the like are held to the same; over 300
+#   changed files it is always exit 2.
+#   On a PR that touches a sensitive path (SENSITIVE_RE below) --gated-sha must also BE the head: a head that moved since
+#   the suite is exit 2 with both shas named, never a CI re-gate (Flow 08af72fa).
 #
 # The merge counts only when the API says so: a non-zero exit of the merge call, or an answer without merged:true,
 #   exits 3 and prints what GitHub said (same row). The head sha read from the API is that call's sha guard, so it
@@ -58,8 +64,8 @@
 #   without Actions carries a gate line on its default branch (CHECK ci-master reads it). Posted ONLY when the gated
 #   shortcut was taken (head == --gated-sha): a head that moved re-gates by CI, and the local gate was of another sha.
 #   And only when the commit the merge created has the gated head's TREE (xreview #496 r1 #1): if the base moved after
-#   the gate, the merged content is not what was gated, and nothing is posted. Both flags or neither; they need
-#   --gated-sha; each at most once; --gate-rc must be 0 where it is read. The suite is the caller's attestation of
+#   the gate, the merged content is not what was gated, and nothing is posted. Both flags, with --gated-sha
+#   and only with it; each at most once; --gate-rc must be 0 where it is read. The suite is the caller's attestation of
 #   what it ran (pr-merge.sh does not run or check it); it must name a command (not blank). A failed post never
 #   undoes the merge: exit 0 and a line "LOCAL-GATE NOT POSTED" on stderr with a shell-quoted command to post it by
 #   hand, or the steps when the merge answer named no commit (the missing line shows up in ci-master's count).
@@ -67,19 +73,19 @@
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
-#   2  usage error (also, on a sensitive PR, once its file list is read: --gated-sha without --gate-rc 0 --suite, or
-#      a --gated-sha that is not the head)
+#   2  usage error (also --gated-sha without --gate-rc 0 --suite; --suite none on a PR that is not docs only;
+#      on a sensitive PR, once its file list is read, a --gated-sha that is not the head)
 #   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
 #   5  MERGED, but --delete-branch kept the branch: a PR stacked on it could not be retargeted (or the list not read)
+#   22 not merged — the PR's base is not the repo's default branch and --allow-base does not name it (below)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
-
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> [--gate-rc 0 --suite <cmd> [--ran-on HOST]]] [--method squash|merge] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""
+usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> --gate-rc 0 --suite <cmd> [--ran-on HOST]] [--method squash|merge] [--allow-base REF] <owner/repo> <pr>" >&2; exit 2; }
+DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""; ALLOW_BASE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)       DRY=1; shift ;;
@@ -105,6 +111,8 @@ while [ $# -gt 0 ]; do
                      case "$SUITE" in *$'\n'*|*$'\r'*) usage ;; esac ;;
     --ran-on)        [ $# -ge 2 ] && [ "$HAS_RAN" = 0 ] || usage; RAN_ON="$2"; HAS_RAN=1; shift 2
                      [[ "$RAN_ON" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || usage ;;
+    --allow-base)    [ $# -ge 2 ] && [ -z "$ALLOW_BASE" ] || usage; ALLOW_BASE="$2"; shift 2   # once; never the next flag
+                     [[ "$ALLOW_BASE" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$ ]] || usage ;;
     -h|--help)       usage ;;
     --) shift; break ;;
     -*) usage ;;
@@ -113,6 +121,12 @@ while [ $# -gt 0 ]; do
 done
 [ $# -eq 2 ] || usage
 # the local-gate report: both halves, a gated head to report on, and a PASS (a red gate never merges under a pass mark)
+if [ -n "$GATED_SHA" ] && { [ "$HAS_RC" != 1 ] || [ "$HAS_SUITE" != 1 ]; }; then
+  echo "NOT MERGED: --gated-sha needs the local gate's result with it, on every PR (Flow fb20a266). Run the suite at the head, then:" >&2
+  echo "  $0 --gated-sha $GATED_SHA --gate-rc 0 --suite \"<the full suite command>\" [--ran-on HOST] $1 $2" >&2
+  echo "  A docs-only PR with no executable file may say --suite none; it still needs --gate-rc 0." >&2
+  exit 2
+fi
 if [ "$HAS_RC" = 1 ] || [ "$HAS_SUITE" = 1 ] || [ "$HAS_RAN" = 1 ]; then
   [ "$HAS_RC" = 1 ] && [ "$HAS_SUITE" = 1 ] && [ -n "$GATED_SHA" ] || usage
 fi
@@ -128,11 +142,21 @@ case "/$repo/" in */./*|*/../*) usage ;; esac
 # a positive decimal PR number, no leading zero (r3: 0 and 000 reached the API)
 case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
 
-meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha] | @tsv' 2>/dev/null) \
+meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha, (.base.repo.default_branch // "")] | @tsv' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
-IFS=$'\t' read -r title number branch base headsha <<< "$meta"
+IFS=$'\t' read -r title number branch base headsha default <<< "$meta"
 # the head is the merge call's sha guard: a short or odd one would be refused by GitHub, or worse, read as a prefix
 [[ "$headsha" =~ ^[0-9a-f]{40}$ ]] || { echo "NOT MERGED: the head sha of $repo#$pr is not 40 hex ('${headsha:0:48}'): cannot pin the merge to it" >&2; exit 3; }
+
+# BASE BRANCH (friction L851, Flow 83089b1a: stacked PRs were squashed into a side branch and looked merged). A PR merges
+# only into the repo's default branch, read from the same PR answer (.base.repo.default_branch). A PR into another base is
+# refused with exit 22, before anything else is read, unless --allow-base REF names exactly that base (once; a whole
+# branch name, never a prefix). A default branch that cannot be read refuses too (exit 3, fail closed), --allow-base or not.
+[[ "$default" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$ ]] || { echo "NOT MERGED: cannot read the default branch of $repo (got '${default:0:48}'): the base check fails closed" >&2; exit 3; }
+if [ "$base" != "$default" ] && [ "$base" != "$ALLOW_BASE" ]; then
+  echo "NOT MERGED: $repo#$pr targets '$base', not the default branch '$default'; a stacked PR squashed into a side branch is not on $default. If '$base' is meant: --allow-base $base" >&2
+  exit 22
+fi
 
 # SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
 # merged on a lane's own gate; friction row 0caf645; Flow 696adf23, Sen 2026-12-23 12:4x: EVERY merge, not only a
@@ -173,6 +197,10 @@ nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) 
   || { echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
+# why gh refused, for the refusal line: its first stderr line, control characters turned to spaces, at most 200 chars (friction
+# L844, Flow c55f3ece: a rate limit, a 404 and a bad token all read "cannot read the file list"). Still fail closed.
+lerr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the file list read (fails closed)" >&2; exit 3; }
+lerr() { local w; w=$(head -n 1 "$lerr_f" 2>/dev/null | tr -c '[:print:]' ' ' | cut -c1-200 | sed 's/ *$//'); rm -f "$lerr_f"; [ -n "${w// /}" ] && printf ': %s' "$w"; return 0; }
 if [ "$nchanged" -le 300 ]; then
   # ONE request, validated and read by one jq program (xreview #585 r1+r2). The compare endpoint lists the whole
   # diff (at most 300 files) on its first page; --paginate pages the COMMITS, and a later page carries no .files
@@ -180,22 +208,48 @@ if [ "$nchanged" -le 300 ]; then
   # not paginated. The answer must be a file array of exactly the PR's changed_files, each entry an object with a
   # non-empty string filename (and previous_filename, when present, a non-empty string); any other shape is a jq
   # error and refuses. A probe and a second read would be two answers: the one validated must be the one used.
-  files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)" >&2; exit 3; }
+  files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>"$lerr_f") \
+    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)$(lerr)" >&2; exit 3; }
 else
-  files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
-    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
+  files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>"$lerr_f") \
+    || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)$(lerr)" >&2; exit 3; }
   head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
   [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
+rm -f "$lerr_f"; unset -f lerr
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
-# Flow 343a0ea8 (a guard PR, 2026-12-25 03:24): the stamp's condition was the full suite's line at the head, and the
-# merge went first on --gated-sha alone. On a sensitive PR the gated shortcut needs that line: --gate-rc 0 --suite.
-if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$HAS_SUITE" != 1 ]; then
-  echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths, so --gated-sha alone is not enough:" >&2
-  printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
-  echo "  run the full suite at the head first, then: $0 --gated-sha $headsha --gate-rc 0 --suite \"<the full suite command>\" [--ran-on HOST] $repo $pr" >&2
-  exit 2
+# --suite none (Flow fb20a266): only a docs-only PR with no executable file has no suite to run. By name: Markdown,
+# reStructuredText or AsciiDoc anywhere, plain text and pictures under docs/. Not .txt elsewhere (requirements.txt), not
+# .svg (it can hold a script), and not skills/, agents/, commands/ or a CLAUDE.md/AGENTS.md: agents run on those. By
+# mode: from the head's tree, since a file list carries no mode; only a deleted file or a rename's old name may be absent
+# there. Names are read again for this, JSON-encoded, one per line: a newline in a name can then neither split it nor
+# forge another entry (Oracle r1 on dreamteam 815). DOCS_RE takes plain ASCII names only, so neither an escaped name nor one
+# with U+FFFD (all bytes that are not UTF-8 arrive as that, so two files can share a name; r2) is a document. Over 300 files the list has no count to hold it to: run the suite.
+DOCS_RE='^([A-Za-z0-9._ -]+/)*[A-Za-z0-9._ -]+\.(md|rst|adoc)$|^([A-Za-z0-9._ -]+/)*docs/([A-Za-z0-9._ -]+/)*[A-Za-z0-9._ -]+\.(txt|png|jpe?g|gif|webp)$'
+AGENT_RE='(^|/)(skills|agents|commands|output-styles)/|(^|/)(CLAUDE|AGENTS|SKILL)(\.local)?\.md$'
+if [[ "${SUITE,,}" =~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]; then   # "none.", "none (docs only)" and the like claim the same
+  if [ "$nchanged" -gt 300 ]; then
+    echo "NOT MERGED: $repo#$pr changes over 300 files, so --suite none cannot be checked; run the suite at the head and name it" >&2; exit 2
+  fi
+  named=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files | type) == \"array\" and (.files | length) == $nchanged and all(.files[]; (.filename | type) == \"string\") then (.files[] | (if .status == \"removed\" then \"gone\" else \"here\" end) + \" \" + (.filename | @json), (.previous_filename // empty | \"gone \" + @json)) else error(\"not $nchanged named files\") end" 2>/dev/null) && [ -n "$named" ] \
+    || { echo "NOT MERGED: cannot read the changed names of $repo#$pr at ${headsha:0:8}, so --suite none cannot be checked; name the suite that ran" >&2; exit 3; }
+  tree=$("$GH" api "repos/$repo/git/trees/$headsha?recursive=1" --jq 'if .truncated == false and (.tree | type) == "array" and all(.tree[]; (.path | type) == "string" and (.mode | type) == "string") then "tree", (.tree[] | select(.mode != "040000") | "\(.mode) \(.path | @json)") else error("not a whole tree") end' 2>/dev/null) \
+    && [ "${tree%%$'\n'*}" = tree ] \
+    || { echo "NOT MERGED: cannot read the whole git tree of $repo#$pr at ${headsha:0:8}, so --suite none cannot be checked; name the suite that ran" >&2; exit 3; }
+  notdocs=$(LC_ALL=C; while IFS= read -r f; do   # C: a range such as [a-z] is ASCII whatever the caller's locale
+      there=${f%% *}; f=${f#* }; f=${f#\"}; f=${f%\"}
+      if ! [[ "$f" =~ $DOCS_RE ]] || [[ "$f" =~ $AGENT_RE ]] || grep -qE "$SENSITIVE_RE" <<< "$f"; then printf '  %s\n' "$f"
+      else m=$(P="\"$f\"" awk '{ m = $1; sub(/^[0-9]+ /, "") } $0 == ENVIRON["P"] { print m; exit }' <<< "$tree")
+        case "$there $m" in "gone "|*" 100644") ;; "here ") printf "  %s (not in the head's tree)\n" "$f" ;; *) printf '  %s (mode %s)\n' "$f" "$m" ;; esac
+      fi
+    done <<< "$named")
+  if [ -n "$notdocs" ]; then
+    echo "NOT MERGED: --suite none is for a docs-only PR with no executable file ('$SUITE' is read as none); $repo#$pr also changes:" >&2
+    head -n 8 <<< "$notdocs" >&2
+    echo "  Run the suite at the head, then name it: --gate-rc 0 --suite \"<the full suite command>\"" >&2
+    exit 2
+  fi
+  SUITE="none (docs only)"
 fi
 # And the line counts for the head it ran on only (review of dt#799, round 2): a push after the suite moved the head, and
 # the line for the old one satisfied the rule above while CI re-gated the new one.
@@ -256,7 +310,7 @@ else
   if [ "$grc" -ne 0 ]; then
     echo "NOT MERGED: gate refused $repo#$pr" >&2
     # exit 4 = no check runs (a repo without CI, e.g. Actions out): the way through is a local gate, then --gated-sha at this head
-    [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha $repo $pr (a sensitive PR also needs --gate-rc 0 --suite \"<the full suite command>\")" >&2
+    [ "$grc" -eq 4 ] && echo "No CI on this repo: after a local gate pass (suite, red perturbation, secret scan, review), re-run: $0 --gated-sha $headsha --gate-rc 0 --suite \"<the full suite command>\" $repo $pr" >&2
     exit 1
   fi
 fi
