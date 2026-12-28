@@ -980,6 +980,23 @@ for c in $'\x1b' $'\x01'; do
   { [ "$rc" = 22 ] && [ "$(puts)" = 0 ]; } && ok "19 --cmd-file with that byte before a name: refused (22)" || bad "19 ctl cmd-file: rc=$rc puts=$(puts)"
 done
 base; run --cmd 'cat \x1bnotes.log' "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "19 negative control: an escape before a plain word is written" || bad "19 ctl clean: rc=$rc err=[$(cat "$T/err")]"
+# a colour code or a typed escape before a name (smol round 2, finding 1): pasted terminal output, printf escapes, a URL
+for p in $'\x1b[1m' $'\x1b[01;32m' '\n' '\t' '\033' '\033[1m' '\e[1m' '%20'; do
+  printf 'echo one\nprintf "a%squillhost"\n' "$p" > "$T/ctl2.txt"
+  base; run --cmd-file "$T/ctl2.txt" "the tool" "it blocked a read" "open"; rc=$?
+  { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ! grep -qi quillhost "$T/err"; } && ok "19 --cmd-file with [$(printf '%s' "$p" | od -An -c | tr -s ' ')] before a name: refused (22)" || bad "19 esc2 [$p]: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+done
+printf 'echo one\nprintf "\033[1mnotes\n\tdone %%20 ok"\n' > "$T/ctl3.txt"
+base; run --cmd-file "$T/ctl3.txt" "the tool" "it blocked a read" "open"; rc=$?; [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "19 negative control: a clean command full of escapes is written" || bad "19 esc clean: rc=$rc err=[$(cat "$T/err")]"
+# a deny-list that is a dangling link or a directory is there but broken (smol round 2, finding 2): 3, no gitleaks fallback
+mkdir -p "$T/home/.config/fax-console"
+for kind in dangling dir; do
+  rm -rf "$T/home/.config/fax-console/scrub-deny.txt"
+  if [ "$kind" = dir ]; then mkdir "$T/home/.config/fax-console/scrub-deny.txt"; else ln -s "$T/nowhere" "$T/home/.config/fax-console/scrub-deny.txt"; fi
+  rm -f "$T/fx/gl.calls"; base; STUB_SCRUB_RC=2 NOGLX="$GL/gitleaks" STUB_GL_RC=0 run "the tool" "it misfired again" "open"; rc=$?
+  { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/gl.calls" ]; } && ok "19 a deny-list that is a $kind: refused (3), no gitleaks fallback" || bad "19 list $kind: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+done
+rm -rf "$T/home/.config/fax-console"
 # --lane-names-ok covers the row, never the commit message (smol, finding 3)
 base; rm -f "$T/fx/message"; run --lane-names-ok "the ledger names lanes by design" "the quillhost tool" "it misfired" "open"; rc=$?
 { [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ -s "$T/fx/message" ] && ! grep -qi quillhost "$T/fx/message"; } && ok "19 --lane-names-ok: the row carries the name, the commit message does not" || bad "19 lnok msg: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)] err=[$(cat "$T/err")]"
