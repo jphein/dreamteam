@@ -363,16 +363,42 @@ kq() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); print(eva
 ktick
 is "katana: Squire is in the feed by name, and nobody's own session is" "$(kq '[(l["name"], l["host"]) for l in d["lanes"]]')" "[('squire', 'katana')]"
 is "katana: Squire's state is read" "$(kq '[l["state"] for l in d["lanes"]]')" "['busy']"
-is "katana: no pane line is sent" "$(kq '[l["lines"] for l in d["lanes"]]')" "[[]]"
+is "katana: no pane line is sent, and that is no error" "$(kq '[(l["lines"], l["error"]) for l in d["lanes"]]')" "[([], None)]"
 case "$(cat "$T/state/k.json")" in *PRIVATE-9c1d*|*jp-own*) bad "a desktop's pane text or own session reached fleet.json" ;; *) ok ;; esac
+# the desktop's own collector holds it before anything leaves the host, and the feed asks it to
+KD=$(python3 -I "$H/hearth_collect.py" --host katana --registered-only --map ember=squire:squire)
+case "$KD" in *PRIVATE-9c1d*|*jp-own*) bad "pane text or another session left the desktop" ;; *'"name": "squire"'*) ok ;; *) bad "the desktop's collector lists no Squire: ${KD:0:120}" ;; esac
+is "the feed asks a desktop, and only a desktop, for registered sessions only" "$(py '[h for h in F.HOSTS if "--registered-only" in " ".join(F.collect_cmd(h, {}, {}))]')" "['katana']"
 printf 'ember\t0\t0\t%%7\tbash\t800\n' > "$T/panes.list"; ktick
 is "katana: a shell with no claude below it is no lane" "$(kq 'd["lanes"]')" "[]"
 printf 'ember\t0\t0\t%%7\tbash\t999\n' > "$T/panes.list"; ktick
 is "katana: a process that is gone is no lane, and the host was read" "$(kq '(d["lanes"], d["hosts"][0]["reachable"])')" "([], True)"
+# an odd collector on katana (an edit in a synced tree): the feed itself lets only a registered agent's own values through
+cat > "$T/bin/oddkatana" <<'EOF'
+#!/bin/bash
+echo '{"host":"katana","sampled_at":"2026-12-27T21:00:00-08:00","gate":[],"errors":["ODD-77aa err"],"lanes":[
+ {"name":"squire","host":"elsewhere","pane":"ODD-77aa","model":"ODD-77aa","ctx_pct":"ODD-77aa","state":"ODD-77aa","lines":["ODD-77aa"],"redactions":"ODD-77aa","raven_last":{"at":"ODD-77aa x","from":"ODD-77aa x"},"error":"ODD-77aa"},
+ {"name":"jp-own","host":"katana","pane":"%1","state":"busy","lines":[]}, "ODD-77aa", {"name":["ODD-77aa"]}]}'
+EOF
+chmod +x "$T/bin/oddkatana"
+HEARTH_REGISTRY="$T/kreg.yaml" HEARTH_HOSTS=katana HEARTH_SSH="$T/bin/oddkatana" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/k.json"
+is "an odd collector on katana: Squire alone, on katana, unknown" "$(kq '[(l["name"], l["host"], l["state"], l["lines"], l["pane"], l["raven_last"]) for l in d["lanes"]]')" "[('squire', 'katana', 'unknown', [], None, None)]"
+is "and it is said to be in error" "$(kq '[l["error"] for l in d["lanes"]]')" "['collector error']"
+case "$(cat "$T/state/k.json")" in *ODD-77aa*|*jp-own*|*elsewhere*) bad "an odd collector's text from a desktop reached fleet.json" ;; *) ok ;; esac
 is "the feed asks katana by default" "$(python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print('katana' in F.HOSTS, 'katana' in F.GATE_HOSTS)" 2>&1 | tail -n 1)" "True False"
 # on every host a shell over claude is a lane only when the registry names the session; panes.list is put back after it
 printf 'plan-62\t0\t0\t%%3\tbash\t700\nother\t0\t0\t%%3\tbash\t700\n' > "$T/panes.list"
 is "a shell over claude counts for a mapped session only" "$(collect | python3 -I -c 'import json,sys; print([l["name"] for l in json.load(sys.stdin)["lanes"]])')" "['plan-chat']"
+# a real claude pane wins over a shell above one, wherever it stands; and claude four levels down is somebody else's
+printf 'plan-62\t0\t0\t%%4\tbash\t700\nplan-62\t0\t1\t%%3\tclaude\t9\n' > "$T/panes.list"
+is "a mapped session's own claude pane wins over a shell pane before it" "$(collect | python3 -I -c 'import json,sys; print([l["pane"] for l in json.load(sys.stdin)["lanes"]])')" "['%3']"
+for i in 900 901 902 903; do mkdir -p "$T/proc/$i/task/$i"; echo "$((i+1))" > "$T/proc/$i/task/$i/children"; echo bash > "$T/proc/$i/comm"; done
+mkdir -p "$T/proc/904"; echo claude > "$T/proc/904/comm"
+printf 'plan-62\t0\t0\t%%3\tbash\t900\n' > "$T/panes.list"
+is "claude four levels below a shell is no lane" "$(collect | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["lanes"])')" "[]"
+printf 'plan-62\t0\t0\t%%3\tbash\t901\n' > "$T/panes.list"
+is "claude three levels below it is" "$(collect | python3 -I -c 'import json,sys; print([l["name"] for l in json.load(sys.stdin)["lanes"]])')" "['plan-chat']"
 printf 'lane-g\t0\t0\t%%1\tclaude\n' > "$T/panes.list"
 
 # the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else

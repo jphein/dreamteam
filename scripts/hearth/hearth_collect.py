@@ -146,11 +146,12 @@ def lane_panes(mapped=(), registered_only=False):
         sess, win, idx, pid, cmd = parts[:5]
         if registered_only and sess not in mapped:
             continue
-        if cmd != "claude" and not VERSION.match(cmd):
+        shell = cmd != "claude" and not VERSION.match(cmd)
+        if shell:
             ppid = parts[5] if len(parts) == 6 else ""
             if not (sess in mapped and cmd in SHELLS and ppid.isdigit() and claude_below(ppid)):
                 continue
-        key = (int(win), int(idx)) if win.isdigit() and idx.isdigit() else (1 << 30, 0)
+        key = (shell,) + ((int(win), int(idx)) if win.isdigit() and idx.isdigit() else (1 << 30, 0))    # claude's own pane first
         if sess not in best or key < best[sess][0]:
             best[sess] = (key, pid)
     return {s: v[1] for s, v in best.items()}

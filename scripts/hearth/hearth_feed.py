@@ -69,6 +69,30 @@ def raven_who(r):
     return {"at": r.get("at"), "from": r.get("from")} if isinstance(r, dict) else None
 
 
+def shaped(v, rx):
+    return v if isinstance(v, str) and re.fullmatch(rx, v) else None
+
+
+def desktop_doc(host, data, info):
+    """A desktop's document, held to the promise here too, whatever the collector there sent: agents the registry has on
+    that host, each value only in its own shape, no pane line, no text of the collector's (oracle 820 K1)."""
+    lanes = []
+    for ln in data.get("lanes") if isinstance(data.get("lanes"), list) else []:
+        name = ln.get("name") if isinstance(ln, dict) else None
+        if not isinstance(name, str) or info.get(name, {}).get("host") != host:
+            continue
+        r = raven_who(ln.get("raven_last")) or {}
+        at, frm = shaped(r.get("at"), r"[0-9T:+-]{20,30}"), shaped(r.get("from"), r"[A-Za-z0-9._@-]{1,130}")
+        ctx = ln.get("ctx_pct")
+        lanes.append({"name": name, "host": host, "pane": shaped(ln.get("pane"), r"%[0-9]{1,6}"), "lines": [], "redactions": 0,
+                      "model": shaped(ln.get("model"), r"claude-[a-z]{1,12}-[0-9-]{1,8}"), "ctx_pct": ctx if type(ctx) is int else None,
+                      "state": shaped(ln.get("state"), "busy|idle|dialog|walled") or "unknown",
+                      "raven_last": {"at": at, "from": frm} if at and frm else None,
+                      "error": "collector error" if ln.get("error") or data.get("errors") else None})
+    return {"sampled_at": shaped(data.get("sampled_at"), r"[0-9T:+-]{20,30}"), "lanes": lanes, "gate": [], "errors": [],
+            "messages": data.get("messages"), "messages_error": data.get("messages_error")}
+
+
 def collect_cmd(host, info, names):
     maps = []
     for sess, aid in sorted(names.items()):
@@ -224,6 +248,7 @@ class Feed:
             except Exception as e:
                 rows, ferr = [], f"flow: {type(e).__name__}"
             got = {h: f.result() for h, f in futs.items()}
+            got = {h: (desktop_doc(h, d, info) if d is not None and h in DESKTOPS else d, e) for h, (d, e) in got.items()}
             edata, eerr = efut.result()
         out_hosts, lanes, units = [], [], {}
         for h in hosts:
