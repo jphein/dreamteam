@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for cascade.sh's per-PR local-gate pass-through: --gate-rc <pr>=0 --suite <pr>=<cmd> [--ran-on <pr>=<host>].
-# pr-merge.sh refuses --gated-sha alone on a PR that touches a sensitive path (it needs --gate-rc 0 --suite, the
+# pr-merge.sh refuses --gated-sha alone (first on a sensitive path only, since Flow fb20a266 on every PR; it needs --gate-rc 0 --suite, the
 # full-suite line), and cascade.sh always merges with --gated-sha, so before this a sensitive PR could not merge
 # through the cascade at all. The pass-through hands those flags to pr-merge.sh for the one PR they name. Without
 # them a sensitive PR still stops (fail-closed). The real pr-merge.sh runs against a fake gh; a fake gate and a fake
@@ -118,8 +118,10 @@ run --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$HEAD o/r 7 8
 
 printf 'src/app.py\n' > "$t/files"                                   # an ordinary path
 run o/r 7
-[ "$rc" = 0 ] && merged && ! posted && ok "an ordinary PR still merges without the pass-through (old behaviour)" \
-  || bad "ordinary [$rc] out=$out"
+[ "$rc" = 2 ] && ! merged && ! posted && grep -q -- "--gate-rc 7=0 --suite" <<<"$out" \
+  && ok "an ordinary PR without its line stops too (exit 2) and names the form (Flow fb20a266)" || bad "ordinary [$rc] out=$out"
+run --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$HEAD o/r 7
+[ "$rc" = 0 ] && merged && posted && ok "an ordinary PR with its line merges" || bad "ordinary with its line [$rc] out=$out"
 
 echo "── $fails failure(s)"
 [ "$fails" = 0 ]

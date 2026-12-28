@@ -49,11 +49,11 @@
 #                          the local full-suite line for ONE PR of the queue,
 #                          handed to pr-merge.sh for that PR alone (its
 #                          --gate-rc/--suite/--ran-on). pr-merge.sh refuses
-#                          --gated-sha alone on a PR that touches a sensitive
-#                          path, and the cascade always merges with --gated-sha,
-#                          so a sensitive PR merges through the cascade only with
-#                          this line; without it the cascade stops (exit 2) and
-#                          names the form. Repeat them per PR. The rc must be 0, the
+#                          --gated-sha alone on any PR (Flow fb20a266), and the
+#                          cascade always merges with --gated-sha, so every PR
+#                          needs this line; without it the cascade stops
+#                          (exit 2) and names the form. A docs-only PR may
+#                          say --suite <pr>=none. Repeat them per PR. The rc must be 0, the
 #                          suite a command (not blank), all three or none for a
 #                          PR, the PR in the queue: else exit 2 before any API
 #                          call. The suite is the caller's attestation of what it
@@ -67,7 +67,7 @@
 #   0  every PR in the queue is merged
 #   1  stopped: the next PR needs a rebase (a lane must act, or re-run --rebase)
 #   2  usage error (also: pr-merge.sh refused the call as a usage error, e.g. a
-#      sensitive PR merged without its local-gate line; or the line's --suite-sha
+#      PR without its local-gate line; or the line's --suite-sha
 #      is not the PR's head)
 #   3  stopped: a PR is not green, its merge was rejected, or it merged but --delete-branch had to keep its branch
 set -uo pipefail
@@ -244,7 +244,7 @@ for spec in "$@"; do
   # --gated-sha: this exact head was just cleared above, so pr-merge re-gates
   # only if it moved. Saves a round trip AND closes the force-push race.
   margs=(--gated-sha "$headsha")
-  # the local full-suite line for this PR alone (pr-merge.sh needs it on a sensitive PR)
+  # the local suite line for this PR alone (pr-merge.sh needs it on every PR)
   if [ -n "${LG_SUITE[$pr]+x}" ]; then
     margs+=(--gate-rc 0 --suite "${LG_SUITE[$pr]}")
     [ -n "${LG_RAN[$pr]+x}" ] && margs+=(--ran-on "${LG_RAN[$pr]}")
@@ -252,10 +252,10 @@ for spec in "$@"; do
   [ "$DELETE" -eq 1 ] && margs+=(--delete-branch)
   mrc=0; bash "$MERGE" "${margs[@]}" "$repo" "$pr" || mrc=$?
   if [ "$mrc" -eq 2 ]; then
-    # pr-merge.sh refused the call itself: on a sensitive PR, --gated-sha without the full-suite line
+    # pr-merge.sh refused the call itself: --gated-sha without the suite line
     echo "  CASCADE STOPPED at $repo#$pr: pr-merge.sh refused the call (exit 2)."
     [ -n "${LG_SUITE[$pr]+x}" ] \
-      || echo "  If it touches a sensitive path, run the full suite at ${headsha:0:8}, then re-run with: --gate-rc $pr=0 --suite \"$pr=<the full suite command>\" --suite-sha $pr=$headsha [--ran-on $pr=HOST]"
+      || echo "  Run the full suite at ${headsha:0:8}, then re-run with: --gate-rc $pr=0 --suite \"$pr=<the full suite command>\" --suite-sha $pr=$headsha [--ran-on $pr=HOST]"
     exit 2
   elif [ "$mrc" -eq 5 ]; then   # merged; a PR stacked on its branch could not be retargeted, so the branch was kept
     echo "  CASCADE STOPPED: $repo#$pr merged, but its branch was kept (see above). Fix that, then re-run."
