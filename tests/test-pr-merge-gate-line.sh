@@ -79,7 +79,7 @@ for m in 100755 120000; do
     '[{"filename":"docs/a.md\nb.md"}]' '[{"mode":"100644","path":"b.md"},{"mode":"100644","path":"docs/a.md"},{"mode":"'$m'","path":"docs/a.md\nb.md"}]'
 done
 refusedj "a tree name that forges the line of an executable" 'docs/x.md (mode 100755)' \
-  '[{"filename":"docs/x.md"}]' '[{"mode":"100644","path":"a.md\n100644 docs/x.md"},{"mode":"100644","path":"a.md\n100644 \"docs/x.md\""},{"mode":"100755","path":"docs/x.md"}]'
+  '[{"filename":"docs/x.md"}]' '[{"mode":"100644","path":"a.md\n100644 docs/x.md"},{"mode":"100644","path":"a.md\n100644 \"docs/x.md"},{"mode":"100755","path":"docs/x.md"}]'
 refusedj "a changed document the head's tree does not list" "docs/x.md (not in the head's tree)" \
   '[{"filename":"docs/x.md","status":"modified"}]' '[{"mode":"100644","path":"README.md"}]'
 jq -n '{files: [range(301) | {filename: "docs/n\(.).md"}]}' > "$t/compare.json"; jq '{truncated: false, tree: [.files[] | {mode: "100644", path: .filename}]}' "$t/compare.json" > "$t/tree.json"; none
