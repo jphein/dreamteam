@@ -43,7 +43,7 @@ S="$T/s"
 small() {
   mk "$S"
   stub "$S" test-alpha 0 'bash "$(dirname "$0")/test-klife.sh" >/dev/null'
-  stub "$S" test-beta 0 'ALL="test-mu test-nosuch"   # names test-mu without .sh, as test-compact-guard-hermetic.sh does'
+  stub "$S" test-beta 0 'ALL="test-mu test-nosuch"   # names test-mu without .sh, as the guard-hermetic suite does (its own name left out here: that suite counts every test file naming the guard)'
   stub "$S" test-delta 0
   stub "$S" test-klife 0 '# then tests/test-zeta.sh'
   stub "$S" test-mu 0 ': test-omega.sh'
@@ -119,7 +119,14 @@ for t in "$R"/tests/test-*.sh; do
   stub "$F" "$b" 0 "$(grep -ohE 'test-[a-z0-9-]*[a-z0-9]' -- "$t" | sort -u | sed 's/^/# /')"
 done
 all=$(printf '%s\n' $all | LC_ALL=C sort | tr '\n' ' ')
-[ "$n" -gt 100 ] && ok "control: $n real suites stubbed" || bad "control: only $n real suites found under $R/tests"
+# a range ticket's copy has its other suites deleted from a git checkout: the count is the tracked one there, so a
+# trimmed copy is said and skipped, never read as a broken glob; a tree with no git, or no deletions, keeps the bound
+tracked=$(git -C "$R" ls-files -- 'tests/test-*.sh' 2>/dev/null | wc -l)
+if [ "$tracked" -gt 100 ] && [ "$n" -lt "$tracked" ]; then
+  echo "SKIP: control: a trimmed copy, $n of $tracked tracked suites present under $R/tests (a range ticket)"
+else
+  [ "$n" -gt 100 ] && ok "control: $n real suites stubbed" || bad "control: only $n real suites found under $R/tests"
+fi
 union=""; sumk=0; counts=""
 for r in a-g h-k l-m n-r s-s t-z; do
   run "$F" "$T/r" "$r"
