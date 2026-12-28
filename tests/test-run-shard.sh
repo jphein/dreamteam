@@ -127,5 +127,22 @@ union=$(printf '%s\n' $union | LC_ALL=C sort -u | tr '\n' ' ')
 [ "$union" = "$all" ] && [ "$sumk" = "$n" ] && ok "the six ranges keep all $n suites, each once (kept+carried:$counts)" \
   || bad "the six ranges keep $sumk (union $(wc -w <<<"$union")) of $n suites; missing: $(comm -13 <(tr ' ' '\n' <<<"$union") <(tr ' ' '\n' <<<"$all") | tr '\n' ' ')"
 
+# ── 4. RUN_SHARD never reaches the suites (gate dt802g 15:49: test-self-audit.sh runs a copied run.sh on its own probe
+# suite in a temp root with no split-suites.sh; RUN_SHARD=s-s leaked into it, the nested run.sh sharded, found no list and
+# ran nothing: 5 FAIL). A kept suite sees RUN_SHARD unset, and a suite that runs a copied run.sh runs that run's probe ──
+L="$T/l"; mk "$L"
+stub "$L" test-leak 0 'echo "SAW RUN_SHARD=${RUN_SHARD-unset}"'
+stub "$L" test-lnest 0 'n=$(mktemp -d) || exit 9; mkdir -p "$n/tests"; cp "$(dirname "$0")/run.sh" "$n/tests/run.sh"' \
+  'printf "echo RAN-PROBE\n" > "$n/tests/test-probe.sh"; (cd "$n" && bash tests/run.sh) > "$n/out" 2>&1; r=$?' \
+  'echo "NESTED rc=$r probe=$(grep -c "^RAN-PROBE$" "$n/out")"; rm -rf -- "$n"'
+stub "$L" test-other 0
+run "$L" "$T/leak" l
+[ "$(cat "$T/leak.rc")" = 0 ] && ok "l: rc 0" || bad "l: rc $(cat "$T/leak.rc") ($(last "$T/leak"))"
+grep -qx 'SAW RUN_SHARD=unset' "$T/leak.out" && ok "l: a kept suite sees RUN_SHARD unset" \
+  || bad "l: RUN_SHARD reached the suite: '$(grep -a '^SAW' "$T/leak.out")'"
+grep -qx 'NESTED rc=0 probe=1' "$T/leak.out" && ok "l: a suite's own copied run.sh runs its probe suite (not sharded)" \
+  || bad "l: nested run.sh: '$(grep -a '^NESTED' "$T/leak.out")'"
+grep -q '^RAN test-other.sh$' "$T/leak.out" && bad "l: test-other.sh ran outside the shard" || ok "l: the shard still holds (test-other.sh not run)"
+
 echo "test-run-shard: $pass passed, $fail failed"
 [ "$fail" = 0 ]
