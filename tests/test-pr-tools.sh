@@ -104,7 +104,7 @@ checks() { # checks <sha> <name@conclusion@status> …
 }
 pull() { # pull <pr> <sha> <draft> <state> <merged> <branch> <base>
   fixture "GET_repos_o_r_pulls_$1" <<JSON
-{"number":$1,"title":"a change","head":{"sha":"$2","ref":"$6"},"base":{"ref":"$7"},
+{"number":$1,"title":"a change","head":{"sha":"$2","ref":"$6"},"base":{"ref":"$7","repo":{"default_branch":"main"}},
  "draft":$3,"state":"$4","merged":$5,"changed_files":1}
 JSON
   # pr-merge.sh's Sen-stamp gate (#457) reads the PR's file list by head sha: one ordinary file, no sensitive path, so
@@ -485,7 +485,7 @@ else fail "stacked PRs not named — $(why)"; fi
 # the merged PR's own base, not a literal main
 pull 30 "$SHA41" false open false feat/stack release; stacked; moved 31 release; moved 32 release
 fixture GET_repos_o_r_commits_release <<< '{"sha":"9999abcd0000"}'
-stackrun
+stackrun --allow-base release   # not the default branch, so it must be named (exit 22 without)
 if [ "$RC" -eq 0 ] && grep -q '^PATCH repos/o/r/pulls/31 base=release$' "$TMP/calls.log" && grep -q "$DEL" "$TMP/calls.log"; then
   pass "stacked PRs: the new base is the merged PR's base (release), not always main"
 else fail "stacked on a release merge — $(why)"; fi
