@@ -120,7 +120,9 @@ for t in "$DIR"/test-*.sh; do
   st="$PRIV/tmp${pad:-/p}/$name"
   # owner-only whatever the caller's umask: ssh-mux refuses a base with a group- or other-writable dir above it
   ( umask 077 && mkdir -p "$st" ) || { echo "run.sh: cannot create $st; no suite run"; exit 1; }
-  src=0; env -u TMUX DREAMTEAM_RUN_SUITE="$name" TMPDIR="$st" TMP="$st" TEMP="$st" bash "$t" || src=$?
+  # RUN_SHARD is this run's alone, read once above: a suite that runs a run.sh of its own (test-self-audit.sh runs a copy
+  # on its probe suite) must not shard it (gate dt802g 2026-12-27 15:49: under s-s that copy ran nothing, 5 FAIL)
+  src=0; env -u TMUX -u RUN_SHARD DREAMTEAM_RUN_SUITE="$name" TMPDIR="$st" TMP="$st" TEMP="$st" bash "$t" || src=$?
   why=""; [ "$src" -eq 0 ] || why="exit $src"
   left=$(find "$st" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | LC_ALL=C sort)
   if [ -n "$left" ]; then
