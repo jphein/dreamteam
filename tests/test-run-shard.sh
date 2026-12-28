@@ -2,8 +2,11 @@
 # tests/run.sh RUN_SHARD=<range> (Flow 7ce588ae): a full-suite gate is cut into tickets of at most 90 minutes, one per
 # range of first letters after "test-". With RUN_SHARD set, run.sh runs only the suites scripts/split-suites.sh keeps
 # for that range (tests/test-[RANGE]*.sh) plus every suite those name, down the chain (carried); it deletes nothing; it
-# keeps the summary line self-audit.sh parses; and it says on stderr "run.sh: shard RANGE: kept N, carried M, skipped K".
-# A bad RANGE exits 1 with no suite run. RUN_SHARD unset runs every suite, as before.
+# says on stderr "run.sh: shard RANGE: kept N, carried M, skipped K"; and its last line is the shard's own, never the full
+# gate's (Oracle r1 on dreamteam#802, comment 8134369620): "SHARD RANGE PASS (n/n of T suites)" or
+# "SHARD RANGE FAILED: k/n of T suites — names", T being every suite in the tree. Only scripts/shard-cover.sh prints the
+# full gate's "ALL SUITES PASS (T/T)", and only when the shard lines it is given keep every suite exactly once.
+# A bad RANGE (checked in the C locale) exits 1 with no suite run. RUN_SHARD unset runs every suite, as before.
 # Every run here is of the REAL tests/run.sh and scripts/split-suites.sh, copied into a fixture tree of stub suites that
 # only print "RAN <name>" (so no real suite runs): first a small tree with a chain of callers, then a tree with one stub
 # per REAL suite carrying the names that suite's text holds, which proves the six gate ranges a-g h-k l-m n-r s-s t-z
@@ -59,7 +62,8 @@ run "$S" "$T/q" q
 [ "$(cat "$T/q.rc")" = 0 ] && ok "q: rc 0" || bad "q: rc $(cat "$T/q.rc")"
 got=$(ran "$T/q")
 [ "$got" = "test-quux.sh " ] && ok "q: only test-quux.sh runs" || bad "q: ran '$got' (want test-quux.sh only)"
-[ "$(last "$T/q")" = "ALL SUITES PASS (1/1)" ] && ok "q: summary ALL SUITES PASS (1/1)" || bad "q: summary '$(last "$T/q")'"
+[ "$(last "$T/q")" = "SHARD q PASS (1/1 of 8 suites)" ] && ok "q: summary SHARD q PASS (1/1 of 8 suites)" || bad "q: summary '$(last "$T/q")'"
+grep -q '^ALL SUITES PASS' "$T/q.out" && bad "q: a shard printed the full gate's line" || ok "q: no full-gate line from a shard"
 grep -qxF 'run.sh: shard q: kept 1, carried 0, skipped 7' "$T/q.err" && ok "q: shard line kept 1, carried 0, skipped 7" \
   || bad "q: shard line missing or wrong: '$(head -c 300 "$T/q.err")'"
 
@@ -74,12 +78,13 @@ grep -qxF 'run.sh: shard a-g: kept 3, carried 4, skipped 1' "$T/ag.err" && ok "a
 left=$(find "$S/tests" -maxdepth 1 -name 'test-*.sh' -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')
 [ "$(wc -w <<<"$left")" = 8 ] && ok "a shard run deletes no suite" || bad "a shard run deleted a suite: $left"
 
-# a failing suite in a shard: the FAILED line self-audit.sh parses, counted over the shard's suites only
+# a failing suite in a shard: the shard's FAILED line, counted over the shard's suites, out of every suite in the tree
 stub "$S" test-quux 3
 run "$S" "$T/qf" q
 [ "$(cat "$T/qf.rc")" = 1 ] && ok "q failing: rc 1" || bad "q failing: rc $(cat "$T/qf.rc")"
-[ "$(last "$T/qf")" = "FAILED: 1/1 suites — test-quux.sh" ] && ok "q failing: summary FAILED: 1/1 suites — test-quux.sh" \
+[ "$(last "$T/qf")" = "SHARD q FAILED: 1/1 of 8 suites — test-quux.sh" ] && ok "q failing: summary SHARD q FAILED: 1/1 of 8 suites — test-quux.sh" \
   || bad "q failing: summary '$(last "$T/qf")'"
+grep -q '^FAILED: ' "$T/qf.out" && bad "q failing: a shard printed the full gate's FAILED line" || ok "q failing: no full-gate FAILED line from a shard"
 
 # ── 2. a bad range exits 1 and runs no suite ─────────────────────────────────────────────────────────────────────
 small
@@ -90,6 +95,19 @@ for r in '' A a- -a ab a-gz 'a-g]' '*' 'a g' 'g-a'; do
   if [ "$rc" = 1 ] && [ -z "$got" ] && ! grep -q '━━━' "$T/bad.out" && grep -q "RUN_SHARD must be" "$T/bad.out"; then ok "bad range '$r': rc 1, refused by name, no suite run"
   else bad "bad range '$r': rc $rc, ran '$got'"; fi
 done
+# the check runs in the C locale: in en_US.UTF-8 bash's [a-z] matches é (Oracle r1 note 4), so é was let through to
+# split-suites.sh and failed later as "no test suites found" instead of by name
+if LC_ALL=en_US.UTF-8 bash -c '[[ é =~ ^[a-z]$ ]]' 2>/dev/null; then
+  (cd "$S" && LC_ALL=en_US.UTF-8 RUN_SHARD=é bash tests/run.sh) >"$T/bad.out" 2>"$T/bad.err"; rc=$?
+  [ "$rc" = 1 ] && [ -z "$(ran "$T/bad")" ] && grep -q "RUN_SHARD must be" "$T/bad.out" \
+    && ok "bad range 'é' in en_US.UTF-8: rc 1, refused by name, no suite run" || bad "bad range 'é' in en_US.UTF-8: rc $rc, out '$(head -c 200 "$T/bad.out")'"
+else echo "SKIP: no en_US.UTF-8 locale on this host, where [a-z] matches é (the C-locale range check is untested here)"; fi
+# listed vs counted: a split-suites.sh whose list and count disagree runs no suite (a stub that lists 1 and counts 2)
+mk "$T/lc"; stub "$T/lc" test-quux 0; stub "$T/lc" test-qbert 0
+printf '%s\n' '#!/usr/bin/env bash' 'echo "$1/tests/test-quux.sh"' 'echo "split-suites: range $2: kept 2, carried 0, dropped 0" >&2' > "$T/lc/scripts/split-suites.sh"
+run "$T/lc" "$T/lcr" q
+[ "$(cat "$T/lcr.rc")" = 1 ] && [ -z "$(ran "$T/lcr")" ] && grep -qF "split-suites.sh listed 1 suites but counted 2; no suite run" "$T/lcr.out" \
+  && ok "listed 1 vs counted 2: rc 1, said, no suite run" || bad "listed vs counted: rc $(cat "$T/lcr.rc"), ran '$(ran "$T/lcr")', out '$(head -c 200 "$T/lcr.out")'"
 
 # ── 3. the six gate ranges over the REAL suites: each suite kept by exactly one range; carried ones may repeat ──────
 F="$T/f"; mk "$F"; all=""; n=0
@@ -117,7 +135,8 @@ for r in a-g h-k l-m n-r s-s t-z; do
   grep -qxF "run.sh: shard $r: kept $nk, carried $nc, skipped $((n - ns))" "$T/r.err" \
     && ok "range $r: shard line kept $nk, carried $nc, skipped $((n - ns))" \
     || bad "range $r: shard line missing or wrong (want kept $nk, carried $nc, skipped $((n - ns))): '$(head -c 300 "$T/r.err")'"
-  [ "$(last "$T/r")" = "ALL SUITES PASS ($ns/$ns)" ] && ok "range $r: summary ALL SUITES PASS ($ns/$ns)" || bad "range $r: summary '$(last "$T/r")'"
+  [ "$(last "$T/r")" = "SHARD $r PASS ($ns/$ns of $n suites)" ] && ok "range $r: summary SHARD $r PASS ($ns/$ns of $n suites)" || bad "range $r: summary '$(last "$T/r")'"
+  cp "$T/r.out" "$T/cover-$r.log"
   # a suite kept here and already kept by an earlier range is kept twice
   dup=""; for s in $k; do case " $union " in *" $s "*) dup="$dup $s" ;; esac; done
   [ -z "$dup" ] && ok "range $r: keeps no suite an earlier range kept" || bad "range $r: kept again:$dup"
@@ -126,6 +145,38 @@ done
 union=$(printf '%s\n' $union | LC_ALL=C sort -u | tr '\n' ' ')
 [ "$union" = "$all" ] && [ "$sumk" = "$n" ] && ok "the six ranges keep all $n suites, each once (kept+carried:$counts)" \
   || bad "the six ranges keep $sumk (union $(wc -w <<<"$union")) of $n suites; missing: $(comm -13 <(tr ' ' '\n' <<<"$union") <(tr ' ' '\n' <<<"$all") | tr '\n' ' ')"
+
+# ── 3b. scripts/shard-cover.sh: the full gate's line only from shard lines that keep every suite exactly once ──────
+cover() { # cover <out-prefix> <root> <log>...: shard-cover.sh over those logs; stdout+stderr, rc
+  local p=$1; shift; bash "$R/scripts/shard-cover.sh" --root "$@" >"$p.out" 2>&1; echo $? >"$p.rc"
+}
+lg="$T/cover-a-g.log $T/cover-h-k.log $T/cover-l-m.log $T/cover-n-r.log $T/cover-s-s.log $T/cover-t-z.log"
+# shellcheck disable=SC2086  # a list of log paths
+cover "$T/cv" "$F" $lg
+[ "$(cat "$T/cv.rc")" = 0 ] && [ "$(last "$T/cv")" = "ALL SUITES PASS ($n/$n)" ] \
+  && ok "cover: the six shard logs of the real-suite tree give ALL SUITES PASS ($n/$n)" || bad "cover six: rc $(cat "$T/cv.rc"), '$(tail -c 300 "$T/cv.out")'"
+# shellcheck disable=SC2086
+cover "$T/cvm" "$F" $(sed 's# [^ ]*cover-s-s.log##' <<<"$lg")
+[ "$(cat "$T/cvm.rc")" = 1 ] && ! grep -q '^ALL SUITES PASS' "$T/cvm.out" && grep -q 'not kept by any shard' "$T/cvm.out" && grep -q 'test-self-audit.sh' "$T/cvm.out" \
+  && ok "cover: a missing shard (s-s): rc 1, the unkept suites named, no full-gate line" || bad "cover missing: rc $(cat "$T/cvm.rc"), '$(tail -c 300 "$T/cvm.out")'"
+# shellcheck disable=SC2086
+cover "$T/cvd" "$F" $lg "$T/cover-l-m.log"
+[ "$(cat "$T/cvd.rc")" = 1 ] && ! grep -q '^ALL SUITES PASS' "$T/cvd.out" && grep -q 'kept by more than one shard' "$T/cvd.out" \
+  && ok "cover: a duplicated shard (l-m twice): rc 1, said, no full-gate line" || bad "cover duplicate: rc $(cat "$T/cvd.rc"), '$(tail -c 300 "$T/cvd.out")'"
+# small tree: a failing shard gives the full gate's FAILED line; a full run's log or another tree's shard is refused
+small; stub "$S" test-quux 3
+for r in a-g h-m n-z; do run "$S" "$T/sc-$r" "$r"; done
+cover "$T/cvf" "$S" "$T/sc-a-g.out" "$T/sc-h-m.out" "$T/sc-n-z.out"
+[ "$(cat "$T/cvf.rc")" = 1 ] && [ "$(last "$T/cvf")" = "FAILED: 1/8 suites — test-quux.sh" ] \
+  && ok "cover: a failing shard (n-z): FAILED: 1/8 suites — test-quux.sh" || bad "cover failing: rc $(cat "$T/cvf.rc"), '$(tail -c 300 "$T/cvf.out")'"
+run "$S" "$T/sc-full" -
+cover "$T/cvx" "$S" "$T/sc-a-g.out" "$T/sc-h-m.out" "$T/sc-full.out"
+[ "$(cat "$T/cvx.rc")" = 1 ] && ! grep -q '^ALL SUITES PASS' "$T/cvx.out" && grep -q 'no shard line' "$T/cvx.out" \
+  && ok "cover: a log with no shard line (a full run's) is refused" || bad "cover full-run log: rc $(cat "$T/cvx.rc"), '$(tail -c 300 "$T/cvx.out")'"
+stub "$S" test-extra 0
+cover "$T/cvt" "$S" "$T/sc-a-g.out" "$T/sc-h-m.out" "$T/sc-n-z.out"
+[ "$(cat "$T/cvt.rc")" = 1 ] && ! grep -qE '^(ALL SUITES PASS|FAILED: )' "$T/cvt.out" && grep -q 'of 8 suites; this tree has 9' "$T/cvt.out" \
+  && ok "cover: shard lines of a tree with another suite count are refused" || bad "cover other tree: rc $(cat "$T/cvt.rc"), '$(tail -c 300 "$T/cvt.out")'"
 
 # ── 4. RUN_SHARD never reaches the suites (gate dt802g 15:49: test-self-audit.sh runs a copied run.sh on its own probe
 # suite in a temp root with no split-suites.sh; RUN_SHARD=s-s leaked into it, the nested run.sh sharded, found no list and
