@@ -181,6 +181,9 @@ rm -f -- "$(printf '%s\n' "$out" | sed -n -E 's/.*output kept at ([^ ]+).*/\1/p'
 printf 'printf "FAILED: 1/1 suites \\342\\200\\224 ev\\033[31mil \\302\\233x\\n"\nexit 1\n' > "$T/s9.sh"
 out=$(hrt --summary "$T/logs/9.log" -- bash "$T/s9.sh" 2>/dev/null)
 case "$out" in *$'\e'*|*$'\302\233'*) bad "a control byte (C0 or C1) in the counts reached the line" ;; *"suites FAILED 1/1"*) ok "the counts are cleaned" ;; *) bad "counts clean [$out]" ;; esac
+printf 'printf "SHARD s-s FAILED: 1/2 of 9 suites \\342\\200\\224 ev\\033[31mil \\302\\233x\\n"\nexit 1\n' > "$T/s13.sh"
+out=$(hrt --summary "$T/logs/13.log" -- bash "$T/s13.sh" 2>/dev/null)
+case "$out" in *$'\e'*|*$'\302\233'*) bad "a control byte (C0 or C1) in a shard's counts reached the line" ;; *"shard s-s: FAILED 1/2"*": ev?[31mil ??x"*) ok "a shard's counts are cleaned" ;; *) bad "shard counts clean [$out]" ;; esac
 # a log whose last block lost its end line (an append cut short) is not read as a run
 printf 'heavy-run: --summary run who=x started t id 0123456789abcdef\nFAIL: half\n' > "$T/logs/cut.log"
 bash "$S" --failed "$T/logs/cut.log" > /dev/null 2>"$T/err"; rc=$?
