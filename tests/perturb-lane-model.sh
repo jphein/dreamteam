@@ -6,6 +6,7 @@
 # launch: section 9 of tests/test-lane-registry.sh on that suite's own harness · check: tests/test-lane-model-check.sh
 # The last line is "problems=<n>"; exit 0 only when n is 0.
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; J=4
 [ "${1:-}" = -j ] && [[ "${2:-}" =~ ^[1-9][0-9]?$ ]] && J=$2
 W=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/perturb-lane-model.XXXXXX") || exit 2
@@ -81,8 +82,8 @@ one() {
   timeout 300 bash "$t" > "$d/out" 2>&1; rc=$?
   case "$n:$rc" in
     control-*:0) echo "GREEN: $n ($(grep -c '^PASS' "$d/out") checks)" ;;
-    control-*)   echo "PROBLEM: $n is red (rc $rc): $(grep '^FAIL' "$d/out" | head -n 1)" ;;
-    *:1) if grep -q '^FAIL' "$d/out"; then echo "RED: $n: $(grep -c '^FAIL' "$d/out") checks, first: $(grep '^FAIL' "$d/out" | head -n 1 | cut -c7-130)"; else echo "PROBLEM: $n: rc 1 without a FAIL line"; fi ;;
+    control-*)   echo "PROBLEM: $n is red (rc $rc): $(grep '^FAIL' "$d/out" | sed -n 1p)" ;;
+    *:1) if grep -q '^FAIL' "$d/out"; then echo "RED: $n: $(grep -c '^FAIL' "$d/out") checks, first: $(grep '^FAIL' "$d/out" | sed -n 1p | cut -c7-130)"; else echo "PROBLEM: $n: rc 1 without a FAIL line"; fi ;;
     *) echo "PROBLEM: $n: the suite ended $rc" ;;
   esac
   rm -rf -- "${d:?}"
