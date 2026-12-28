@@ -16,6 +16,8 @@ unset TMUX COMPACT_LOG_MAX
 # The HANDOFF rotation compact-guard.sh launches on PreCompact: a fixture host (its overlay never exists, so the shipped
 # config's empty lane list applies), a temp lane registry and a temp log; never this host's overlay or real state
 # (tests/test-compact-guard-hermetic.sh runs this suite standalone on a lane host's shape to prove it).
+# an empty teams dir: the roster line in stdout read this host's live teams, which could change between the two hooks compared
+export DREAMTEAM_TEAMS_DIR="$TMP/teams"
 export DREAMTEAM_HOST=dreamteam-test DREAMTEAM_LANE_REGISTRY="$TMP/lane-registry" DREAMTEAM_HANDOFF_ROTATE_LOG="$TMP/handoff-rotation.log"
 # and no seam inherited from the caller reaches it (xreview #556 r1 item 7): a config, a registry log, the tests-only pauses and trace
 export DREAMTEAM_LANE_REGISTRY_LOG="$TMP/lane-registry.log"; unset DREAMTEAM_CONFIG DREAMTEAM_HANDOFF_ROTATE_PAUSE DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT DREAMTEAM_HANDOFF_ROTATE_TRACE
@@ -29,13 +31,16 @@ pre() { jq -cn --arg sid "$1" --arg cwd "$2" --arg tr "${3:-auto}" \
 run() { local t0=$SECONDS
   printf '%s' "$1" | bash "$CG" >"$TMP/out" 2>"$TMP/err"; RC=$?; SECS=$((SECONDS - t0))
   OUT="$(cat "$TMP/out")"; ERR="$(cat "$TMP/err")"
-  printf '%s' "$1" | bash "$TMP/cg-base.sh" >"$TMP/base" 2>/dev/null; }
+  t0=$SECONDS; printf '%s' "$1" | bash "$TMP/cg-base.sh" >"$TMP/base" 2>/dev/null; BASE_S=$((SECONDS - t0)); }
+# within <s>: the hook took at most <s> seconds, plus twice what the hook without the logger took just after (0 at rest;
+# seconds on a loaded host, where 8 s read as a hang, 2026-12-27)
+within() { [ "$SECS" -le $(($1 + 2 * BASE_S)) ]; }
 same() { cmp -s "$TMP/out" "$TMP/base" && [ -s "$TMP/out" ]; }          # byte for byte, trailing newlines too
 errn() { wc -l < "$TMP/err" | tr -d ' '; }
 
 # 1. one line with exactly the seven fields; stdout byte for byte main's
 run "$(pre 7c1e-sid /home/jp/srv/plan.realm.watch manual)"
-[ "$RC" = 0 ] && same && ok "exit 0, stdout identical to main's hook" || bad "rc $RC or stdout differs: [$OUT] vs [$BASE]"
+[ "$RC" = 0 ] && same && ok "exit 0, stdout identical to main's hook" || bad "rc $RC or stdout differs: [$OUT] vs [$(cat "$TMP/base")]"
 [ "$(errn)" = 0 ] && ok "nothing on stderr when it works" || bad "stderr: $ERR"
 [ "$(wc -l < "$LOG" 2>/dev/null)" = 1 ] && ok "one line" || bad "lines: $(cat "$LOG" 2>&1)"
 L="$(tail -1 "$LOG")"
@@ -68,13 +73,13 @@ rmdir "$LOG"
 # 5. the log path is a FIFO with no reader: no hang
 mkfifo "$LOG"
 run "$(pre s3 /tmp/f)"
-[ "$RC" = 0 ] && same && [ "$SECS" -le 6 ] && ok "log is a FIFO: no hang ($SECS s), same stdout" || bad "fifo: rc $RC secs $SECS"
+[ "$RC" = 0 ] && same && within 6 && ok "log is a FIFO: no hang ($SECS s), same stdout" || bad "fifo: rc $RC secs $SECS base $BASE_S"
 rm -f "$LOG"
 
 # 6. the lock path is a FIFO (the open blocks): the 3 s deadline ends it
 rm -f "$LOG.lock"; mkfifo "$LOG.lock"
 run "$(pre s4 /tmp/g)"
-[ "$RC" = 0 ] && same && [ "$SECS" -le 7 ] && ok "lock open blocks: deadline ends it ($SECS s)" || bad "lock fifo: rc $RC secs $SECS"
+[ "$RC" = 0 ] && same && within 7 && ok "lock open blocks: deadline ends it ($SECS s)" || bad "lock fifo: rc $RC secs $SECS base $BASE_S"
 [ "$(errn)" = 1 ] && grep -q "didn't finish" <<< "$ERR" && ok "deadline: one stderr line" || bad "deadline stderr: $ERR"
 rm -f "$LOG.lock"; mv "$LOG.keep" "$LOG"
 
@@ -153,7 +158,7 @@ ls "$TMP/st" | grep -q -e 'jsonl\.[A-Za-z0-9]\{6\}$' -e 'jsonl\.trim' && bad "TE
 # 13. the delay seam is inert outside tests
 : > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
 t0=$SECONDS; printf '%s' "$(pre s13 /tmp/d)" | env -u DREAMTEAM_TEST COMPACT_LOG_MAX=10 COMPACT_LOG_TEST_DELAY=5 DREAMTEAM_STATE="$TMP/st" bash "$ROOT/scripts/compaction-log.sh" >/dev/null 2>&1
-[ $((SECONDS - t0)) -le 2 ] && [ "$(wc -l < "$LOG")" = 10 ] && ok "delay ignored without DREAMTEAM_TEST" || bad "delay seam live outside tests: $((SECONDS - t0)) s"
+[ $((SECONDS - t0)) -lt 5 ] && [ "$(wc -l < "$LOG")" = 10 ] && ok "delay ignored without DREAMTEAM_TEST" || bad "delay seam live outside tests: $((SECONDS - t0)) s"
 
 # 14. a KILL's leftover trim file is cleared by the next trim
 : > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done; echo stale > "$LOG.trim.Ab12Cd"
