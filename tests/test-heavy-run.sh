@@ -1145,6 +1145,11 @@ rm -f "$Q"/* 2>/dev/null
 # with the en_US waiter's own 20 digits and a pid and start that byte order puts first and en_US puts after (about one
 # waiter pid in three has such a partner here, so the waiter is relaunched until one does). The en_US waiter must count
 # it ahead and not take the free slot (exit 75 at its deadline), and --queue in en_US must list it first.
+# The planted ticket appears AFTER the waiter queued, so the waiter is first in line until its next look: it waits on the
+# lock with a 5 s poll, the ticket is planted while it blocks there, and the holder ends at once. (A 5x run at a low load
+# failed 2 of 5 this way: the waiter took the slot inside a flock it began before the plant.) A partner exists only when
+# the waiter's pid has a live prefix pid with the right start digits, and pids of one burst share their leading digits,
+# so between tries the test spends 1100 pids to move on to other leading digits.
 if ! locale -a 2>/dev/null | grep -qix 'en_us\.utf-\{0,1\}8'; then echo "SKIP: 20v needs the en_US.UTF-8 locale"
 else
   rm -f "$H"
@@ -1152,7 +1157,7 @@ else
   waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20v: holder never appeared"
   f=""; W1=""
   for try in $(seq 1 15); do
-    LC_ALL=en_US.UTF-8 bash "$S" --wait 8 --who v-en -- touch "$T/ran20v" 2>/dev/null & W1=$!
+    HEAVY_RUN_POLL=5 LC_ALL=en_US.UTF-8 bash "$S" --wait 12 --who v-en -- touch "$T/ran20v" 2> "$T/e20v" & W1=$!
     waitfor "grep -qs '^who=v-en ' '$Q'/*" || { bad "20v: the en_US waiter never queued"; break; }
     me=$(grep -ls '^who=v-en ' "$Q"/*); me=${me##*/}
     f=$(python3 -I -c '
@@ -1170,9 +1175,13 @@ for p in sorted(int(x) for x in os.listdir("/proc") if x.isdigit()):
             print(c); sys.exit(0)' "$me" 2>/dev/null)
     [ -z "$f" ] || break
     kill "$W1" 2>/dev/null; wait "$W1" 2>/dev/null; rm -f "$Q/$me"; W1=""
+    for i in $(seq 1 1100); do /bin/true; done   # other leading digits for the next waiter's pid
   done
   if [ -z "$f" ]; then echo "SKIP: 20v found no live process whose ticket orders differently in C and en_US (15 waiters)"
   else
+    pp=${f#*.}; pp=${pp%%.*}; pc=$(cat "/proc/$pp/comm" 2>/dev/null)
+    waitfor "grep -q 'waiting up to' '$T/e20v'" || bad "20v: the en_US waiter never said it waits"
+    sleep 0.5   # it now blocks on the lock (its 5 s poll), first in line by the look before this plant
     printf 'who=v-c class=heavy since=%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$Q/$f"
     j=$(LC_ALL=en_US.UTF-8 bash "$S" --queue --json 2>&1)
     printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["v-c", "v-en"], q' 2>/dev/null \
@@ -1180,7 +1189,7 @@ for p in sorted(int(x) for x in os.listdir("/proc") if x.isdigit()):
     touch "$T/rel20v"; wait $BG 2>/dev/null; BG=""
     wait "$W1"; rc=$?
     [ $rc -eq 75 ] && [ ! -e "$T/ran20v" ] && ok "a waiter in en_US.UTF-8 counts a byte-order-earlier tie ahead and leaves the slot to it" \
-      || bad "20v: the en_US waiter took the slot (rc $rc; $f vs $me)"
+      || bad "20v: the en_US waiter took the slot (rc $rc; $f ($pc, alive after: $([ -r "/proc/$pp/stat" ] && echo yes || echo no)) vs $me; its lines: $(tr '\n' '|' < "$T/e20v" | cut -c1-300))"
   fi
   [ -z "$BG" ] || { touch "$T/rel20v"; wait $BG 2>/dev/null; BG=""; }
   rm -f "$Q"/* 2>/dev/null
