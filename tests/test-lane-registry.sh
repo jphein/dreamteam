@@ -30,7 +30,8 @@ box() { local a s; for a in "$@"; do case "$a" in
           %[0-9]*) cat "$ST/pane/$a" 2>/dev/null; return;; esac; done; }
 case "$1" in
   has-session) [ -e "$ST/sess/$(tgt "$@")" ] ;;
-  list-panes)  n=$(tgt "$@"); [ -e "$ST/sess/$n" ] && cat "$ST/sess/$n" ;;
+  list-panes)  case " $* " in *" -a "*) cat "$ST"/sess/* "$ST"/panepid/* 2>/dev/null; exit 0 ;; esac    # -a: every pane of the server
+               n=$(tgt "$@"); [ -e "$ST/sess/$n" ] && cat "$ST/sess/$n" ;;
   new-session) [ ! -e "$ST/new.fail" ] || exit 1
                all=" $* "
                while [ "$#" -gt 0 ]; do [ "$1" = -s ] && { n=$2; break; }; shift; done
@@ -57,7 +58,15 @@ case "$1" in
                               else printf '%s\n' "$(cat "$ST/typed/$n")" >> "$ST/submitted.$n"; : > "$ST/typed/$n"; fi ;;
                esac ;;
   display)     case " $* " in
-                 *pane_pid*) for a in "$@"; do case "$a" in =*) cat "$ST/panepid/${a#=}" 2>/dev/null; exit $?;; esac; done; exit 1 ;;   # the pid of ONE named pane (=session:w.p), or no such pane
+                 *pane_pid*) # ONE named pane (=session:w.p, a file in $ST/panepid holding its pid), its format filled in. As tmux 3.6
+                             # does (measured 2026-12-26 on a private server): a missing window or pane index is answered, rc 0, with
+                             # ANOTHER pane of that session (here its first listed one); a missing session with empty fields, rc 0
+                             t=""; for a in "$@"; do case "$a" in =*) t=${a#=};; esac; done; [ -n "$t" ] || exit 1
+                             s=${t%%:*}; f="$ST/panepid/$t"
+                             [ -e "$f" ] || f=$(ls -d "$ST/panepid/$s":* 2>/dev/null | LC_ALL=C sort | head -n 1)
+                             if [ -n "$f" ] && [ -e "$f" ]; then ad=${f##*/}; pp=$(cat "$f"); elif [ -e "$ST/sess/$s" ]; then ad="$s:0.0"; pp=$(head -n 1 "$ST/sess/$s"); else ad=":."; pp=""; fi
+                             w=${ad#*:}; o=${*: -1}; o=${o//'#{session_name}'/${ad%%:*}}; o=${o//'#{window_index}'/${w%%.*}}; o=${o//'#{pane_index}'/${ad##*.}}; o=${o//'#{pane_pid}'/$pp}
+                             printf '%s\n' "$o" ;;
                  *) [ -s "$ST/display" ] && cat "$ST/display" ;;
                esac ;;
   *) exit 1 ;;
@@ -71,10 +80,32 @@ if [ -e "$TMUX_STUB/ps-self" ]; then a=$PPID; for i in 1 2 3 4; do [ "$a" -gt 1 
 exit 0
 EOP
 chmod +x "$T/bin/tmux" "$T/bin/ps"
+cat > "$T/bin/raven" <<'EOR'
+#!/usr/bin/env bash
+# stub raven: `raven where [--json] <agent>` exits 0 for a name listed in $TMUX_STUB/../raven.known and 22 otherwise, with
+# raven's --json envelope ({"code":22,"error":"<agent> is not a raven agent","ok":false}). $TMUX_STUB/../raven.rc forces
+# another exit, printing raven.out on stdout (none: empty, as when raven's config or registry fails to load before its
+# CLI answers) and raven.err on stderr. Every call is logged.
+echo "$*" >> "$TMUX_STUB/../raven.log"
+[ "${1:-}" = where ] || exit 2
+shift; j=""; [ "${1:-}" = --json ] && { j=1; shift; }
+if [ -s "$TMUX_STUB/../raven.rc" ]; then
+  [ -f "$TMUX_STUB/../raven.out" ] && cat "$TMUX_STUB/../raven.out"
+  [ -f "$TMUX_STUB/../raven.err" ] && cat "$TMUX_STUB/../raven.err" >&2
+  exit "$(cat "$TMUX_STUB/../raven.rc")"
+fi
+if grep -qx -- "${1:-}" "$TMUX_STUB/../raven.known" 2>/dev/null; then
+  if [ -n "$j" ]; then printf '{"agent":"%s","host":"hosta","mailbox":"%s","ok":true}\n' "$1" "$1"; else echo "$1 hosta mailbox"; fi
+  exit 0
+fi
+if [ -n "$j" ]; then printf '{"code":22,"error":"%s is not a raven agent","ok":false}\n' "${1:-}"; else echo "raven: ${1:-} is not a raven agent" >&2; fi
+exit 22
+EOR
+chmod +x "$T/bin/raven"; printf 'money\nfresh1\n' > "$T/raven.known"
 
 proj() { printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g'; }   # Claude Code's project dir name for a directory
 fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SID4 was made somewhere else
-  rm -rf "$T/st" "$T/lanes" "$T/projects" "$T/checks" "$T/parked" "$T/cfg.json"; mkdir -p "$T/st/sess" "$T/projects/-elsewhere" "$T/checks" "$T/work/a" "$T/work/b"
+  rm -rf "$T/st" "$T/lanes" "$T/projects" "$T/checks" "$T/parked" "$T/cfg.json" "$T/sess"; mkdir -p "$T/st/sess" "$T/projects/-elsewhere" "$T/checks" "$T/work/a" "$T/work/b"
   : > "$T/st/log"; : > "$T/st/ps"; : > "$T/parked"
   for d in a b; do mkdir -p "$T/projects/$(proj "$T/work/$d")"; trx "$T/work/$d" > "$T/projects/$(proj "$T/work/$d")/$SID1.jsonl"; trx "$T/work/$d" > "$T/projects/$(proj "$T/work/$d")/$SID2.jsonl"; done
   trx /elsewhere > "$T/projects/-elsewhere/$SID4.jsonl"
@@ -83,7 +114,8 @@ fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SI
 trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
 E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER -u CLAUDE_CODE_ENTRYPOINT -u DREAMTEAM_LANE_HOOK_SELF -u DREAMTEAM_LANE_PROC_ROOT "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "DREAMTEAM_LANE_PROC_ROOT=$T/proc" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
-   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log")
+   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_CLAUDE_SESSIONS=$T/sess" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log")
+mkdir -p "$T/rlog"
 reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
 rel() { "${E[@]}" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
 lau() { "${E[@]}" bash "$LAU" "$@" > "$T/out" 2> "$T/err"; }
@@ -92,6 +124,11 @@ calls() { cut -f2- "$T/st/log" | grep -c -- "$1" || true; }
 exe() {   # exe <pid> <what /proc/<pid>/exe points at> [argv...]: the fake /proc entry the Claude identity is read from
   local p=$1 t=$2; shift 2; mkdir -p "$T/proc/$p"; ln -sfn -- "$t" "$T/proc/$p/exe"; [ "$#" = 0 ] || printf '%s\0' "$@" > "$T/proc/$p/cmdline"; }
 CC=/home/u/.local/share/claude/versions/2.1.345                   # how Claude Code 2.1.334+ runs: comm is the version
+sess() {  # sess <pid> <sid> [procStart in the file] [start time in /proc]: Claude Code's own sessions file for that pid (as
+          # 2.1.x writes ~/.claude/sessions/<pid>.json) and the process's start time, field 22 of the fake /proc/<pid>/stat
+  mkdir -p "$T/sess" "$T/proc/$1"
+  printf '%s (2.1.345) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$1" "${4:-424242}" > "$T/proc/$1/stat"
+  printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","entrypoint":"cli","procStart":"%s"}\n' "$1" "$2" "$T/work/a" "${3:-424242}" > "$T/sess/$1.json"; }
 running() { mkdir -p "$T/st/ready"; echo 4242 > "$T/st/sess/$1"; printf '4300 4242 bash\n4301 4300 2.1.345\n' >> "$T/st/ps"; exe 4301 "$CC" 2.1.345 --resume x; : > "$T/st/ready/$1"; }
 
 bash -n "$REG" && bash -n "$REL" && bash -n "$LAU" && bash -n "$ROOT/scripts/lib/lane-launch-lib.sh" && ok "bash -n the three scripts and the lib" || bad "bash -n"
@@ -129,13 +166,16 @@ n=0
 for body in 'name=x\nhost=hosta\ncwd=/w\nparked=no\nextra=1\n' 'name=x\nhost=hosta\ncwd=/w\ncwd=/v\nparked=no\n' 'name=other\nhost=hosta\ncwd=/w\nparked=no\n' \
             'name=x\nhost=hosta\ncwd=/w\nsid=not-a-uuid\nparked=no\n' 'name=x\ncwd=/w\nparked=no\n' 'name=x\nhost=hosta\ncwd=/w; rm -rf /\nparked=no\n' \
             'name=x\nhost=hosta\ncwd=/w\nparked=perhaps\n' 'just words\n' 'name=x\nhost=hosta\ncwd=/a/../b\nparked=no\n' 'name=x\nhost=HOSTA!\ncwd=/w\nparked=no\n' \
-            'name=x\nhost=hosta\ncwd=/w\nparked=no\nmodel=$(id)\n' ''; do
+            'name=x\nhost=hosta\ncwd=/w\nparked=no\nmodel=$(id)\n' '' \
+            'name=x\nhost=hosta\ncwd=/w\tfake\nparked=no\n' 'name=x\nhost=hosta\ncwd=/w\tfake\nx\ty\nparked=no\n'; do
+  # the last two: a tab, and tabs with a newline, in a cwd; `list` must never print a record a tab or newline splits
+  # (srv-wt-stale reads list's six tab-separated fields per lane: xreview #602 r6)
   badrec x "$body"
   reg get x; g=$?; reg list; l=$?; lo=$(cat "$T/out"); rel; r=$?
   [ "$g" = 1 ] && [ "$l" = 1 ] && [ "$lo" = "good	hosta	no	$SID1	$T/work/a	-" ] && [ "$r" = 1 ] && grep -q "lane x: record refused, skipped" "$T/out" && grep -q "lane good: relaunched" "$T/out" && [ "$(calls 'new-session -d -s x ')" = 0 ] && n=$((n + 1)) \
     || bad "bad record accepted or mishandled: $(printf '%q' "$body") get=$g list=$l rel=$r out=$(cat "$T/out")"
 done
-[ "$n" = 12 ] && ok "twelve malformed records (unknown, doubled or missing keys, a name that is not the file's, values outside their pattern, empty): refused by get, list and the relaunch, which still serves the good one" || bad "malformed: $n of 12"
+[ "$n" = 14 ] && ok "fourteen malformed records (unknown, doubled or missing keys, a name that is not the file's, values outside their pattern, empty, a tab or a newline in a cwd): refused by get, list and the relaunch, which still serves the good one" || bad "malformed: $n of 14"
 badrec x ''; rm -f "$T/lanes/x.lane"; ln -s "$T/lanes/good.lane" "$T/lanes/x.lane"; reg get x; [ "$?" = 1 ] && grep -q "not a plain readable file" "$T/err" && ok "a symlinked record is refused" || bad "symlinked record read"
 
 # 4. the SessionStart hook refreshes a REGISTERED lane and writes nothing for anyone else
@@ -237,7 +277,7 @@ mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 71
 hook money:1.1 "$(JH)"
 one " hook money: session 66666666 runs in money:1.1, and the recorded pane money:0.0 still holds the lane's interactive session: the record is left as it was$" \
   && ok "an interactive session in ANOTHER pane of the lane's tmux session, while the recorded pane still holds the lane: nothing written, one log line naming both panes" || bad "other pane: $(cat "$T/hook.log") / $(cat "$T/lanes/money.lane")"
-grep -q "display -p -t =money:0.0 #{pane_pid}" "$T/st/log" && ok "the recorded pane is asked of the session by its EXACT name (=money:0.0)" || bad "pane_live target: $(grep display "$T/st/log" | tail -2)"
+grep -q "display -p -t =money:0.0 .*#{pane_pid}" "$T/st/log" && ok "the recorded pane is asked of the session by its EXACT name (=money:0.0)" || bad "pane_live target: $(grep display "$T/st/log" | tail -2)"
 exe 7600 "$CC" 2.1.345 --resume x -- -p; : > "$T/hook.log"; hook money:1.1 "$(JH)"
 one " hook money: session 66666666 runs in money:1.1, and the recorded pane money:0.0 still holds the lane's interactive session: the record is left as it was$" \
   && ok "an interactive session whose prompt after -- is the word -p still holds its pane (options end at --)" || bad "-- then -p: $(cat "$T/hook.log")"
@@ -246,6 +286,11 @@ grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the r
 fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; : > "$T/hook.log"
 hook money:1.1 "$(JH)"; reg get money
 grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane is gone: the new pane and session are taken" || bad "moved (pane gone): $(cat "$T/out") $(cat "$T/hook.log")"
+#    tmux 3.6 answers a target whose window or pane index is missing with ANOTHER pane of that session, rc 0 (measured
+#    2026-12-26 on a private server): the pane it names must be the recorded one, or the recorded pane is gone
+fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:1.0"; printf '7600 7100 2.1.345\n' >> "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x; : > "$T/hook.log"
+hook money:1.1 "$(JH)"; reg get money
+grep -qx "pane=money:1.1" "$T/out" && grep -qx "sid=$SID6" "$T/out" && ok "the recorded pane is gone and tmux answers with another pane of the session holding a Claude: the new pane and session are taken" || bad "moved (tmux answered another pane): $(cat "$T/out") $(cat "$T/hook.log")"
 fresh; reg record money --cwd "$T/work/a" --sid "$SID5" --pane money:0.0; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/money:0.0"; printf '7600 7100 2.1.345\n' >> "$T/st/ps"; exe 7600 "$CC" 2.1.345 --resume x; : > "$T/hook.log"
 hook money:0.0 "$(JH)"; reg get money
 grep -qx "sid=$SID6" "$T/out" && [ ! -s "$T/hook.log" ] && ok "the lane's own pane, its interactive session restarted or resumed there: refreshed as before" || bad "own pane: $(cat "$T/out") $(cat "$T/hook.log")"
@@ -270,9 +315,10 @@ rm -f "$T/lanes/listed-lane.lane" "$T/cfg.json"; before=$(cat "$T/lanes/money.la
 echo '{"laneRegistry":{"lanes":["spire"]}}' > "$T/cfg.json"
 hook spire:0.0 "$J"; [ "$(lsl "$T/lanes")" = money.lane ] && ok "hook: the lead is never a lane, also when a config lists it" || bad "hook recorded the lead"
 rm -f "$T/cfg.json"; printf 'money:1.2' > "$T/st/display"; J1="{\"session_id\":\"$SID6\",\"source\":\"resume\"}"     # a session with ONE transcript: inside tmux this WOULD be written
+: > "$T/st/log"   # "nothing is READ" too: tmux is never asked (a real tmux takes an empty -t as the current pane)
 ( cd "$T/work/a" && printf '%s' "$J1" | "${E[@]}" bash "$REG" record --hook >/dev/null 2>&1 ); r1=$?
 ( cd "$T/work/a" && printf '%s' "$J1" | "${E[@]}" TMUX_PANE= bash "$REG" record --hook >/dev/null 2>&1 ); r2=$?
-[ "$r1$r2" = 00 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && ok "hook: outside tmux (no pane variable, or an empty one) nothing is read or written" || bad "hook outside tmux"
+[ "$r1$r2" = 00 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && [ "$(calls display)" = 0 ] && ok "hook: outside tmux (no pane variable, or an empty one) nothing is read or written" || bad "hook outside tmux: rc $r1$r2, display calls $(calls display)"
 mkdir -p "$T/projects/-elsewhere/sub"; trx "$T/work/a" > "$T/projects/-elsewhere/sub/$SID4.jsonl"      # reachable only through an id that is not a uuid
 n=0; for in_ in 'not json' '{}' '{"session_id":"x"}' '{"session_id":["a"]}' '' "{\"session_id\":\"sub/$SID4\",\"source\":\"resume\"}"; do hook money:1.2 "$in_"; [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/lanes/money.lane")" = "$before" ] && n=$((n + 1)); done
 [ "$n" = 6 ] && ok "hook: input that is not JSON, holds no session id, or an id that is not a uuid (one that would reach a transcript through a sub-path): exit 0, the record untouched" || bad "hook bad input: $n of 6"
@@ -297,6 +343,53 @@ printf '4300 4242 bash\n4301 4300 node\n' > "$T/st/ps"; exe 4301 /usr/bin/node n
 exe 4301 /usr/bin/node node /srv/app/server.js; reg alive money; [ "$?" = 1 ] && ok "alive: node running anything else does not count" || bad "alive counted a node app"
 exe 4301 /opt/claude/versions/2.1; reg alive money; [ "$?" = 1 ] && ok "alive: a versions/ path that is not N.N.N does not count" || bad "alive took a two-part version"
 printf '4300 4242 bash\n4301 4300 2.1.345\n' > "$T/st/ps"; rm -f "$T/proc/4301/exe"; reg alive money; [ "$?" = 1 ] && ok "alive: an exe that cannot be read is not a Claude (no guess from the name)" || bad "alive guessed without an exe"
+
+# 5b. friction row 2026-12-08 09:04 (lane-registry): a lane that lives in ANOTHER lane's tmux session (a pane such as
+# other:1.1) has no session of its own name. alive finds it by IDENTITY, never by a position (round 1 on PR 695): the
+# session its record names (sid=) must be the one an interactive Claude Code runs in some pane of this tmux server, as
+# that Claude's own sessions file says, with a procStart equal to the process's start time. Fixtures: the pane
+# other:1.1 is pid 7100; the Claude under it is 7600.
+g5() { fresh; reg record guest --cwd "$T/work/a" --sid "$SID5" --pane other:1.1; mkdir -p "$T/st/panepid"; echo 7100 > "$T/st/panepid/other:1.1"
+       printf '7600 7100 2.1.345\n' > "$T/st/ps"; exe 7600 "$CC" 2.1.345; sess 7600 "${1:-$SID5}"; : > "$T/st/log"; }
+g5; reg alive guest; [ "$?" = 0 ] && ok "alive: a lane with no tmux session of its own name is alive where an interactive Claude runs ITS session (sid=)" || bad "alive missed the lane by its session id: $(cat "$T/err")"
+grep -q "list-panes -a " "$T/st/log" && ! grep -q "display" "$T/st/log" && ok "…found among every pane of the server, never by asking tmux for the recorded position" || bad "how alive asked tmux: $(cut -f2- "$T/st/log" | tr '\n' ' ')"
+reg check; L=$(cat "$T/checks/lane-liveness-hosta.line" 2>&1)
+case "$L" in "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, "*) ok "check: the lane running its session in another session's pane counts as running" ;; *) bad "check with a lane in another session's pane: $L" ;; esac
+#    finding 1: ANOTHER session's Claude at the recorded position is not this lane
+g5 "$SID6"; reg alive guest; [ "$?" = 1 ] && ok "alive: an interactive Claude of ANOTHER session at the recorded pane is not the lane" || bad "alive took another session's Claude at the recorded pane"
+reg check; L=$(cat "$T/checks/lane-liveness-hosta.line" 2>&1)
+case "$L" in "CHECK lane-liveness-hosta fail · 0 of 1 registered lanes running, "*"not running: guest"*) ok "check: the dead lane whose position another session holds fails, named" ;; *) bad "check hid a dead lane behind another session's Claude: $L" ;; esac
+rel; grep -q "^lane guest: relaunched" "$T/out" && ! grep -q "already running" "$T/out" && ok "relaunch: the dead lane whose position another session holds is relaunched, not skipped as running" || bad "relaunch skipped the dead lane: $(cat "$T/out")"
+g5; reg record guest2 --cwd "$T/work/b" --sid "$SID6" --pane other:1.1; reg check; L=$(cat "$T/checks/lane-liveness-hosta.line" 2>&1)
+case "$L" in "CHECK lane-liveness-hosta fail · 1 of 2 registered lanes running, "*"not running: guest2"*) ok "check: two records on one pane with ONE Claude count one lane running, the other named" ;; *) bad "two records, one Claude: $L" ;; esac
+g5; reg record guest --sid ""; reg alive guest; [ "$?" = 1 ] && ok "alive: a record with no session id is never alive by a pane (no identity, no answer)" || bad "alive took a record without sid"
+g5; sess 7600 "$SID5" 424242 434343; reg alive guest; [ "$?" = 1 ] && ok "alive: a sessions file whose procStart is not the process's own start time (left by another process) is not believed" || bad "alive believed a stale sessions file"
+g5; rm -f "$T/sess/7600.json"; reg alive guest; [ "$?" = 1 ] && ok "alive: an interactive Claude with no sessions file proves no session" || bad "alive without a sessions file"
+g5; printf '{"pid":7600,"sessionId":"%s","cwd":"/w","kind":"interactive","procStart":"424242"}\nx\n' "$SID5" > "$T/sess/7600.json"; reg alive guest; [ "$?" = 1 ] && ok "alive: a sessions file that is not exactly one JSON document is not believed" || bad "alive believed a damaged sessions file"
+g5; sess 7700 "$SID5"; printf '7700 7100 2.1.345\n' > "$T/st/ps"; exe 7700 "$CC" 2.1.345; reg alive guest; c=$?
+mv "$T/sess/7700.json" "$T/s7700.json"; ln -s "$T/s7700.json" "$T/sess/7700.json"; reg alive guest; l=$?; rm -f "$T/sess/7700.json" "$T/s7700.json"
+cp "$T/sess/7600.json" "$T/sess/7700.json"; reg alive guest; o=$?
+[ "$c$l$o" = 011 ] && ok "alive: a sessions file that is a symlink, or names another pid, is not believed (control: the same file in place, 0)" || bad "another pid's sessions file: control=$c symlink=$l otherpid=$o"
+g5; printf '7600 7100 bash\n' > "$T/st/ps"; exe 7600 /usr/bin/bash; reg alive guest; [ "$?" = 1 ] && ok "alive: a shell in the pane, even with a sessions file naming the lane's session, is not the lane" || bad "alive took a shell"
+g5; exe 7600 "$CC" 2.1.345 -p probe; reg alive guest; [ "$?" = 1 ] && ok "alive: a headless claude -p is not the lane, even with a sessions file naming the lane's session" || bad "alive took a headless run"
+#    the recorded position no longer matters: tmux renumbers panes, and answers a missing one with another (measured)
+g5; mv "$T/st/panepid/other:1.1" "$T/st/panepid/other:1.0"; reg alive guest; [ "$?" = 0 ] && ok "alive: the lane's Claude, its pane index shifted (other:1.0 now), is still alive" || bad "alive lost the lane after an index shift"
+g5; mv "$T/st/panepid/other:1.1" "$T/st/panepid/third:0.0"; reg alive guest; [ "$?" = 0 ] && ok "alive: the lane's session running in a pane of ANOTHER tmux session is alive (relaunch must not resume it twice)" || bad "alive lost the lane in another session"
+g5 "$SID6"; mv "$T/st/panepid/other:1.1" "$T/st/panepid/other:1.0"; reg alive guest; [ "$?" = 1 ] && ok "alive: the recorded pane gone and tmux answering another pane of that session with another session's Claude: not alive" || bad "alive took the pane tmux answered instead"
+g5; rm -f "$T/st/panepid/other:1.1"; reg alive guest; [ "$?" = 1 ] && ok "alive: the lane's process under no pane of the server (its pane gone) is not alive" || bad "alive on a gone pane"
+#    finding 2: a record of another host is never answered by this host's panes
+g5; printf 'name=guest\nhost=hostb\npane=other:1.1\ncwd=%s\nsid=%s\nmodel=\nparked=no\n' "$T/work/a" "$SID5" > "$T/lanes/guest.lane"
+reg alive guest; [ "$?" = 1 ] && ok "alive: a record of ANOTHER host is not answered by a Claude here" || bad "alive answered a foreign-host record"
+#    finding 3: the registry dir is trusted or nothing is read, alive included
+g5; chmod 0777 "$T/lanes"; reg get guest; gr=$?; reg alive guest; ar=$?; "${E[@]}" LR_TRUSTED=1 bash "$REG" alive guest >/dev/null 2>&1; er=$?; chmod 0700 "$T/lanes"
+[ "$gr$ar$er" = 111 ] && ok "alive: a registry dir others can write is not read (get refuses it too; LR_TRUSTED from the environment changes nothing)" || bad "untrusted dir: get=$gr alive=$ar env=$er"
+g5; mv "$T/lanes" "$T/lanes.real"; ln -s "$T/lanes.real" "$T/lanes"; reg alive guest; ar=$?; rm -f "$T/lanes"; mv "$T/lanes.real" "$T/lanes"
+[ "$ar" = 1 ] && ok "alive: a registry dir that is a symlink is not read" || bad "symlinked dir: alive=$ar"
+#    finding 4: a record refused AFTER its pane and sid were read never answers
+g5; printf 'extra=1\n' >> "$T/lanes/guest.lane"; reg alive guest; [ "$?" = 1 ] && ok "alive: a record refused after its pane= and sid= were parsed (an unknown key at its end) never answers" || bad "alive used a refused record"
+g5; sed -i '/^parked=/d' "$T/lanes/guest.lane"; reg alive guest; [ "$?" = 1 ] && ok "alive: a record refused at its last check (no parked=) never answers" || bad "alive used a record without parked"
+#    a lane in its own session: the session-name path answers as before, record or not
+g5 "$SID6"; running guest; reg alive guest; [ "$?" = 0 ] && ok "alive: a lane in its own tmux session is alive by the session name, as before" || bad "own session lost"
 
 # 6a. the lane's own scope (Flow cfcc5233, Sen 2026-12-11 20:40; xreview #389 r1 item 1): with LANE_RELAUNCH_SCOPE
 # on, launch() starts the pane's command as it is (no scope of its own) and then asks lane-slice.sh, the ONE creator
@@ -337,7 +430,7 @@ want="new-session -d -P -F #{pane_id} -s money -x 200 -y 50 -c $T/work/a bash -l
 [ "$(cat "$T/out")" = "lane money: relaunched (resume 3a1e0000), brief submitted" ] && [ "$(cat "$T/st/submitted.money")" = "read your handoff" ] && ok "the brief is typed and taken; one line says so" || bad "brief: $(cat "$T/out") / $(cat "$T/st/submitted.money" 2>&1)"
 keys=$(cut -f2- "$T/st/log" | grep '^send-keys' | tr '\n' '|')
 [ "$keys" = "send-keys -t %40 C-u|send-keys -t %40 -l read your handoff|send-keys -t %40 Enter|" ] && ok "the keys: C-u, the text typed literally, Enter; nothing else" || bad "keys: $keys"
-t1=$(grep -P '\tsend-keys -t %40 -l ' "$T/st/log" | cut -f1); t2=$(grep -P '\tsend-keys -t %40 Enter' "$T/st/log" | head -n 1 | cut -f1)
+t1=$(grep -P '\tsend-keys -t %40 -l ' "$T/st/log" | cut -f1); t2=$(grep -m1 -P '\tsend-keys -t %40 Enter' "$T/st/log" | cut -f1)
 awk -v a="$t1" -v b="$t2" 'BEGIN { exit (b - a >= 0.38) ? 0 : 1 }' && ok "the pause between the typed line and Enter is there (0.4 s set, $(awk -v a="$t1" -v b="$t2" 'BEGIN { printf "%.2f", b - a }') s measured)" || bad "no pause before Enter: $(awk -v a="$t1" -v b="$t2" 'BEGIN { print b - a }')"
 grep -q '^CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · ' "$T/checks/lane-liveness-hosta.line" && ok "the run leaves the CHECK line: 1 of 1 running" || bad "check line: $(cat "$T/checks/lane-liveness-hosta.line" 2>&1)"
 rel; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane money: already running" ] && [ "$(calls '^new-session')" = 1 ] && [ "$(wc -l < "$T/st/submitted.money")" = 1 ] && ok "a second run is not locked out by what the first one started, starts nothing and types nothing: a running lane is never launched twice" || bad "second run: $(cat "$T/out") new=$(calls '^new-session')"
@@ -374,7 +467,129 @@ rel --dry-run; [ "$?" = 0 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (r
 lane b1: would relaunch (resume aaaaaaaa in $T/work/b)" ] && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/checks/lane-liveness-hosta.line" ] && ok "--dry-run names what it would start and starts nothing, writes no CHECK line" || bad "dry run: $(cat "$T/out")"
 mkdir -p "$T/work/b/scratch"; printf 'none\n' > "$T/work/b/scratch/rearm-crons-$(date +%F).md"
 rel --only b1; [ "$(cat "$T/out")" = "lane b1: relaunched (resume aaaaaaaa), brief submitted" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only starts that one lane" || bad "--only: $(cat "$T/out")"
+#    an --only that names no lane of this host fails and says so (xreview r3 on PR 587): a typo, and another host's lane
+rel --dry-run --as-if-down --only nosuch; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane nosuch: lane has no registry record
+lane-relaunch: no lane named nosuch is registered for hosta: nothing done" ] && ok "--only with an unknown name: 1, the reason (Flow f6601a3e), then one line names it" || bad "--only unknown: rc=$rc [$(cat "$T/out")]"
+reg record far --cwd "$T/work/a" --sid "$SID3"; sed -i 's/^host=hosta$/host=hostb/' "$T/lanes/far.lane"
+rel --only far; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane-relaunch: no lane named far is registered for hosta: nothing done" ] && [ "$(calls '^new-session')" = 1 ] && ok "--only with another host's lane: 1, nothing started" || bad "--only foreign: rc=$rc [$(cat "$T/out")]"
 ( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel; echo $? > "$T/rc" ); [ "$(cat "$T/rc")" = 75 ] && [ "$(calls '^new-session')" = 1 ] && ok "a second run while one holds the lock: 75, nothing started" || bad "lock: $(cat "$T/rc")"
+#    --dry-run --as-if-down and the run log (Flow 86d17e27, 2026-12-22): a plain dry run stops at "already running", so
+#    with every lane up it proves nothing about a boot; --as-if-down runs every other check and says what is there now
+RL="$T/rlog/relaunch.log"
+fresh; : > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"; reg record b1 --cwd "$T/work/b" --sid "$SID2"; reg record gone --cwd "$T/work/a" --sid "$SID3"
+rel; rel --dry-run
+[ "$(cat "$T/out")" = "lane a1: already running
+lane b1: already running
+lane gone: skipped: session 99999999 has no transcript on this host (a stale record)" ] && ok "control: with the lanes up, a plain dry run stops at already running" || bad "as-if-down control: $(cat "$T/out")"
+nn=$(calls '^new-session'); nk=$(calls '^send-keys')
+rel --dry-run --as-if-down; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane a1: would relaunch (resume 3a1e0000 in $T/work/a) [now: running]
+lane b1: would relaunch (resume aaaaaaaa in $T/work/b) [now: running]
+lane gone: skipped: session 99999999 has no transcript on this host (a stale record) [now: down]" ] && [ "$(calls '^new-session')" = "$nn" ] && [ "$(calls '^send-keys')" = "$nk" ] \
+  && ok "--dry-run --as-if-down: every check but alive runs; would-relaunch or skipped-why per lane, with what is there now; nothing started or typed" || bad "as-if-down: rc=$rc $(cat "$T/out")"
+fresh; reg record m1 --cwd "$T/work/a" --sid "$SID1"; echo 4242 > "$T/st/sess/m1"; printf '4300 4242 bash\n' > "$T/st/ps"
+rel --dry-run --as-if-down; [ "$(cat "$T/out")" = "lane m1: would relaunch (resume 3a1e0000 in $T/work/a) [now: session without Claude]" ] && ok "--as-if-down names a session of the lane's name without Claude in it" || bad "as-if-down session: $(cat "$T/out")"
+rel --as-if-down; rc=$?; [ "$rc" = 22 ] && grep -q 'goes only with --dry-run' "$T/err" && [ "$(calls '^new-session')" = 0 ] && ok "--as-if-down without --dry-run: 22, nothing started" || bad "as-if-down alone: rc=$rc $(cat "$T/err")"
+# the run log: every run's lines, stamped with host and mode; start and end lines; refusals too
+grep -qE '^[0-9-]+ [0-9:]+[-+][0-9]{4} hosta boot run start \(pid [0-9]+\)$' "$RL" && grep -qE ' hosta boot lane a1: relaunched \(resume 3a1e0000\), brief submitted$' "$RL" \
+  && grep -qE ' hosta boot run end \(exit 1, 3 lane\(s\) of this host\)$' "$RL" && ok "the run log holds a boot run: start, one line per lane, end with its exit" || bad "run log boot: $(cat "$RL")"
+grep -qE ' hosta dry lane a1: already running$' "$RL" && grep -qE ' hosta dry-as-if-down lane b1: would relaunch \(resume aaaaaaaa in .*\) \[now: running\]$' "$RL" \
+  && ok "the run log names the mode of each line (dry, dry-as-if-down)" || bad "run log modes: $(cat "$RL")"
+grep -qE ' hosta run refused: --as-if-down goes only with --dry-run \(exit 22\)$' "$RL" \
+  && ok "a refusal before the loop is in the run log with its exit" || bad "run log refusal: $(tail -n 3 "$RL")"
+fresh; : > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+( exec 8>> "$T/lanes/.relaunch.lock"; flock 8; rel ); grep -qE ' hosta boot refused: another relaunch run holds the lock \(exit 75\)$' "$RL" && ! grep -q 'run start' "$RL" \
+  && ok "a run locked out leaves one refused line and no start line" || bad "run log lock: $(cat "$RL")"
+# a log that is a symlink is never written through; the run goes on
+fresh; mv "$RL" "$T/rlog/real.log"; : > "$T/rlog/target"; ln -s "$T/rlog/target" "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+rel; rc=$?; [ "$rc" = 0 ] && [ ! -s "$T/rlog/target" ] && grep -q 'brief submitted' "$T/out" && ok "a run log that is a symlink: not written through, the relaunch still runs" || bad "run log symlink: rc=$rc target=[$(cat "$T/rlog/target")]"
+rm -f "$RL"; mv "$T/rlog/real.log" "$RL"
+# over 1 MiB the log is renamed to .prev before the next line
+fresh; head -c 1048600 /dev/zero | tr '\0' 'x' > "$RL"; reg record a1 --cwd "$T/work/a" --sid "$SID1"; rel --dry-run
+[ "$(stat -c %s "$RL.prev")" = 1048600 ] && [ "$(wc -l < "$RL")" -le 3 ] && grep -q 'dry lane a1: would relaunch' "$RL" && ok "a run log over 1 MiB is kept as .prev (one generation) and a new one started" || bad "run log size: $(ls -la "$T/rlog")"
+rm -f "$RL.prev"
+# xreview r1 on PR 587: the run log is written by scripts/lib/runlog_append.py, its own process
+relog() { "${E[@]}" LANE_RELAUNCH_LOG="$1" bash "$REL" --dry-run > "$T/out" 2> "$T/err"; }
+fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"
+mkdir -p "$T/rlog/sub"; ln -sfn "$T/rlog" "$T/rlink"; relog "$T/rlink/sub/x.log"
+[ ! -e "$T/rlog/sub/x.log" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a run log under a symlinked ANCESTOR directory is not written; the run goes on" || bad "run log ancestor: $(ls "$T/rlog/sub") $(cat "$T/out")"
+mkdir -p "$T/rlogw"; chmod 777 "$T/rlogw"; relog "$T/rlogw/x.log"
+[ ! -e "$T/rlogw/x.log" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a run log in a directory others can write is not written; the run goes on" || bad "run log open dir: $(ls -l "$T/rlogw") $(cat "$T/out")"
+rm -rf "$T/rlogw" "$T/rlink"
+head -c 1048600 /dev/zero | tr '\0' 'x' > "$RL"; mkdir "$RL.prev"; rel --dry-run
+[ ! -e "$RL.prev/relaunch.log" ] && [ "$(stat -c %s "$RL")" = 1048600 ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "over 1 MiB with a DIRECTORY at .prev: not rotated into it, not written; the run goes on" || bad "run log .prev dir: $(ls -la "$RL.prev")"
+rmdir "$RL.prev"; mkdir -p "$T/rlog/pd"; ln -s "$T/rlog/pd" "$RL.prev"; rel --dry-run
+[ ! -e "$T/rlog/pd/relaunch.log" ] && [ -L "$RL.prev" ] && [ "$(stat -c %s "$RL")" = 1048600 ] && ok "over 1 MiB with a symlink to a directory at .prev: not rotated, not written" || bad "run log .prev link: $(ls -la "$T/rlog" "$T/rlog/pd")"
+rm -f "$RL.prev"; rm -rf "$T/rlog/pd"
+head -c 5000 /dev/zero | tr '\0' 'x' > "$RL"; : > "$T/hook.log"; ( ulimit -f 4; rel --dry-run; echo $? > "$T/rc" )
+[ "$(cat "$T/rc")" -lt 128 ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "a write past a small ulimit -f (SIGXFSZ) never ends the relaunch run" || bad "run log fsize: rc=$(cat "$T/rc") $(cat "$T/out")"
+: > "$RL"; ( exec 8>> "$RL.lock"; flock 8; rel --dry-run; echo $? > "$T/rc" )
+[ ! -s "$RL" ] && grep -q 'lane a1: would relaunch' "$T/out" && ok "rotation and append share one lock: while it is held nothing is written, and the run goes on" || bad "run log lock held: $(cat "$RL")"
+rel --dry-run; grep -q 'dry lane a1: would relaunch' "$RL" && ok "…and once it is free the next run writes" || bad "run log after lock: $(cat "$RL")"
+fresh; reg record p1 --cwd "$T/work/a" --sid "$SID1" --parked yes; rel --dry-run --as-if-down
+[ "$(cat "$T/out")" = "lane p1: parked [now: down]" ] && ok "--as-if-down: a parked lane's line carries what is there now" || bad "as-if-down parked: $(cat "$T/out")"
+fresh; reg record a1 --cwd "$T/work/a" --sid "$SID1"; rm -f "$T"/work/a/scratch/rearm-crons-*; rel --dry-run --as-if-down --only a1
+grep -qE '^lane a1: not started: no fresh cron dump at .* \[now: down\]$' "$T/out" && ok "--as-if-down --only: the no-dump refusal carries what is there now" || bad "as-if-down only: $(cat "$T/out")"
+#    xreview r2 on PR 587: a refused record's line carries what is there now too (down, running, a session without Claude)
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; chmod 606 "$T/lanes/money.lane"; rel --dry-run --as-if-down; o1=$(cat "$T/out")
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; rel; chmod 606 "$T/lanes/money.lane"; rel --dry-run --as-if-down; o2=$(cat "$T/out")
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; chmod 606 "$T/lanes/money.lane"; echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"; rel --dry-run --as-if-down; o3=$(cat "$T/out")
+R0="lane money: record refused, skipped (lane-registry.sh get money says why)"
+[ "$o1" = "$R0 [now: down]" ] && [ "$o2" = "$R0 [now: running]" ] && [ "$o3" = "$R0 [now: session without Claude]" ] && ok "--as-if-down: a refused record's line carries what is there now (down, running, a session without Claude)" || bad "as-if-down refused: $o1 | $o2 | $o3"
+#    xreview r2 on PR 587: never a part of a line; one line of valid UTF-8 without a control or line-separator character
+RA="$ROOT/scripts/lib/runlog_append.py"
+{ head -c 3999 /dev/zero | tr '\0' 'x'; echo; } > "$RL"; ( ulimit -f 4; python3 -I "$RA" "$RL" "$(head -c 200 /dev/zero | tr '\0' 'y')" 2> "$T/err"; echo $? > "$T/rc" )
+r1=$(cat "$T/rc"); s1=$(stat -c %s "$RL"); python3 -I "$RA" "$RL" z; r2=$?
+[ "$r1" = 1 ] && [ "$s1" = 4000 ] && grep -q 'only 96 of 201 bytes went in' "$T/err" && [ "$r2" = 0 ] && [ "$(tail -n 1 "$RL")" = z ] && [ "$(wc -l < "$RL")" = 2 ] \
+  && ok "a write that crosses the file size limit mid-line is taken back (not written, exit 1), so the next line starts on its own" || bad "run log short write: r1=$r1 s1=$s1 r2=$r2 $(cat "$T/err")"
+python3 -I - "$RA" "$T/rlog/u.log" <<'PY' && ok "runlog_append.py: the 4096-byte cut never splits a character; C0, DEL, C1 (U+0085), U+2028 and U+2029 are dropped; a non-UTF-8 byte becomes U+FFFD" || bad "runlog_append line cleaning"
+import os, subprocess, sys
+ra, log = sys.argv[1], sys.argv[2]
+def run(arg):
+    if os.path.exists(log):
+        os.unlink(log)
+    r = subprocess.run([sys.executable, "-I", ra, log, arg], capture_output=True)
+    assert r.returncode == 0, r
+    with open(log, "rb") as f:
+        return f.read()
+b = run("a" * 4095 + "\u00e9")                  # a two-byte character straddling the cut is dropped whole
+assert b == b"a" * 4095 + b"\n", b[-8:]
+b = run("a" * 4094 + "\u00e9")                  # one that fits is kept
+assert b == b"a" * 4094 + "\u00e9".encode() + b"\n", b[-8:]
+b = run("a\x85b\u2028c\u2029d\x1be\x7ff\tg\rh")
+assert b == b"abcdefgh\n", b
+b = run(os.fsdecode(b"bad\xffbyte"))             # argv that is not UTF-8
+assert b == "bad\ufffdbyte\n".encode(), b
+PY
+#    xreview r3 on PR 587: a log or lock others can write is refused (mode bits, or an extended ACL on the open file)
+printf 'old\n' > "$RL"; chmod 666 "$RL"; python3 -I "$RA" "$RL" w1 2> "$T/err"; r1=$?
+chmod 600 "$RL"; chmod 620 "$RL.lock"; python3 -I "$RA" "$RL" w2 2>> "$T/err"; r2=$?
+chmod 600 "$RL.lock"; python3 -I "$RA" "$RL" w3; r3=$?
+[ "$r1" = 1 ] && [ "$r2" = 1 ] && [ "$r3" = 0 ] && grep -q 'the log is not a regular file of ours (a symlink, or others can write it)' "$T/err" \
+  && grep -q 'the lock file is not a regular file of ours (or others can write it)' "$T/err" && [ "$(cat "$RL")" = "$(printf 'old\nw3')" ] \
+  && ok "a run log (0666) or its lock (0620) that others can write is not written; at 0600 it is" || bad "run log modes: r1=$r1 r2=$r2 r3=$r3 [$(cat "$T/err")] [$(cat "$RL")]"
+python3 -I - "$RA" "$T" <<'PY' && ok "runlog_append.py: an open file with an extended ACL, or one whose ACL cannot be read, is refused" || bad "runlog_append fd_acl"
+import errno, importlib.util, sys
+sys.dont_write_bytecode = True                   # never leave a __pycache__ in scripts/lib
+spec =importlib.util.spec_from_file_location("ra", sys.argv[1]); ra = importlib.util.module_from_spec(spec); spec.loader.exec_module(ra)
+def raises(code):
+    def g(fd, name):
+        raise OSError(code, "x")
+    return g
+assert ra.fd_acl(3, getxattr=lambda fd, name: b"acl") is True
+assert ra.fd_acl(3, getxattr=raises(errno.EACCES)) is True
+assert ra.fd_acl(3, getxattr=raises(errno.ENODATA)) is False
+assert ra.fd_acl(3, getxattr=raises(errno.EOPNOTSUPP)) is False
+import os, tempfile
+d = tempfile.mkdtemp(dir=sys.argv[2])
+dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fd = ra.open_ours(dfd, "f", os.geteuid()); assert fd is not None; os.close(fd)
+    ra.fd_acl = lambda fd: True                 # open_ours must ask, and refuse on the answer
+    assert ra.open_ours(dfd, "f", os.geteuid()) is None
+finally:
+    os.close(dfd); os.unlink(os.path.join(d, "f")); os.rmdir(d)
+PY
 n=0; for a in "--what" "--only" "--only bad/name" "extra"; do rel $a; [ "$?" = 22 ] && n=$((n + 1)); done
 LANE_RELAUNCH_BRIEF=$'two\nlines' "${E[@]}" LANE_RELAUNCH_BRIEF=$'two\nlines' bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
 "${E[@]}" LANE_RELAUNCH_PAUSE_S=soon bash "$REL" >/dev/null 2>&1; [ "$?" = 22 ] && n=$((n + 1))
@@ -395,7 +610,7 @@ fresh; mkdir -p "$T/open"; OPEN=("${E[@]}" "DREAMTEAM_LANE_REGISTRY=$T/open/lane
   && ok "a registry under a directory everyone can write: get, list, record, check and the relaunch all refuse; nothing read, written, locked or started" || bad "writable ancestor: $r0$r1$r2$r3$r4$r5 [$e1] $(cat "$T/out4" "$T/err4")"
 chmod 1777 "$T/open"; "${OPEN[@]}" bash "$REG" get money >/dev/null 2>&1 && ok "control: the same directory with the sticky bit (like /tmp) is accepted" || bad "sticky ancestor refused"
 chmod 755 "$T/open"; chmod 770 "$T/open/lanes"; "${OPEN[@]}" bash "$REG" get money >/dev/null 2>&1 && ok "control: group write for the user's own private group is accepted" || echo "SKIP: this user's primary group is not private here"
-G2=$(id -G | tr ' ' '\n' | grep -vx "$(id -g)" | head -n 1)
+G2=$(id -G | tr ' ' '\n' | grep -m1 -vx "$(id -g)")
 if [ -n "$G2" ] && chgrp "$G2" "$T/open/lanes" 2>/dev/null; then
   "${OPEN[@]}" bash "$REG" get money > "$T/out" 2> "$T/err"; [ "$?" = 1 ] && grep -q "is writable by group $G2, which is not this user's private group" "$T/err" && ok "a registry dir a SHARED group can write is refused" || bad "shared group: $(cat "$T/err")"
 else echo "SKIP: no second group to give the directory to (the rule is driven below with a stand-in stat)"; fi
@@ -647,6 +862,48 @@ fresh; printf 'fresh1:0.0' > "$T/st/display"; lau fresh1 --cwd "$T/work/b"; rc=$
   && ok "lane-launch without --sid starts a NEW session (no --resume), types nothing without --brief, and records the lane without a session id" || bad "new session: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session') $(cat "$T/out")"
 proctable; ( cd "$T/work/b" && printf '{"session_id":"%s","model":"opus-x","source":"startup","cwd":"%s","transcript_path":"%s"}' "$SID8" "$T/work/b" "$T/projects/$(proj "$T/work/b")/$SID8.jsonl" | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF=900100 DREAMTEAM_LANE_PROC_ROOT="$T/proc" bash "$REG" record --hook ); reg get fresh1
 grep -qx "sid=$SID8" "$T/out" && ok "the new lane's own SessionStart hook then writes its session id into that record: a lane started this way can be brought back" || bad "hook after launch: $(cat "$T/out")"
+#    friction 207c3ea (2026-12-26): every lane got AGENT_MAIL_FROM=<its name>, and raven refuses a sender that is no raven
+#    agent (worker lanes such as <lane>-w1), so those workers unset it on every send. The name is exported only when raven
+#    does not answer "not a raven agent" (exit 22); a missing or broken raven keeps the name (Flow e57241c9: no from=agent)
+#    #758 r1 (DO-NOT-MERGE, comment 8106969367): raven exits 22 too when its config.yaml or registry fails to load (a newer
+#    config key read by an older binary), with nothing on stdout. Only exit 22 WITH raven where --json's own "<name> is not
+#    a raven agent" envelope drops the name; any other 22 keeps it and says raven's first stderr line.
+fresh; printf 'w4x:0.0' > "$T/st/display"; : > "$T/raven.log"; lau w4x --cwd "$T/work/b"; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* -s w4x .* bash -lc '. /etc/lane-env.sh; claude --permission-mode bypassPermissions'$" \
+  && ok "a lane whose name raven does not know is started WITHOUT AGENT_MAIL_FROM" || bad "unknown name: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+grep -qx 'where --json w4x' "$T/raven.log" && grep -q 'w4x is no raven agent' "$T/err" && grep -q 'AGENT_MAIL_FROM' "$T/err" && ok "…raven was asked (raven where --json w4x), and one stderr line says the variable was left unset" || bad "raven not asked or not said: log=[$(cat "$T/raven.log")] err=[$(cat "$T/err")]"
+fresh; reg record w4x --cwd "$T/work/a" --sid "$SID1" --model 'opus[1m]'; rel; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep '^new-session' | grep -q "bash -lc '. /etc/lane-env.sh; claude --resume $SID1 " \
+  && ok "the relaunch of a registered lane raven does not know starts it without AGENT_MAIL_FROM too" || bad "relaunch unknown: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 3 > "$T/raven.rc"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "control: raven failing another way (exit 3) keeps AGENT_MAIL_FROM=<lane> (only a definite unknown drops it)" || bad "raven exit 3: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'w4x:0.0' > "$T/st/display"; "${E[@]}" LANE_RAVEN="$T/no-such-raven" bash "$LAU" w4x --cwd "$T/work/b" > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "control: no raven on the host (LANE_RAVEN not found) keeps AGENT_MAIL_FROM=<lane>" || bad "no raven: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'fresh1:0.0' > "$T/st/display"; : > "$T/raven.log"; lau fresh1 --cwd "$T/work/b"; rc=$?
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "export AGENT_MAIL_FROM=fresh1; claude" && grep -qx 'where --json fresh1' "$T/raven.log" && ! grep -q 'AGENT_MAIL_FROM' "$T/err" \
+  && ok "control: a name raven knows is exported, raven was asked, and nothing is said" || bad "known name: rc=$rc log=[$(cat "$T/raven.log")] err=[$(cat "$T/err")]"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; rm -f "$T/raven.out"; echo 'raven: config: yaml: unmarshal errors: field newkey not found' > "$T/raven.err"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.err"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "#758 r1: raven exit 22 with nothing on stdout (its config failed to load) KEEPS AGENT_MAIL_FROM=<lane>" || bad "22 empty stdout: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+grep -q 'raven: config: yaml' "$T/err" && grep -q 'AGENT_MAIL_FROM=w4x kept' "$T/err" && ! grep -q 'no raven agent' "$T/err" \
+  && ok "…and its stderr line names raven's own cause, not \"no raven agent\"" || bad "22 empty stdout said: err=[$(cat "$T/err")]"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; printf '{"code":22,"error":"usage: raven where <agent>","ok":false}\n' > "$T/raven.out"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "#758 r1: raven exit 22 with another --json error (a usage error) keeps AGENT_MAIL_FROM=<lane>" || bad "22 other error: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; printf 'w4x is not a raven agent\n' > "$T/raven.out"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "#758 r1: exit 22 with the words but no --json envelope (an older raven) keeps AGENT_MAIL_FROM=<lane>" || bad "22 plain text: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 22 > "$T/raven.rc"; printf '{"code":22,"error":"other-lane is not a raven agent","ok":false}\n' > "$T/raven.out"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && ok "#758 r1: an envelope naming ANOTHER agent is not this lane's answer: AGENT_MAIL_FROM=<lane> kept" || bad "22 other name: rc=$rc $(cut -f2- "$T/st/log" | grep '^new-session')"
+#    raven is giving a config or registry that fails to load its own exit, 78, with a JSON error naming the config: the
+#    name is kept and the cause is said, as for a bare 22
+fresh; printf 'w4x:0.0' > "$T/st/display"; echo 78 > "$T/raven.rc"; printf '{"code":78,"error":"config: yaml: field newkey not found","ok":false}\n' > "$T/raven.out"; echo 'raven: config: yaml: field newkey not found' > "$T/raven.err"; lau w4x --cwd "$T/work/b"; rc=$?; rm -f "$T/raven.rc" "$T/raven.out" "$T/raven.err"
+[ "$rc" = 0 ] && cut -f2- "$T/st/log" | grep -q "^new-session .* bash -lc '. /etc/lane-env.sh; export AGENT_MAIL_FROM=w4x; claude " \
+  && grep -q 'raven: config: yaml' "$T/err" && grep -q 'exit 78' "$T/err" && grep -q 'AGENT_MAIL_FROM=w4x kept' "$T/err" \
+  && ok "raven exit 78 (its config failed to load) keeps AGENT_MAIL_FROM=<lane> and says raven's cause" || bad "exit 78: rc=$rc err=[$(cat "$T/err")] $(cut -f2- "$T/st/log" | grep '^new-session')"
 #    refused, nothing started, nothing recorded
 fresh; n=0; printf 'x:0.0' > "$T/st/display"
 echo 4242 > "$T/st/sess/shell"; lau shell --cwd "$T/work/a"; [ "$?" = 1 ] && [ ! -e "$T/lanes/shell.lane" ] && n=$((n + 1))

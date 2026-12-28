@@ -12,6 +12,12 @@ reads a ship script as TEXT and names each line that lets that happen:
   R3 write-after    a repo write (`cp`, `mv`, `sed -i`, `git add`, or `>`/`>>` into a relative path) comes AFTER the
                     first `git commit`: the commit may not hold it
 
+and one warning, which never changes the exit:
+
+  W4 synced-draft   a PR body, gate comment, payload or bundle path under ~/Projects or ~/.claude (spelled ~, $HOME or
+                    ${HOME}): per-run working state rewritten there is copied to every synced host; it goes in
+                    `lane-workdir.sh <lane> <task>` (Flow 6d0bc531). An absolute /home/... spelling is not seen.
+
 Exit 0 clean · 1 a finding (one line each: `<file>:<line>: <rule>: <text>`) · 2 usage or an unreadable file.
 
 What it cannot see (it is a text reader, not a shell): functions or files it sources (`source`, `.`); commands built
@@ -31,6 +37,8 @@ REDIR = re.compile(r"(?<![<>&0-9])>>?\s*(?!&)")
 TARGET = re.compile(r"""(['"]?)([^'"\s;|&)]+)""")
 GUARD = re.compile(r"\|\|\s*(?:exit|return|die|fail|\{[^}]*\bexit\b)")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+SYNCED = re.compile(r"""(?:~|\$HOME|\$\{HOME\})/(?:Projects|\.claude)/[^\s'"`;|&)]*""")
+DRAFT = re.compile(r"(?:body|comment|payload)[^/]*$|\.bundle$", re.I)
 SET = re.compile(r"(?:^|[;&]\s*)set\s+([-+][^;&|]*)")
 
 
@@ -134,8 +142,8 @@ def lint(path: str):
     try:
         text = open(path, encoding="utf-8", errors="replace").read()
     except OSError as e:
-        return None, f"{path}: cannot read ({e.strerror})"
-    findings = []
+        return None, None, f"{path}: cannot read ({e.strerror})"
+    findings, warnings = [], []
     errexit = False
     seen_errexit = False
     first_stage = None
@@ -162,11 +170,15 @@ def lint(path: str):
             if w or red:
                 what = w.group(1) if w else f"> {red[0]}"
                 findings.append((n, "R3 write-after", f"`{what}` after the commit on line {commit_line}: the commit may not hold it: {line.strip()[:120]}"))
+        for sm in SYNCED.finditer(raw):
+            if DRAFT.search(sm.group(0)):
+                warnings.append((n, "W4 synced-draft", f"`{sm.group(0)[:80]}` is per-run working state in a synced tree: use lane-workdir.sh <lane> <task>"))
+                break
         if COMMIT.search(line) and commit_line is None:
             commit_line = n
     if not seen_errexit and first_stage:
         findings.insert(0, (first_stage, "R1 no-errexit", "no `set -e` (or -euo pipefail / -o errexit) before the first cp/mv/git stage; a failed step does not stop the script"))
-    return sorted(findings), None
+    return sorted(findings), sorted(warnings), None
 
 
 def main(argv):
@@ -175,17 +187,18 @@ def main(argv):
         return 0 if argv else 2
     rc = 0
     for path in argv:
-        findings, err = lint(path)
+        findings, warnings, err = lint(path)
         if err:
             print(f"ship-lint: {err}", file=sys.stderr)
             rc = max(rc, 2)
             continue
-        for n, rule, msg in findings:
+        for n, rule, msg in sorted(findings + warnings):
             print(f"{path}:{n}: {rule}: {msg}")
         if findings:
             rc = max(rc, 1)
         else:
-            print(f"{path}: ok (R1-R3 found nothing; see --help for what this cannot see)")
+            w = f"; {len(warnings)} warning(s)" if warnings else ""
+            print(f"{path}: ok (R1-R3 found nothing{w}; see --help for what this cannot see)")
     return rc
 
 
