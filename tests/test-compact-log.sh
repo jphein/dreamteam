@@ -31,7 +31,7 @@ run() { local t0=$SECONDS
   OUT="$(cat "$TMP/out")"; ERR="$(cat "$TMP/err")"
   t0=$SECONDS; printf '%s' "$1" | bash "$TMP/cg-base.sh" >"$TMP/base" 2>/dev/null; BASE=$((SECONDS - t0)); }
 # within <s>: the hook took at most <s> seconds, plus twice what the hook without the logger took just after (0 at rest;
-# seconds on a loaded host, where 8 s read as a hang, serialhub 2026-12-27)
+# seconds on a loaded host, where 8 s read as a hang, 2026-12-27)
 within() { [ "$SECS" -le $(($1 + 2 * BASE)) ]; }
 same() { cmp -s "$TMP/out" "$TMP/base" && [ -s "$TMP/out" ]; }          # byte for byte, trailing newlines too
 errn() { wc -l < "$TMP/err" | tr -d ' '; }
