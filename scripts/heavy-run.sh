@@ -165,12 +165,17 @@
 # WHO IS THE LEAD: lead.session ($LEAD_WATCHDOG_STATE, default ~/.local/state/dreamteam/lead.session, written by
 # scripts/lead-session-write.sh), read by `lead-stamp --am-i-lead` beside this script: its pane= line is this process's
 # tmux pane. Anyone else: 77 (EX_NOPERM), nothing marked or logged. With --host the check is made HERE (the lead's host;
-# gate hosts hold no lead.session) and the mark is written by the far host's own copy over ssh, which takes the
-# internal --lead-checked HOST only from an ssh login: every lane runs as the same user, so this is the lead's record
-# plus a log, not an authorization boundary (lead-stamp's own pane check is the same). The ticket is named by its
+# gate hosts hold no lead.session) and the mark is written by the far host's own copy over ssh, told the internal
+# --lead-checked HOST. Every one of these checks reads only the environment: lead-stamp trusts TMUX_PANE and
+# LEAD_WATCHDOG_STATE, and --lead-checked needs only SSH_CONNECTION to be set (a variable, not proof of an ssh login).
+# Every lane runs as the same user and can set them, so the mark is the lead's record plus a log line written first,
+# not an authorization boundary (a forged by= is possible; a mark with no log line is not). The ticket is named by its
 # waiter's pid or by its who (exactly one live waiting ticket of that who, else 22). One mark per lock at a time: a
 # second is refused (75, naming the first) while the marked ticket still waits; a mark whose ticket is gone counts as
-# none. The mark is LOCK.next (one line `ticket= who= reason= by= at=`); every mark is one line in LOCK.next.log
+# none. The one-mark check, the log line and the mark are one step under LOCK.next.lock, so two --next calls cannot both
+# pass the check; the mark is cleared under the same lock, and only while it still names the ticket that left. A marked
+# waiter that is stopped (SIGSTOP) holds every other waiter until its own --wait deadline, as a stopped head of the line
+# does, but a mark can promote it from any place. The mark is LOCK.next (one line `ticket= who= reason= by= at=`); every mark is one line in LOCK.next.log
 # (`at= by= host= class= ticket= who= reason=`). The marked ticket counts no ticket ahead of it and every other
 # waiter counts it ahead, so it takes the next free slot; nothing else changes order. It never stops a running job and
 # takes one slot like any run; a waiter that wins a slot and then finds the marked ticket ahead of it gives the slot
@@ -464,7 +469,8 @@ if [ "$NEXTSET" = 1 ] || [ "$REASONSET" = 1 ] || [ -n "$LEADCHK" ]; then   # THE
   REASON=$(printf '%s' "$REASON" | tr '\t\r\n' '   ' | sed 's/^ *//; s/ *$//'); REASON=$(clean "$REASON" 200)
   [[ "$NEXT" =~ ^[0-9]{1,9}$ ]] || [[ "$NEXT" =~ ^[A-Za-z0-9._@:-]{1,64}$ ]] || { echo "heavy-run: --next takes a waiter's pid or its who (letters, digits, . _ @ : -): $(clean "$NEXT" 64)" >&2; exit 22; }
   if [ -n "$LEADCHK" ]; then
-    { [ -z "$HOST" ] && [ -n "${SSH_CONNECTION:-}" ]; } || { echo "heavy-run: --lead-checked is the lead's host forwarding a --next over ssh; refused here (77); nothing marked" >&2; exit 77; }
+    # SSH_CONNECTION is only a variable: this says "probably forwarded over ssh", not "only over ssh" (see the header)
+    { [ -z "$HOST" ] && [ -n "${SSH_CONNECTION:-}" ]; } || { echo "heavy-run: --lead-checked is the lead's host forwarding a --next over ssh (SSH_CONNECTION unset here); refused (77); nothing marked" >&2; exit 77; }
   fi
 fi
 [ "$JSON" = 0 ] || [ "$QUEUE" = 1 ] || { echo "heavy-run: --json goes with --queue" >&2; exit 22; }
@@ -969,11 +975,13 @@ markname() {   # the marked ticket's name while it is a live waiting ticket, els
   [ -e "$QDIR/$t" ] && alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || return 1
   printf '%s' "$t"
 }
-markfield() {   # who | reason: that field of the mark (the reason is last on its line)
-  local l; l=$(tickethead "$LOCK.next") || return 1
+markfield() {   # who | reason: that field of the mark (the reason is last on its line). The FIRST " by=" ends the who and
+  local l r      # the first " reason=" starts the reason, so a reason holding " by=x at=y reason=z" shifts neither
+  l=$(tickethead "$LOCK.next") || return 1
+  [[ "$l" == "ticket="*" who="*" by="*" reason="* ]] || return 1
   case "$1" in
-    who) sed -n 's/^ticket=[^ ]* who=\(.*\) by=[^ ]* at=[^ ]* reason=.*/\1/p' <<<"$l" ;;
-    reason) sed -n 's/^ticket=[^ ]* who=.* by=[^ ]* at=[^ ]* reason=\(.*\)$/\1/p' <<<"$l" ;;
+    who) r=${l#* who=}; printf '%s' "${r%% by=*}" ;;
+    reason) printf '%s' "${l#* reason=}" ;;
   esac
 }
 nextsays() { [ -e "$LOCK.next" ] && markname >/dev/null || return 0; printf '; next: %s (%s)' "$(markfield who)" "$(markfield reason)"; }
@@ -1033,18 +1041,23 @@ if [ "$NEXTSET" = 1 ]; then   # THE LEAD'S NEXT MARK, written here (the lead was
   done
   [ "${#cand[@]}" -ge 1 ] || { echo "heavy-run: --next: no live waiting ticket for $(clean "$NEXT" 64) in this host's $CLASS queue; nothing marked" >&2; exit 22; }
   [ "${#cand[@]}" = 1 ] || { echo "heavy-run: --next: $(clean "$NEXT" 64) has ${#cand[@]} waiting tickets in this $CLASS queue; name one by its pid; nothing marked" >&2; exit 22; }
+  for x in "$LOCK.next" "$LOCK.next.log" "$LOCK.next.lock"; do
+    if [ -L "$x" ] || { [ -e "$x" ] && [ ! -f "$x" ]; }; then echo "heavy-run: $x is not a regular file; refusing to write through it; nothing marked" >&2; exit 22; fi
+  done
+  # the one-mark check, the log line and the mark: one step under LOCK.next.lock (Oracle R2 of #823; two calls used to both
+  # pass the check, and the first was told its mark took when the second's replaced it)
+  exec {nl}>>"$LOCK.next.lock" || { echo "heavy-run: cannot open $(clean "$LOCK.next.lock" 160); nothing marked" >&2; exit 74; }
+  flock -w 30 "$nl" || { echo "heavy-run: --next: another mark of this $CLASS queue held its lock for 30s; nothing marked" >&2; exit 75; }
   if markname >/dev/null; then
     echo "heavy-run: --next: $(markfield who) is already marked to go next in this $CLASS queue ($(markfield reason)); one mark at a time, until that ticket starts; nothing marked" >&2; exit 75
   fi
-  for x in "$LOCK.next" "$LOCK.next.log"; do
-    if [ -L "$x" ] || { [ -e "$x" ] && [ ! -f "$x" ]; }; then echo "heavy-run: $x is not a regular file; refusing to write through it; nothing marked" >&2; exit 22; fi
-  done
   at=$(date +%Y-%m-%dT%H:%M:%S%z); hn=$(clean "$(hostname -s 2>/dev/null || hostname)" 64); cw=$(clean "$cw" 64)
   # the log first: a mark that cannot be logged is not made (74)
   printf 'at=%s by=%s host=%s class=%s ticket=%s who=%s reason=%s\n' "$at" "$BY" "$hn" "$CLASS" "${cand[0]}" "$cw" "$REASON" >> "$LOCK.next.log" 2>/dev/null \
     || { echo "heavy-run: cannot write $(clean "$LOCK.next.log" 160); nothing marked" >&2; exit 74; }
-  { printf 'ticket=%s who=%s by=%s at=%s reason=%s\n' "${cand[0]}" "$cw" "$BY" "$at" "$REASON" > "$LOCK.next.$$" && mv -f -- "$LOCK.next.$$" "$LOCK.next"; } 2>/dev/null \
-    || { rm -f -- "$LOCK.next.$$"; echo "heavy-run: cannot write $(clean "$LOCK.next" 160); nothing marked (the log line stays)" >&2; exit 74; }
+  nt=""   # a new temporary name (mktemp: O_EXCL, so a file planted at a guessed name is never written through)
+  { nt=$(mktemp -- "$LOCK.next.XXXXXX") && printf 'ticket=%s who=%s by=%s at=%s reason=%s\n' "${cand[0]}" "$cw" "$BY" "$at" "$REASON" > "$nt" && mv -f -- "$nt" "$LOCK.next"; } 2>/dev/null \
+    || { [ -z "$nt" ] || rm -f -- "$nt"; echo "heavy-run: cannot write $(clean "$LOCK.next" 160); nothing marked (the log line stays)" >&2; exit 74; }
   echo "heavy-run: next in $hn's $CLASS queue: $cw (pid $cp), by $BY: $REASON"
   exit 0
 fi
@@ -1275,6 +1288,7 @@ while :; do
  [ "$have" = 1 ] || break
  if underfloor; then why=mem   # memory fell between the look and the lock: let it go at once, wait again
  elif [ -e "$LOCK.next" ] && [ "$(nfree)" -lt "$(ahead)" ]; then why=next   # the lead's next mark came while we took the slot: it goes first
+   echo "heavy-run: the lead's next mark came while this job took the slot: the slot is let go to it$(nextsays)" >&2
  elif lane_claim "$@"; then break   # the lane lock: still under the cap, and our holder file is written (see THE LANE LOCK)
  else why=lane; fi
  flock -u 9; have=0
@@ -1299,7 +1313,14 @@ if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
   echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75
 fi
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
-[ -e "$LOCK.next" ] && ml=$(tickethead "$LOCK.next" 2>/dev/null) && [ "${ml%% *}" = "ticket=$ME" ] && rm -f -- "$LOCK.next"   # and so is the lead's mark on us
+if [ -e "$LOCK.next" ] && [ ! -L "$LOCK.next.lock" ]; then   # and so is the lead's mark on us: under the mark lock, and only
+  # while it still names us (Oracle R3 of #823: a --next landing between the read and the rm used to lose its new mark).
+  # A lock not had in 30 s leaves the mark: it is inert, its ticket is gone.
+  if exec {nl}>>"$LOCK.next.lock"; then
+    if flock -w 30 "$nl"; then ml=$(tickethead "$LOCK.next" 2>/dev/null) && [ "${ml%% *}" = "ticket=$ME" ] && rm -f -- "$LOCK.next"; fi
+    exec {nl}>&-
+  fi 2>/dev/null
+fi
 [ "$have" = 1 ] || { echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$(ahead)"); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 t_run=$SECONDS; w_in=$((t_run - t_in))
 
