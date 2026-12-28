@@ -1080,6 +1080,25 @@ out=$(bash "$S" --queue 2>&1); rc=$?
   && ok "queue: one line, the holder then each waiter" || bad "20 text: rc $rc $out"
 [[ "$out" != *rel20* ]] && [[ "$out" != *while* ]] && ok "queue: no command in the line" || bad "20: a command shown: $out"
 touch "$T/rel20"; kill $SP 2>/dev/null; wait $SP 2>/dev/null; wait $BG $W1 $W2 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
+# 20t. arrival order within one second (Flow 4b609ff6): a ticket's name is its arrival time; one whose `date +%s%N` fails
+# (a fork that fails under load, a date with no %N) used to be named <second>000000000, the START of its second, and so
+# went ahead of every run that arrived earlier in that second. The stub date fails %N and says the first waiter's second.
+mkdir -p "$T/nons"; RDATE=$(command -v date)
+printf '#!/bin/sh\ncase "$1" in +%%s%%N) echo "${STUB_SEC}N"; exit 0 ;; +%%s) echo "$STUB_SEC"; exit 0 ;; esac\nexec %s "$@"\n' "$RDATE" > "$T/nons/date"; chmod +x "$T/nons/date"
+rm -f "$H"
+bash "$S" --wait 30 --who t-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20t" & BG=$!
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20t: holder never appeared"
+bash "$S" --wait 30 --who t-first -- true 2>/dev/null & W1=$!
+waitfor "grep -qs '^who=t-first ' '$Q'/*" || bad "20t: first waiter never queued"
+t1=$(grep -ls '^who=t-first ' "$Q"/*); t1=${t1##*/}
+STUB_SEC=$((10#${t1:0:11})) PATH="$T/nons:$PATH" bash "$S" --wait 30 --who t-second -- true 2>/dev/null & W2=$!
+waitfor "grep -qs '^who=t-second ' '$Q'/*" || bad "20t: second waiter never queued"
+j=$(bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["t-first", "t-second"], q' 2>/dev/null \
+  && ok "queue: a same-second arrival whose date has no %N stays behind the earlier one" || bad "20t order: $j"
+out=$(bash "$S" --queue 2>&1)
+[[ "$out" == *"2 queued: 1 t-first since "*", 2 t-second since "* ]] && ok "queue: the line keeps arrival order too" || bad "20t text: $out"
+touch "$T/rel20t"; wait $BG $W1 $W2 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
 bash "$S" --queue -- touch "$T/ran20" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran20" ] && ok "queue with a command: 22, nothing run" || bad "20 cmd: rc $rc"
 bash "$S" --queue --host auto >/dev/null 2>&1; rc=$?
