@@ -56,10 +56,37 @@ if [ -n "${RESV_DIR:-}" ]; then   # the reservations the host would count: the r
 else cat "$PROBES/$host.probe"; fi
 STUB
 chmod +x "$TMP/sshstub/ssh"; export PROBES DREAMTEAM_GPU_SSH="$TMP/sshstub/ssh"
-probe_fixture() {  # probe_fixture <host> <idx> <used_mib> <total_mib> [app-name app-mib]
-  { echo "GPU,$2,00000000:0$2:00.0,$3,$4,10"; [ -n "${5:-}" ] && echo "APP,00000000:0$2:00.0,4242,$6,$5"
+pci_of() {  # pci_of <host> <idx>: the pci fleet.json gives that card (the pair fixture when it is set), else 0<idx>:00.0
+  python3 -c 'import json,sys
+f = json.load(open(sys.argv[1]))
+print(next((c["pci"] for c in f["cards"].values() if c["host"] == sys.argv[2] and c["index"] == int(sys.argv[3])
+            and c.get("caps", {}).get("cuda") and c.get("pci")), "0%s:00.0" % sys.argv[3]))' "${DREAMTEAM_GPU_FLEET:-$ROOT/gpu/fleet.json}" "$1" "$2"
+}
+others_of() {  # others_of <host> <idx>: an idle GPU line for every OTHER CUDA card of the host, as a real nvidia-smi lists them
+  python3 -c 'import json,sys
+f = json.load(open(sys.argv[1]))
+for c in f["cards"].values():
+    if c["host"] == sys.argv[2] and c["index"] != int(sys.argv[3]) and c.get("caps", {}).get("cuda") and c.get("pci"):
+        print("GPU,%d,00000000:%s,0,%d,0" % (c["index"], c["pci"], c["vram_mib"]))' "${DREAMTEAM_GPU_FLEET:-$ROOT/gpu/fleet.json}" "$1" "$2"
+}
+probe_fixture() {  # probe_fixture <host> <idx> <used_mib> <total_mib> [app-name app-mib]; the bus is the card's real pci (row 8b5f1d55)
+  local bus; bus="00000000:$(pci_of "$1" "$2")"
+  { echo "GPU,$2,$bus,$3,$4,10"; others_of "$1" "$2"; [ -n "${5:-}" ] && echo "APP,$bus,4242,$6,$5"
     echo "MEM,9000000,0,0"; echo "LANE,OK,0"; echo "RESV,OK,0"; echo "DISK,/,50"; echo "PAUSE,0"; } > "$PROBES/$1.probe"
 }
+# THE PAIR FIXTURE (Flow eb9d9f0e): the pair-rule cases below need gpu1's two P102s, but the real gpu1:0 (03:00.0) has
+# been off the PCI bus since 12-25 01:57 and is blocked in gpu/fleet.json. Sections 1-8 run on the real fleet with
+# gpu1:0 restored as it was (healthy, index 0) and gpu1:1 back at index 1; section 9 runs on the REAL fleet.
+python3 - "$ROOT/gpu/fleet.json" "$TMP/fleet-pair.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+c0, c1 = f["cards"]["gpu1:0"], f["cards"]["gpu1:1"]
+c0.update(compute_ok=True, caps=dict(c1["caps"]), index=0)
+c0.pop("blocked_by", None)
+c1["index"] = 1
+json.dump(f, open(sys.argv[2], "w"), indent=1)
+PY
+export DREAMTEAM_GPU_FLEET="$TMP/fleet-pair.json"
 probe_fixture katana 0 500 11264; probe_fixture familiar 0 3409 10240; probe_fixture gpu1 1 0 10240
 fresh() { rm -rf "$TMP/state"; export DREAMTEAM_GPU_STATE="$TMP/state"; }
 G()  { local id="$1"; shift; DREAMTEAM_AGENT_ID="$id" python3 "$LIB" "$@"; }   # G <agent-id> <verb> ...
@@ -156,7 +183,9 @@ check "$(claim gpu1:0 --lane drift-gems --until 2h --peak-ram 4322 --peak-vram 3
 export RESV_DIR="$TMP/resv"
 # the sampler's own RESV line: unexpired summed, expired and malformed ignored, under a fake HOME; the helper agrees
 h="$TMP/h"; rd="$h/.local/state/dreamteam/reservations"; mkdir -p "$rd"; nowe=$(date +%s)
-printf '700 %s s-a morpheus 0\n' "$((nowe + 60))" > "$rd/10-1"; printf '500 %s s-a morpheus 0\n' "$((nowe - 1))" > "$rd/11-2"; printf '300 %s s-b luna 0\n' "$((nowe + 30))" > "$rd/13-4"
+# the two unstarted, unexpired records expire an hour and half an hour ahead: the checks that read them run minutes later
+# on a loaded host (a sharded gate, 2026-12-24: at +60 and +30 they had expired by line ~250, RESV,OK,300)
+printf '700 %s s-a morpheus 0\n' "$((nowe + 3600))" > "$rd/10-1"; printf '500 %s s-a morpheus 0\n' "$((nowe - 1))" > "$rd/11-2"; printf '300 %s s-b luna 0\n' "$((nowe + 1800))" > "$rd/13-4"
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
 check "$resv" "RESV,OK,1000" "sampler: unexpired reservations summed (700 + 300), the expired one ignored"
 [ -f "$rd/11-2" ] && [ ! -e "$rd/11-2.expired" ] && pass "sampler: the PROBE never mutates: the expired record is still a plain file (prune is the helper's one writer, #280 r2)" || fail "PROBE mutated: $(ls "$rd" | tr '\n' ' ')"
@@ -248,6 +277,12 @@ check "$p" "RESV,ERR" "sampler: an unreadable record is RESV,ERR, never skipped 
 printf '300 %s s-a morpheus %s\n' "$((nowe - 5))" "$((nowe - 10))" > "$rd/16-7"       # started, past its expiry: still counted
 resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
 check "$resv" "RESV,OK,1300" "sampler: a STARTED reservation past its expiry still counts (1000 + 300): released by SubagentStop, not by time (r4 item 2)"
+# the same read 120 s later, as a loaded host reaches this line (a sharded gate, 2026-12-24: RESV,OK,300): a date stub
+# on PATH answers +%s with nowe + 120 (its own control first); the unstarted reservations above must still count
+mkdir -p "$TMP/clock120"; printf '#!/bin/sh\n[ "$1" = +%%s ] && { echo %s; exit 0; }\nexec %s "$@"\n' "$((nowe + 120))" "$(command -v date)" > "$TMP/clock120/date"; chmod +x "$TMP/clock120/date"
+check "$(PATH="$TMP/clock120:$PATH" date +%s)" "$((nowe + 120))" "control: the clock stub answers nowe + 120"
+resv=$(python3 "$LIB" probe-script gpu1 | HOME="$h" DREAMTEAM_RESERVATIONS= PATH="$TMP/clock120:$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
+check "$resv" "RESV,OK,1300" "sampler, read 120 s later (a loaded host): the unstarted reservations still count (1000 + 300)"
 rm -f "$rd/16-7"
 fresh; probe_fixture gpu1 1 0 10240; sed -i 's/^RESV,.*/RESV,ERR/' "$PROBES/gpu1.probe"; unset RESV_DIR
 check "$(claim gpu1:0 --lane drift-gems --until 2h --peak-ram 4322 --peak-vram 3000)" 75 "RESV,ERR (the reservations could not be read on the host): REFUSED"
@@ -591,14 +626,14 @@ P="$TMP/proj/-work-lane"; mkdir -p "$P"
 line() { jq -nc --arg who "$1" --arg c "$2" --arg id "$3" \
   '{type:"assistant", agentName:(if $who == "" then null else $who end), teamName:"t", cwd:"/work",
     timestamp:"2026-09-29T12:00:00Z", message:{content:[{type:"tool_use", id:$id, name:"Bash", input:{command:$c}}]}}'; }
-{ line fixture-lane "ssh gpu1 'CUDA_VISIBLE_DEVICES=1 nohup python train.py > t.log 2>&1 &'" a1
+{ line fixture-lane "ssh gpu1 'CUDA_VISIBLE_DEVICES=0 nohup python train.py > t.log 2>&1 &'" a1   # the real fleet: index 0 is gpu1:1
   line fixture-lane 'cat tools/gpu1_launch.sh' a2
   line fixture-lane 'cat tools/gpu1_launch.sh' a2                      # a resumed transcript repeats a line
   line "" "CUDA_VISIBLE_DEVICES=0 python train.py" a3; } > "$P/s.jsonl"   # an orchestrator: passes by design
 out=$(python3 "$ROOT/scripts/lib/gpu_replay.py" --projects "$TMP/proj" --since '2026-09-29 00:00' --until '2026-09-30 00:00' --plugin "$ROOT" 2>&1)
 case "$out" in *"calls in the window: **2**"*) pass "replay: counts the lane's 2 calls once each, skips the orchestrator" ;; *) fail "replay calls: $(echo "$out" | sed -n 3p)" ;; esac
 case "$out" in *"would-block with no claims seeded): **1**"*) pass "replay: the one launch is a would-block, the read is not" ;; *) fail "replay launches: $(echo "$out" | sed -n 5p)" ;; esac
-case "$out" in *"[gpu1:1] (CUDA_VISIBLE_DEVICES=1"*) pass "replay: names the lane's card" ;; *) fail "replay card: $out" ;; esac
+case "$out" in *"[gpu1:1] (CUDA_VISIBLE_DEVICES=0"*) pass "replay: names the lane's card (index 0 on the real fleet is gpu1:1)" ;; *) fail "replay card: $out" ;; esac
 # the replay's copy of the pre-filter honours bash quoting (*"source "*): a launch only that line lets through is no miss
 mkdir -p "$TMP/g2" "$TMP/proj3/-w"; printf '%s\n' 'CUDA_VISIBLE_DEVICES=0 python train.py' > "$TMP/g2/gpujob"
 jq -nc --arg c "source gpujob" --arg cwd "$TMP/g2" '{type:"assistant", agentName:"fixture-lane", teamName:"t", cwd:$cwd,
@@ -871,6 +906,95 @@ for ISH in bash sh; do
   fi
 done
 unset ISH
+
+# ── 9. a dead card (Flow eb9d9f0e): the REAL fleet.json ─────────────────────────────────────────────
+# gpu1's 03:00.0 P102 fell off the PCI bus on 12-25 01:57 and a warm reboot (12-27 07:28) did not bring it back.
+# CUDA then numbers the surviving 04:00.0 card 0, so the fleet's static index 1 sent runs to a device that is not there.
+unset DREAMTEAM_GPU_FLEET
+fresh
+out=$(G "$ORCH" claim gpu1:0 --lane drift-gems --until 2h --peak-ram 2000 --peak-vram 2000 --dry-run 2>&1); r=$?
+case "$r:$out" in 75:*"off the PCI bus"*) pass "dead card: a compute claim on gpu1:0 is refused with the reason" ;; *) fail "dead card compute: rc=$r $out" ;; esac
+out=$(G "$ORCH" claim gpu1:0 --lane drift-gems --until 2h --peak-ram 2000 --peak-vram 2000 --vulkan --dry-run 2>&1); r=$?
+case "$r:$out" in 75:*"no Vulkan"*) pass "dead card: a --vulkan claim is refused too (caps.vulkan false)" ;; *) fail "dead card vulkan: rc=$r $out" ;; esac
+out=$(G "$ORCH" claim familiar:xpu0 --lane drift-gems --until 2h --peak-ram 1000 --peak-vram 1000 --vulkan --dry-run 2>&1); r=$?
+check "$r" 0 "control: a --vulkan claim on a compute-blocked card that HAS Vulkan (familiar:xpu0) is still admitted"
+claim gpu1:1 --lane drift-gems --until 2h --peak-ram 2878 --peak-vram 3000 >/dev/null
+probe_fixture gpu1 0 0 10240                    # the real gpu1 now: 04:00.0 at index 0 (the pair-fleet probe had it at 1)
+out=$(G drift-gems@jp run --card gpu1:1 --name g1-live --dry-run -- bash tools/run_exp.sh 2>&1)
+case "$out" in *remote_run.sh*"--gpu 0 "*) pass "the surviving gpu1 card (04:00.0) launches as CUDA index 0" ;; *) fail "gpu1:1 index: $out" ;; esac
+# a claim made while the card was healthy (the pair fixture), run after fleet.json marks it dead (the real fleet)
+DREAMTEAM_GPU_FLEET="$TMP/fleet-pair.json" G "$ORCH" claim gpu1:0 --lane reverie-gems --until 2h --peak-ram 2000 --peak-vram 2000 >/dev/null 2>&1
+out=$(G reverie-gems@jp run --card gpu1:0 --vulkan --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 75:*"no Vulkan"*) pass "an older claim on the dead card cannot run Vulkan either (run's own check)" ;; *) fail "run vulkan on dead: rc=$r $out" ;; esac
+out=$(G reverie-gems@jp run --card gpu1:0 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 75:*"cannot run compute"*) pass "an older claim on the dead card cannot run compute (control: the existing check)" ;; *) fail "run compute on dead: rc=$r $out" ;; esac
+# inventory --check matches each card to nvidia-smi by its PCI address, so a renumbered or vanished card is caught
+gpu_probe() {  # gpu_probe <host> <line>...: the probe output with exactly these GPU lines
+  local h=$1; shift; { printf '%s\n' "$@"; echo "MEM,9000000,0,0"; echo "LANE,OK,0"; echo "RESV,OK,0"; echo "DISK,/,50"; echo "PAUSE,0"; } > "$PROBES/$h.probe"
+}
+gpu_probe gpu1 "GPU,0,00000000:04:00.0,0,10240,0"
+out=$(G "$ORCH" inventory --check gpu1 2>&1); r=$?
+case "$r:$out" in 0:*"no drift"*) pass "inventory --check: the real gpu1 (04:00.0 at index 0) shows no drift" ;; *) fail "check ok: rc=$r $out" ;; esac
+gpu_probe gpu1 "GPU,1,00000000:04:00.0,0,10240,0"
+out=$(G "$ORCH" inventory --check gpu1 2>&1); r=$?
+case "$r:$out" in 1:*"INDEX DRIFT gpu1:1"*"index 1"*) pass "inventory --check: a card at another CUDA index than fleet.json says is DRIFT" ;; *) fail "check index: rc=$r $out" ;; esac
+gpu_probe gpu1 "GPU,0,00000000:05:00.0,0,10240,0"
+out=$(G "$ORCH" inventory --check gpu1 2>&1); r=$?
+case "$r:$out" in 1:*"ABSENT gpu1:1"*"04:00.0"*) pass "inventory --check: a card whose PCI address nvidia-smi does not list is ABSENT" ;; *) fail "check absent: rc=$r $out" ;; esac
+
+# ── 9b. the live CUDA index comes from the card's PCI address (row 8b5f1d55, dt#791's follow-up) ─────────────────
+# fleet.json's index is a snapshot: CUDA renumbers when a card leaves or returns. Admission, the board and the launch
+# read the index nvidia-smi gives the card's pci NOW. The real fleet: gpu1:1 (04:00.0) at index 0.
+# 03:00.0 comes back and takes index 0, full; the claimed 04:00.0 is now index 1, empty
+gpu_probe gpu1 "GPU,0,00000000:03:00.0,9500,10240,0" "GPU,1,00000000:04:00.0,0,10240,0"
+out=$(G drift-gems@jp run --card gpu1:1 --name g1-renum --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 0:*remote_run.sh*"--gpu 1 "*) pass "renumbered: gpu1:1 (04:00.0, now index 1) launches as --gpu 1, its live VRAM read at index 1" ;; *) fail "renumbered launch: rc=$r $out" ;; esac
+# the other way round: 04:00.0 (index 1) is full, 03:00.0 (index 0) is empty: the refusal reads the claimed card
+gpu_probe gpu1 "GPU,0,00000000:03:00.0,0,10240,0" "GPU,1,00000000:04:00.0,9500,10240,0" "APP,00000000:04:00.0,4242,9400,python"
+out=$(G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 75:*"in use: 4242 9400MiB python"*) pass "renumbered: live VRAM is read at the card's pci (04:00.0 full), not at fleet.json's index 0" ;; *) fail "renumbered vram: rc=$r $out" ;; esac
+b=$(G "$ORCH" board --json 2>/dev/null | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin)["cards"] if x["card"]=="gpu1:1"][0]; print(c["used_mib"], [a["pid"] for a in c["apps"]])')
+check "$b" "9500 ['4242']" "renumbered: the board shows gpu1:1's own VRAM and process (04:00.0 at index 1)"
+# 04:00.0 is not listed while nvidia-smi answers: the card is off the bus, so nothing launches on whatever has its old index
+gpu_probe gpu1 "GPU,0,00000000:03:00.0,0,10240,0"
+out=$(G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 75:*"lists no GPU at 04:00.0"*) pass "absent: a run on a card whose pci nvidia-smi does not list is refused, never sent to another card's index" ;; *) fail "absent run: rc=$r $out" ;; esac
+b=$(G "$ORCH" board --json 2>/dev/null | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin)["cards"] if x["card"]=="gpu1:1"][0]; print(c["used_mib"], c.get("cuda_index"))')
+check "$b" "None None" "absent: the board shows no VRAM for a card nvidia-smi does not list (not 03:00.0's)"
+# controls: the real layout launches at index 0; a host whose nvidia-smi gives no GPU line falls back to fleet.json
+gpu_probe gpu1 "GPU,0,00000000:04:00.0,0,10240,0"
+out=$(G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 0:*"--gpu 0 "*) pass "control: the real gpu1 (04:00.0 at index 0) launches as --gpu 0" ;; *) fail "control real: rc=$r $out" ;; esac
+# dt#803 r1 row 1: a launch never falls back to fleet.json's snapshot index. When nvidia-smi on the host cannot be
+# read (no GPU rows, or the probe's 12 s ran out on a loaded host while the launch's own ssh still gets through), the
+# CUDA index of a card with a pci is unknown, so run refuses; the board keeps its fallback (it only shows)
+gpu_probe gpu1
+out=$(G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 75:*"cannot read nvidia-smi on gpu1"*) pass "no nvidia-smi rows: run refuses (the CUDA index is unknown), never launches at fleet.json's snapshot index" ;; *) fail "run unreadable: rc=$r $out" ;; esac
+b=$(G "$ORCH" board --json 2>/dev/null | python3 -c 'import json,sys; c=[x for x in json.load(sys.stdin)["cards"] if x["card"]=="gpu1:1"][0]; print(c.get("cuda_index"))')
+check "$b" "0" "no nvidia-smi rows: the board still shows fleet.json's index (it only shows)"
+# r1 row 4a: one probe per run, so the VRAM read and the launch see the same numbering (C9)
+gpu_probe gpu1 "GPU,0,00000000:04:00.0,0,10240,0"; rm -f "$PROBES/gpu1.seq"
+G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh >/dev/null 2>&1
+check "$(grep -c '^PROBE' "$PROBES/gpu1.seq" 2>/dev/null)" "1" "one nvidia-smi probe per run: VRAM check and launch index come from the same read"
+# r1 rows 3 and 4b: a fleet pci written with a domain or in upper case, and an upper-case nvidia-smi bus, still match
+python3 - "$ROOT/gpu/fleet.json" "$TMP/fleet-dom.json" "$TMP/fleet-hex.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1])); f["cards"]["gpu1:1"]["pci"] = "0000:04:00.0"; json.dump(f, open(sys.argv[2], "w"))
+f["cards"]["gpu1:1"]["pci"] = "0a:00.0"; json.dump(f, open(sys.argv[3], "w"))   # fleet lower case, nvidia-smi upper
+PY
+out=$(DREAMTEAM_GPU_FLEET="$TMP/fleet-dom.json" G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 0:*"--gpu 0 "*) pass "a fleet pci with a domain (lspci -D form) matches nvidia-smi's bus" ;; *) fail "domain run: rc=$r $out" ;; esac
+out=$(DREAMTEAM_GPU_FLEET="$TMP/fleet-dom.json" G "$ORCH" inventory --check gpu1 2>&1); r=$?
+case "$r:$out" in 0:*"no drift"*) pass "inventory --check: a fleet pci with a domain is not ABSENT" ;; *) fail "domain check: rc=$r $out" ;; esac
+gpu_probe gpu1 "GPU,0,00000000:0A:00.0,0,10240,0"
+out=$(DREAMTEAM_GPU_FLEET="$TMP/fleet-hex.json" G drift-gems@jp run --card gpu1:1 --dry-run -- bash tools/run_exp.sh 2>&1); r=$?
+case "$r:$out" in 0:*"--gpu 0 "*) pass "an upper-case hex bus (0A:00.0) from nvidia-smi matches the fleet's pci" ;; *) fail "hex run: rc=$r $out" ;; esac
+# r1 row 2: the guard maps CUDA_VISIBLE_DEVICES=N to the card whose fleet.json index is N, not the card NAMED host:N
+# (on the real fleet index 0 is gpu1:1 at 04:00.0; gpu1:0 is the dead card off the bus)
+check "$(DREAMTEAM_AGENT_ID=x python3 "$LIB" detect 'ssh gpu1 "CUDA_VISIBLE_DEVICES=0 python x.py"' | jq -r '.cards | join(",")')" "gpu1:1" "detect: on the real fleet CUDA_VISIBLE_DEVICES=0 on gpu1 is gpu1:1 (index 0), not the dead gpu1:0"
+check "$(DREAMTEAM_AGENT_ID=x python3 "$LIB" detect 'ssh gpu1 "CUDA_VISIBLE_DEVICES=1 python x.py"' | jq -r '.cards | join(",")')" "" "detect: on the real fleet gpu1 has no CUDA index 1: the process sees no GPU, not a launch"
+probe_fixture gpu1 1 0 10240
 
 echo ""
 echo "test-gpu: $PASS passed, $FAIL failed"

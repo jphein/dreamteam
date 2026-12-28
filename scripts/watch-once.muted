@@ -1,0 +1,10 @@
+# watch-once.sh: check names whose [check-fail] lines the lead has RULED as known and repeating (names only; one per line;
+# '#' starts a comment). A muted line no longer ends the watch: it is still printed on stderr with "(muted)" and the exit
+# summary counts it, so nothing is dropped silently. Add a name with the date and the ruling; REMOVE it when the cause is fixed.
+helpdesk-asks
+fleetwatch-run
+rum-tag
+vault-locked
+docuseal-cve
+starred-cards   # ruled known 12-24 01:5x: hourly since 01:34
+raven-broker-auth   # ruled known 12-26 08:2x, renewed 12-27 06:4x (lead): until hop 8 applies, no fixed date. The broker runs P2 35c8f485; the hop 8 render 5a74dadb waits for its window (rows 86c113f6, 249d456d); remove after hop 8
