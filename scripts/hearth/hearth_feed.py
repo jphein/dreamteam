@@ -2,8 +2,8 @@
 """hearth feed: writes the hearth/1 feed (contract: ~/.local/state/hearth/CONTRACT.md on familiar; Flow 0e097724).
 
 Every tick (about 5 s) on familiar:
-  - hearth_collect.py here (familiar's lanes), and over ONE ssh each on serialhub, gpu0 and gpu1 (lanes + gate),
-    in parallel; each host's lines are redacted on that host before they leave it;
+  - hearth_collect.py here (familiar's lanes), and over ONE ssh each on serialhub, gpu0 and gpu1 (lanes + gate)
+    and katana (JP's desktop: registered sessions only, no pane line), in parallel; each host's lines are redacted on that host before they leave it;
   - the plan's /api/flow (one read): each lane's current row (in-progress, else blocked, else needs-jp, else ordered;
     the newest), blocked_since = state_at while the row is blocked;
   - hearth_edges.py in the hearth venv: the broker's per-subject counts as the read-only checker; an edge is the rise of
@@ -33,7 +33,9 @@ sys.path.insert(0, HERE)
 from hearth_collect import flight  # noqa: E402  (one shape rule for a raven in flight, on the host and here)
 OUT = os.path.expanduser("~/.local/state/hearth/fleet.json")
 WINDOW_S, STALE_S = 5, 15
-LANE_HOSTS = ("familiar", "serialhub", "gpu0", "gpu1")
+LANE_HOSTS = ("familiar", "serialhub", "gpu0", "gpu1", "katana")
+DESKTOPS = ("katana",)      # a person's own machine: only registered sessions, never a pane line (Flow d57dbe69)
+HOSTS = LANE_HOSTS
 GATE_HOSTS = ("serialhub", "gpu0", "gpu1")
 ORDER = {"in-progress": 0, "blocked": 1, "needs-jp": 2, "ordered": 3}
 OPEN = set(ORDER)
@@ -57,6 +59,7 @@ def registry(path=None):
         for al in a.get("aliases") or []:
             names.setdefault(al, aid)
     names.setdefault("spire", "sen")
+    names.setdefault("ember", "squire")      # Squire's tmux session on katana (raven's wake target there)
     return info, names
 
 
@@ -72,7 +75,7 @@ def collect_cmd(host, info, names):
         if info.get(aid, {}).get("host") == host:
             maps += ["--map", f"{sess}={aid}:{info[aid]['mailbox']}"]
     lanes = host in LANE_HOSTS
-    args = ["--host", host] + ([] if lanes else ["--no-lanes"]) + (maps if lanes else [])
+    args = ["--host", host] + ([] if lanes else ["--no-lanes"]) + (maps if lanes else []) + (["--registered-only"] if host in DESKTOPS else [])
     if host == "familiar":
         return shlex.split(os.environ.get("HEARTH_COLLECT", f"python3 -I {HERE}/hearth_collect.py")) + args
     remote = os.environ.get("HEARTH_REMOTE_COLLECT", "~/Projects/dreamteam/scripts/hearth/hearth_collect.py")
@@ -211,7 +214,7 @@ class Feed:
 
     def tick(self):
         info, names = registry()
-        hosts = os.environ.get("HEARTH_HOSTS", "familiar,serialhub,gpu0,gpu1").split(",")
+        hosts = os.environ.get("HEARTH_HOSTS", ",".join(HOSTS)).split(",")
         with ThreadPoolExecutor(len(hosts) + 1) as ex:
             futs = {h: ex.submit(run_json, collect_cmd(h, info, names), 4 if h == "familiar" else 6) for h in hosts}
             efut = ex.submit(run_json, shlex.split(os.environ.get(

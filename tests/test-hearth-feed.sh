@@ -347,6 +347,34 @@ print([(l['name'], l['host']) for l in F.Feed().tick()['lanes']], [u['lane'] for
   is "$h: its lanes are in the feed, its gate is read" "$(tail -n 1 "$T/lanes.$h")" "[('lane-g', '$h')] ['lane-a']"
 done
 
+# Squire (Flow d57dbe69) runs on katana in the tmux session `ember`, whose pane command is the launcher's bash with claude
+# below it. katana is JP's desktop and the feed is served without a login: registered sessions only, and no pane line.
+mkdir -p "$T/proc/700/task/700" "$T/proc/701/task/701" "$T/proc/702" "$T/proc/800/task/800" "$T/proc/801"
+echo "701 " > "$T/proc/700/task/700/children"; echo bash > "$T/proc/700/comm"          # bash -> timeout -> claude
+echo "702 " > "$T/proc/701/task/701/children"; echo timeout > "$T/proc/701/comm"; echo 2.1.355 > "$T/proc/702/comm"
+echo "801 " > "$T/proc/800/task/800/children"; echo bash > "$T/proc/800/comm"; echo vim > "$T/proc/801/comm"
+printf 'registry: x\nagents:\n  squire: {host: katana}\n  sen: {host: familiar}\n' > "$T/kreg.yaml"
+{ echo "  PRIVATE-9c1d a page JP has open"; frame ""; echo "  esc to interrupt"; } > "$T/panes/7"
+cp "$T/panes/7" "$T/panes/8"
+printf 'ember\t0\t0\t%%7\tbash\t700\njp-own\t0\t0\t%%8\tclaude\t900\n' > "$T/panes.list"
+ktick() { HEARTH_REGISTRY="$T/kreg.yaml" HEARTH_GITLEAKS="$GL_FAST" HEARTH_HOSTS=katana HEARTH_SSH="$T/bin/ssh -o BatchMode=yes -o ConnectTimeout=4" \
+  HEARTH_REMOTE_COLLECT="$H/hearth_collect.py" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" python3 -I "$H/hearth_feed.py" --once --out "$T/state/k.json"; }
+kq() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$T/state/k.json" "$1" 2>&1 | tail -n 1; }
+ktick
+is "katana: Squire is in the feed by name, and nobody's own session is" "$(kq '[(l["name"], l["host"]) for l in d["lanes"]]')" "[('squire', 'katana')]"
+is "katana: Squire's state is read" "$(kq '[l["state"] for l in d["lanes"]]')" "['busy']"
+is "katana: no pane line is sent" "$(kq '[l["lines"] for l in d["lanes"]]')" "[[]]"
+case "$(cat "$T/state/k.json")" in *PRIVATE-9c1d*|*jp-own*) bad "a desktop's pane text or own session reached fleet.json" ;; *) ok ;; esac
+printf 'ember\t0\t0\t%%7\tbash\t800\n' > "$T/panes.list"; ktick
+is "katana: a shell with no claude below it is no lane" "$(kq 'd["lanes"]')" "[]"
+printf 'ember\t0\t0\t%%7\tbash\t999\n' > "$T/panes.list"; ktick
+is "katana: a process that is gone is no lane, and the host was read" "$(kq '(d["lanes"], d["hosts"][0]["reachable"])')" "([], True)"
+is "the feed asks katana by default" "$(python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print('katana' in F.HOSTS, 'katana' in F.GATE_HOSTS)" 2>&1 | tail -n 1)" "True False"
+# on every host a shell over claude is a lane only when the registry names the session; panes.list is put back after it
+printf 'plan-62\t0\t0\t%%3\tbash\t700\nother\t0\t0\t%%3\tbash\t700\n' > "$T/panes.list"
+is "a shell over claude counts for a mapped session only" "$(collect | python3 -I -c 'import json,sys; print([l["name"] for l in json.load(sys.stdin)["lanes"]])')" "['plan-chat']"
+printf 'lane-g\t0\t0\t%%1\tclaude\n' > "$T/panes.list"
+
 # the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else
 U="$ROOT/systemd/hearth-feed.service"
 is "the unit has one ExecStart" "$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=' "$U")" "1"
