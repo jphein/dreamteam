@@ -155,7 +155,7 @@ lg="$T/cover-a-g.log $T/cover-h-k.log $T/cover-l-m.log $T/cover-n-r.log $T/cover
 cover "$T/cv" "$F" $lg
 [ "$(cat "$T/cv.rc")" = 0 ] && [ "$(last "$T/cv")" = "ALL SUITES PASS ($n/$n)" ] \
   && ok "cover: the six shard logs of the real-suite tree give ALL SUITES PASS ($n/$n)" || bad "cover six: rc $(cat "$T/cv.rc"), '$(tail -c 300 "$T/cv.out")'"
-# shellcheck disable=SC2086
+# shellcheck disable=SC2046,SC2086  # a list of log paths, less the s-s one
 cover "$T/cvm" "$F" $(sed 's# [^ ]*cover-s-s.log##' <<<"$lg")
 [ "$(cat "$T/cvm.rc")" = 1 ] && ! grep -q '^ALL SUITES PASS' "$T/cvm.out" && grep -q 'not kept by any shard' "$T/cvm.out" && grep -q 'test-self-audit.sh' "$T/cvm.out" \
   && ok "cover: a missing shard (s-s): rc 1, the unkept suites named, no full-gate line" || bad "cover missing: rc $(cat "$T/cvm.rc"), '$(tail -c 300 "$T/cvm.out")'"
