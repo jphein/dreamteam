@@ -35,6 +35,7 @@ w tests/test_utnoguard_fail.py "${UT}class T(unittest.TestCase):\n    def testFa
 # --- the trusted shape (claude-config's hooks/tests/test_*.py): TestCase tests and a guard that is only unittest.main()
 w tests/test_ut_fail.py "${UT}class T(unittest.TestCase):\n    def testFails(self):\n        self.fail()\n${G}    unittest.main(verbosity=2)\n"
 w tests/test_ut_pass.py "${UT}class T(unittest.TestCase):\n    def test_ok(self):\n        pass\n${G}    unittest.main()\n"
+w tests/test_utfactory_fail.py "${UT}class T(unittest.TestCase):\n    pass\ndef _make():\n    def test(self):\n        self.fail()\n    test.__name__ = 'test_made'\n    return test\nsetattr(T, 'test_made', _make())\n${G}    unittest.main(verbosity=1)\n"
 w tests/test_utinherit_pass.py "${UT}class Base(unittest.TestCase):\n    pass\nclass T(Base):\n    def test_ok(self):\n        pass\n${G}    unittest.main(verbosity=1)\n"
 # --- no tests at all: a plain script, its exit is its verdict
 w tests/test_plain_fail.py 'import sys\nsys.exit(3)\n'
@@ -45,7 +46,7 @@ w hooks/tests/test-sh-pass.sh 'echo ok\n'
 w tests/sub/test_deep.py 'def test_a():\n    assert False\n'
 w tests/x_test.py 'def test_a():\n    assert False\n'
 
-RED_ANY="tests/test_plain_fail.py tests/test-sh-fail.sh tests/test_ut_fail.py"
+RED_ANY="tests/test_plain_fail.py tests/test-sh-fail.sh tests/test_ut_fail.py tests/test_utfactory_fail.py"
 ZERO_ANY="tests/test_plain_pass.py hooks/tests/test-sh-pass.sh tests/test_ut_pass.py tests/test_utinherit_pass.py"
 NEEDS_PYTEST_RED="tests/test_pytest_fail.py hooks/tests/test_pytest_async_fail.py tests/test_camel_fail.py tests/test_spaces_fail.py
   tests/test_tab_fail.py tests/test_star_fail.py tests/test_docguard_fail.py tests/test_guard_fail.py tests/test_passguard_fail.py
