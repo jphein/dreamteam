@@ -7,6 +7,7 @@
 # waiters at once (three queued jobs all run within seconds, not one fallback interval each: a bare "raise the poll to 30 s" is not a fix); (3) the
 # queue order is kept; (4) the same with two slots. WAITCPU_SCRIPT runs the cases against another copy (tests/perturb-heavy-run-wait-cpu.sh).
 set -uo pipefail
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="${WAITCPU_SCRIPT:-$R/scripts/heavy-run.sh}"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }

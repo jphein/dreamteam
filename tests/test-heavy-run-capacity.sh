@@ -11,6 +11,7 @@
 # (default 6144 MB): under it it waits, starts when memory returns, is 75 with CMD not run when it never does, an
 # unreadable meminfo holds it, --probe --small says busy, 0 turns the floor off, and a heavy job never checks it.
 set -uo pipefail
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }

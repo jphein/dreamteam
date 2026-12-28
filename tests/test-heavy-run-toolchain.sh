@@ -10,6 +10,7 @@
 # (a test suite) runs as before with no toolchain at all; a compiler named only in a comment is not a run. A job's own
 # exit 127 is its status. --expect-artifact: a job that exits 0 with a named path missing or empty is 65.
 set -uo pipefail
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }

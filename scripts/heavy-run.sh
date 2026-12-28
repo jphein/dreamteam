@@ -20,7 +20,7 @@
 # never keep the host locked. The trade-off: if this wrapper itself is killed, the lock frees while CMD may still run.
 # The holder file (LOCK.holder) is for people to read, never trusted for a decision: the flock alone decides.
 # NAME: --who, else AGENT_MAIL_FROM, else ASK_WHO, else the login user.
-# Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH, or behind a mise shim with no version set (TOOLCHAIN PATH; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
+# Exit: CMD's status · 65 the job exited 0 and an --expect-artifact PATH is missing or empty · 69 the job runs a compiler (cargo, rustc, go) found on no PATH, or behind a mise shim with no version set (TOOLCHAIN PATH; CMD not run), or this host's setup is missing a piece (HOST SETUP; CMD not run) · 78 its private TMPDIR's base is on a tmpfs (scripts/lane-tmp-run.sh; CMD not run) · 75 not
 # acquired in time · 22 usage (also a lock path that is a symlink or not a regular file,
 # or a queue path that is a symlink or not a directory; a host list or --host that is not host names, and a run, or a
 # --probe --small, that cannot read this host's name: see HOST LISTS).
@@ -196,6 +196,20 @@
 #   the job's cwd (`go version`, `cargo --version`; 30 s); a shim with no version set for its tool exits nonzero, and
 #   the run is 69 with one line naming the shim and its first error line. A real binary is not asked. A job's
 #   own exit 127 (command not found) is its status, never 0.
+#
+# HOST SETUP (friction ebefc03, 2026-12-26: a gate ticket on exchange held a heavy slot 30 min, then failed rc 1 on host
+#   setup: no ~/srv/tmp, and gopkg.in/yaml.v3 missing from the Go module cache with GOPROXY off). Right after the compiler
+#   preflight, before a ticket or a slot, every run on this host (heavy, --small, --long; detached and capped runs in
+#   their inner run, so a detached log ends exit 69) checks two things; --probe and --queue ask neither. (1) ~/srv/tmp
+#   (HEAVY_RUN_SRV_TMP; empty turns it off) exists, is a directory (a link to one counts), is this user's, and its mode
+#   ends in 700. (2) When the job's working directory holds a go.mod and a go is on the job's PATH plus the toolchain
+#   dirs, `go mod download` with GOPROXY=off GOFLAGS=-mod=readonly GOWORK=off on a COPY of go.mod/go.sum (-modfile, so
+#   the job's tree is never written; go writes go.sum even under readonly) succeeds there (120 s); a vendored module
+#   (vendor/modules.txt, or GOFLAGS -mod=vendor) is not asked, since it builds from vendor/; no go there is not asked (the
+#   compiler preflight refuses a job that runs go). Either missing: 69 with one line naming the host and the piece (the
+#   path and its mode, or the first module path go could not find); a ~/srv/tmp miss also names the fix as a command
+#   with the real path ("fix: chmod 700 /home/u/srv/tmp", "fix: mkdir -p -m 700 ..."); CMD never runs, no ticket. A run sent
+#   to another host (--host) is checked there, by that host's own heavy-run.
 #
 # --expect-artifact PATH (repeatable; opt-in, the hook a build gate adopts: its job passes the binary it built). PATH is
 #   relative to the job's working directory (with --host, DIR on the far host), or absolute. When the job exits 0 and
@@ -737,6 +751,44 @@ if [ "$PROBE" = 0 ]; then
       fi
     fi
   done
+fi
+# HOST SETUP (see the header): this host, before any ticket or slot; a --queue read and --probe ask nothing.
+if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ]; then
+  st=${HEAVY_RUN_SRV_TMP-$HOME/srv/tmp}
+  if [ -n "$st" ]; then
+    sp=$(clean "$st" 160)   # the resolved path, cleaned, in the reason and in the fix command
+    if [ ! -e "$st" ]; then why="$sp does not exist"; fix="mkdir -p -m 700 $sp"
+    elif [ ! -d "$st" ]; then why="$sp is not a directory"; fix="mv $sp $sp.old && mkdir -m 700 $sp"
+    else
+      sm=$(stat -L -c '%a %u' -- "$st" 2>/dev/null); so=${sm#* }; sm=${sm%% *}; why=""
+      if [ "${sm: -3}" != 700 ]; then why="$sp is mode $(printf '%04o' "$((8#${sm:-0}))"), not 0700"; fix="chmod 700 $sp"
+      elif [ "$so" != "$(id -u)" ]; then why="$sp is owned by uid $so, not this user ($(id -u))"; fix="sudo chown $(id -un) $sp"; fi
+    fi
+    if [ -n "$why" ]; then
+      echo "heavy-run: not started: host setup on ${MYID:-this host}: $why; fix: $fix (HEAVY_RUN_SRV_TMP names the path); CMD not run" >&2; exit 69
+    fi
+  fi
+  # the job's go.mod resolves from this host's module cache alone (GOPROXY=off), with the go the job would find. A
+  # vendored module (vendor/modules.txt, or GOFLAGS -mod=vendor) builds from vendor/, which go mod download never
+  # reads: not asked. go mod download writes go.sum even under -mod=readonly (go 1.26.12, measured 2026-12-27), so it
+  # runs on a COPY of go.mod and go.sum (-modfile; go then reads and writes the .sum beside it) and the job's tree is
+  # never written: a go.sum missing lines stays missing them, for the job itself to report. Relative replace paths
+  # still resolve against the job's directory (the module root). GOWORK=off: -modfile and a workspace do not mix.
+  if [ -f go.mod ] && [ ! -f vendor/modules.txt ] && [[ "${GOFLAGS-}" != *-mod=vendor* ]] && gocmd=$(type -P go 2>/dev/null); then
+    if ! gtd=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/heavy-run-gomod.XXXXXX" 2>/dev/null) \
+       || ! cp -- go.mod "$gtd/pre.mod" || { [ -f go.sum ] && ! cp -- go.sum "$gtd/pre.sum"; }; then
+      echo "heavy-run: host setup on ${MYID:-this host}: no scratch copy of go.mod for the Go module check; not checked" >&2
+    else
+      gerr=$(GOPROXY=off GOFLAGS=-mod=readonly GOWORK=off timeout -k 5 120 "$gocmd" mod download -modfile="$gtd/pre.mod" 2>&1 >/dev/null); grc=$?
+      rm -rf -- "$gtd"
+      if [ "$grc" != 0 ]; then
+        gmod=$(grep -oE '[A-Za-z0-9][A-Za-z0-9._~/+-]*@v[0-9][^:[:space:]]*' <<<"$gerr" | head -n 1)
+        if [ -n "$gmod" ]; then why="the job's go.mod needs $(clean "$gmod" 160), not in the Go module cache"
+        else why="the job's go.mod does not resolve offline: $(clean "$(grep -m 1 . <<<"$gerr")" 200)"; fi
+        echo "heavy-run: not started: host setup on ${MYID:-this host}: $why (go mod download with GOPROXY=off on a copy of go.mod in $(clean "$PWD" 160)); CMD not run" >&2; exit 69
+      fi
+    fi
+  fi
 fi
 POLL=${HEAVY_RUN_POLL:-60}
 [[ "$POLL" =~ ^[1-9][0-9]{0,4}$ ]] || POLL=60

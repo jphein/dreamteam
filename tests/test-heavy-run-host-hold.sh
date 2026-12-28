@@ -3,6 +3,7 @@
 # 22592918, friction 9b5feaa). The stub ssh drops the variable, as ssh does; what is checked is the limit wired on the
 # far side: a `timeout` shim records every call.
 set -u
+export HEAVY_RUN_SRV_TMP=""   # the host-setup ~/srv/tmp check is off here (temp HOME); its suite: test-heavy-run-preflight-host.sh
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
