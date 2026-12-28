@@ -7,4 +7,4 @@ rum-tag
 vault-locked
 docuseal-cve
 starred-cards   # ruled known 12-24 01:5x: hourly since 01:34
-raven-broker-auth   # ruled known 12-26 08:2x, renewed 12-27 06:4x (lead): until hop 8 applies, no fixed date. The broker runs P2 35c8f485; the hop 8 render 5a74dadb waits for its window (rows 86c113f6, 249d456d); remove after hop 8
+raven-broker-auth   # ruled known 12-26 08:2x, renewed 12-27 06:4x and 12-28 08:47 (lead): until hop 8 applies; it waits on JP's AT-CONSOLE line, no fixed date. The broker runs P2 35c8f485, main holds the hop 8 render 5a74dadb (rows 1ef09add, 86c113f6, 249d456d); remove when hop 8 applies
