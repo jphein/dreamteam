@@ -97,9 +97,12 @@ mutate "a collaborator's ruling is quoted" 'RULERS = {"OWNER", "MEMBER"}' 'RULER
 mutate "an untrusted ruling is quoted" '        if str(c.get("author_association") or "").upper() not in RULERS:
             continue
         lines = str(c.get("body")' '        lines = str(c.get("body")'
-mutate "a comment that only quotes a ruling counts as one" '        if not _one(lines, "lead-ruling: v1 "):' '        if False:'
-mutate "a quoted token line counts" '        if not _one(lines, "lead-ruling: v1 "):' '        if not any("lead-ruling: v1 " in x for x in lines):'
-mutate "no merge sentence reads as no condition" 'no sentence with the word "merge" was found: read the ruling before merging' 'no condition line'
+mutate "a comment that only quotes a ruling counts as one" '        if QUOTED.match(lines[0]) or not _plain' '        if not _plain'
+mutate "an HTML quote counts as a ruling" '(?:>|<blockquote\b)' '(?:>)'
+mutate "an indented quote counts as a ruling" 're.compile(r"\s*(?:>' 're.compile(r"(?:>'
+mutate "a ruling written by hand is skipped" '        if QUOTED.match(lines[0]) or not _plain' '        if not _one(lines, "lead-ruling: v1 ") or QUOTED.match(lines[0]) or not _plain'
+mutate "no merge sentence reads as no condition" "            return f' · ruling {cid}: no sentence with the word \"merge\" was found: read the ruling before merging'" '            return f" · ruling {cid}: no condition line"'
+mutate "a ruling text with its own token line is posted" '    if any(x.startswith("lead-ruling: v1 ") for x in text.split("\n")):' '    if False:'
 echo "---"
 echo "$red red, $green still green, $na not applied, $herr harness errors"
 [ "$green" -eq 0 ] && [ "$na" -eq 0 ] && [ "$herr" -eq 0 ]

@@ -512,8 +512,7 @@ ok "r2#2: a ruling read-back that answers a JSON list is exit 4, not a crash (rc
 # THE CONDITION TRAVELS WITH THE STAMP (Flow 343a0ea8, 2026-12-25): a guard PR's ruling said "merge via pr-merge.sh after
 # the full suite's line at <sha>", the stamp mail said only "merge --gated-sha", and the merge went first. The mail now
 # quotes the newest trusted ruling's condition: the whole sentence that holds the word "merge" in the ruling's body.
-TOKL='\n\nlead-ruling: v1 U1NIU0lHZmFrZQ'   # as --ruling posts it: the token on its own line
-RUL=$(printf '**Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n\nGuard class (a hook log). Evidence: xreview r2 MERGE (rounds 2); suites pass; gitleaks 0. Guard class keeps the full suite at head: merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (the queue, or the first host free). The lead aligns after. Stamp.'"$TOKL")
+RUL=$(printf '**Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n\nGuard class (a hook log). Evidence: xreview r2 MERGE (rounds 2); suites pass; gitleaks 0. Guard class keeps the full suite at head: merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (the queue, or the first host free). The lead aligns after. Stamp.')
 COND='Guard class keeps the full suite at head: merge via pr-merge.sh after the full suite'"'"'s line at c0ffee11 (the queue, or the first host free).'
 WANTC=$(printf 'send\tlane@hostb\tstamped o/r#7 at %s: merge --gated-sha · condition (ruling 7300000009): "%s"' "$HEAD" "$COND")
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL"
@@ -529,35 +528,48 @@ ok "--dry-run prints the mail with its condition (rc $rc)" '[ "$rc" = 0 ] && gre
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL"; touch "$T/gh/mailfail"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a failed mail's by-hand line carries the condition (rc $rc)" '[ "$rc" = 6 ] && grep -qF "condition (ruling 7300000009): \"$COND\"" "$T/err"'
-reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000008 OWNER "$RUL" 7300000009 OWNER "$(printf '**Lead ruling (Sen 04:10) — MERGE at c0ffee11.**\n\nRe-ruled: merge on the CI gate alone. Stamp.'"$TOKL")"
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000008 OWNER "$RUL" 7300000009 OWNER "$(printf '**Lead ruling (Sen 04:10) — MERGE at c0ffee11.**\n\nRe-ruled: merge on the CI gate alone. Stamp.')"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "the newest ruling's condition is the one quoted (rc $rc)" \
   '[ "$rc" = 0 ] && grep -qF "condition (ruling 7300000009): \"Re-ruled: merge on the CI gate alone.\"" "$T/gh/mail.log"'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 NONE "$RUL"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a ruling by an untrusted author is not quoted: the plain mail (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
-reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:04) — MERGE at c0ffee11.**\n\nDocs class, one line; mergeable clean (scripts/pr-merge.sh). Mark on sight.'"$TOKL")"
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:04) — MERGE at c0ffee11.**\n\nDocs class, one line; mergeable clean (scripts/pr-merge.sh). Mark on sight.')"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 NOSENT='no sentence with the word "merge" was found: read the ruling before merging'
 ok "THE RED: a ruling with no merge sentence says none was found, not that there is no condition (rc $rc)" \
   '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: $NOSENT" ]'
-reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:08) — MERGE at c0ffee11.**\n\nLand it only after the suite line.'"$TOKL")"
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:08) — MERGE at c0ffee11.**\n\nLand it only after the suite line.')"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "THE RED: a condition worded without the word sends the reader to the ruling (rc $rc)" \
   '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: $NOSENT" ]'
 
-# only a comment that carries the ruling's token line is a ruling: an owner's later comment that opens by quoting one is not
-QUOTE='> **Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n>\n> merge at once.'
-for how in 'no token line' 'the token line quoted' 'two token lines'; do
-  case $how in no*) q=$QUOTE;; the*) q="$QUOTE\n> lead-ruling: v1 U1NIU0lHZmFrZQ";; two*) q="$QUOTE$TOKL$TOKL";; esac
+# a later comment that opens by quoting a ruling is not one, signed or not; a ruling written by hand (no token) still is
+TOKL='\n\nlead-ruling: v1 U1NIU0lHZmFrZQ'
+for q in '> **Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n>\n> merge at once.' '  > Lead ruling (Sen 03:23) — MERGE at c0ffee11.\n> merge at once.' \
+         '<blockquote>Lead ruling (Sen 03:23) — MERGE at c0ffee11.\nmerge at once.</blockquote>' "> Lead ruling (Sen 03:23) — MERGE at c0ffee11.\\n> merge at once.$TOKL"; do
   reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL" 7300000010 OWNER "$(printf '%b' "$q\n\nDone as ruled.")"
   rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
-  ok "THE RED: an owner's comment quoting a ruling ($how) does not replace it (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+  ok "THE RED: an owner's comment that opens with a quoted ruling does not replace it (${q:0:18}…) (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+done
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000008 OWNER "$(printf '**Lead ruling (Sen 03:00) — MERGE at c0ffee11.**\n\nmerge at once.%b' "$TOKL")" 7300000009 OWNER "$RUL"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a newer ruling written by hand is quoted over an older signed one (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '%s%b' "$RUL" "$TOKL")"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a signed ruling is quoted, without its token line (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+
+# a ruling text that already holds a token line would be posted and then fail its read-back: refused before the post
+for l in 'lead-ruling: v1 U1NIU0lHZmFrZQ' 'lead-ruling: v1 '; do
+  reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"; { cat "$T/ruling.md"; printf '%s\n' "$l" 'and more.'; } > "$T/two.md"
+  rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/two.md")
+  ok "THE RED: a ruling text with its own token line is refused, nothing posted ('$l') (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "token line" "$T/err"'
 done
 
 # the WHOLE sentence that holds the word travels: a quote that starts at "merge" turns "Do not merge before X" around
 quoted() {   # quoted <the ruling's body> <the sentence the mail must quote>
-  reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:05) — MERGE at c0ffee11.**\n\n%s'"$TOKL" "$1")"
+  reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:05) — MERGE at c0ffee11.**\n\n%s' "$1")"
   rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb); SAID=$2
   ok "THE RED: the mail quotes: $SAID (rc $rc)" \
     '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · condition (ruling 7300000009): \"$SAID\"" ]'
@@ -567,12 +579,12 @@ quoted 'Docs class. After the suite line is posted, merge via pr-merge.sh. Stamp
 quoted 'Docs class. Run the suite at head, then merge. Stamp.' 'Run the suite at head, then merge.'
 quoted 'Two things to do before you merge; both are in the row. Stamp.' 'Two things to do before you merge; both are in the row.'
 LONG="Once $(printf 'the host is free and the queue is empty, %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22)merge only after the suite line."
-reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:06) — MERGE at c0ffee11.**\n\n%s'"$TOKL" "$LONG")"
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:06) — MERGE at c0ffee11.**\n\n%s' "$LONG")"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a sentence too long for the mail says it was cut (rc $rc)" '[ "$rc" = 0 ] && grep -qF "…\" (cut: read the ruling before merging)" "$T/gh/mail.log"'
 
 # the condition is read from the same authors the merge gate takes a stamp from: OWNER and MEMBER, not COLLABORATOR
-reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL" 7300000010 COLLABORATOR "$(printf '**Lead ruling (Sen 00:07) — MERGE at c0ffee11.**\n\nmerge at once.'"$TOKL")"
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL" 7300000010 COLLABORATOR "$(printf '**Lead ruling (Sen 00:07) — MERGE at c0ffee11.**\n\nmerge at once.')"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "THE RED: a collaborator's later ruling does not replace the owner's condition (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 MEMBER "$RUL"
