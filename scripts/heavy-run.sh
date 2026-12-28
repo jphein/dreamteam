@@ -47,8 +47,8 @@
 # ssh gates). --detach LOG starts this same run (its --host/--dir/--wait/--who) as a transient user unit
 # (systemd-run --user --collect, unit heavy-run-<who>-<epoch>-<pid>), stdout and stderr appended to LOG (an absolute
 # path in an existing directory), and returns at once: 0 with the unit's name, or 75 when systemd-run could not
-# start it (CMD not run). The unit gets PATH and every HEAVY_RUN_* variable, nothing else of the caller's
-# environment; LOG's last line is `heavy-run: exit N at <time>`, N the run's own status. The unit belongs to the user
+# start it (CMD not run). The unit gets PATH (less ~/.claude and what is under it) and every HEAVY_RUN_* variable, nothing
+# else of the caller's environment; LOG's last line is `heavy-run: exit N at <time>`, N the run's own status. The unit belongs to the user
 # manager, not to the session, so the session's reaper cannot reach it (needs lingering for a run that must outlive
 # the login; serialhub and gpu0 linger). An ATTACHED run inside a Claude Code session (CLAUDECODE set) is stopped
 # after HEAVY_RUN_ATTACHED_MAX seconds (default 60; the queue wait counts) with exit 124 and a line saying to run it
@@ -614,6 +614,8 @@ if [ -n "$DETACH" ]; then
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
   again
   unit="heavy-run-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$(date +%s)-$$"
+  # a session's ~/.claude entries (its rm-guard shim) do not go into the unit: a suite that forbids touching ~/.claude fails on them
+  left=$PATH:; PATH=""; while [ -n "$left" ]; do e=${left%%:*}; left=${left#*:}; case $e in "$HOME/.claude"|"$HOME/.claude/"*) ;; *) PATH+="${PATH:+:}$e" ;; esac; done
   envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
   "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
     -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
