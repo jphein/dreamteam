@@ -228,6 +228,54 @@ _lane_session_key() {   # the body; only lane_session_key calls it, with xtrace 
 # Claude Code (resuming <sid> when one is given, with --settings <its sidecar> when lane_settings names one), and
 # the env file's placeholder key in the session env (lane_session_key); prints the new pane's id (%N).
 # Exit: tmux's, or 3 when the sidecar is refused (nothing is started).
+# lane_diff_panel_closed (Flow a842ef11, friction ed3aff4 and 9e5802c, Sen 2026-12-27 10:1x): the host's store of Claude
+# Code's builtin diff plugin says {"open": false} before a lane starts. The plugin opens its side panel by itself on a
+# session's first edit when that stored preference is not false, the session is fullscreen and the pane is 144+ columns
+# (openOnFirstEdit in its register.ts, 2.1.358); while it was open a lane pane read every key and dropped it (gpu0, gpu1,
+# exchange, 12-27: orders sat 1-5 h at the prompt). One file per host, never synced, shared by every session there.
+# A missing store is created (0600); other keys are kept; open false is left untouched; a symlink, a file that is not
+# a regular file of ours or a malformed one is never written (one stderr note). Always 0: never the launch's result.
+lane_diff_panel_closed() {
+  local f="${DREAMTEAM_DIFF_STORE:-$HOME/.claude/plugins/store/cc-plugin-diff_builtin-3903e77c01b1.json}"
+  timeout --kill-after=1 "${LANE_DIFF_STORE_SECS:-5}" python3 -I - "$f" <<'PY' \
+    || echo "lane-launch-lib: diff panel store $f: not set to open false (the helper failed or timed out)" >&2
+import json, os, stat, sys, tempfile
+f = sys.argv[1]
+def note(why):
+    print("lane-launch-lib: diff panel store %s: %s: left as it is" % (f, why), file=sys.stderr)
+    sys.exit(0)
+d = os.path.dirname(f)
+os.makedirs(d, mode=0o700, exist_ok=True)
+data = {}
+try:
+    st = os.lstat(f)
+except FileNotFoundError:
+    st = None
+if st is not None:
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():   # lstat: a symlink is never regular, never followed
+        note("not a regular file of ours")
+    try:
+        with open(f, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        note("not readable as JSON")
+    if not isinstance(data, dict):
+        note("not a JSON object")
+    if data.get("open") is False:
+        sys.exit(0)
+data["open"] = False
+fd, tmp = tempfile.mkstemp(dir=d, prefix=".diff-store.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, f)
+except BaseException:
+    os.unlink(tmp)
+    raise
+PY
+  return 0
+}
+
 launch() {
   local s; s=$(lane_settings "$1") || return 3
   # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
@@ -249,6 +297,7 @@ launch() {
   elif [ "$wrc" = 22 ] || [ "$wrc" = 78 ]; then
     echo "lane-launch-lib: raven where $1 failed (exit $wrc: $(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)): AGENT_MAIL_FROM=$1 kept" >&2
   fi
+  lane_diff_panel_closed 9>&- || :   # the diff panel never opens by itself in this lane (a842ef11); never the result
   local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions --model \"${4:-$LANE_DEFAULT_MODEL}\"${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then

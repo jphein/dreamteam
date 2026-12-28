@@ -28,8 +28,8 @@ case "$*" in
   *"/commits/$HEAD"*".commit.tree.sha"*) echo "$TREE" ;;
   *"--jq .changed_files"*) echo 1 ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
-  *"/pulls/8"*) printf 'title\t8\tbr\tmain\t%s\n' "$HEAD" ;;
-  *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
+  *"/pulls/8"*) case "$*" in *default_branch*) printf 'title\t8\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t8\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # pr-merge.sh's base check reads .base.repo.default_branch (#747)
+  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;
   *"/commits/HEAD"*) echo "$MERGE40" ;;
   *"/commits/main"*) echo "$MERGE40" ;;
 esac

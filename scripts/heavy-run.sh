@@ -47,8 +47,8 @@
 # ssh gates). --detach LOG starts this same run (its --host/--dir/--wait/--who) as a transient user unit
 # (systemd-run --user --collect, unit heavy-run-<who>-<epoch>-<pid>), stdout and stderr appended to LOG (an absolute
 # path in an existing directory), and returns at once: 0 with the unit's name, or 75 when systemd-run could not
-# start it (CMD not run). The unit gets PATH and every HEAVY_RUN_* variable, nothing else of the caller's
-# environment; LOG's last line is `heavy-run: exit N at <time>`, N the run's own status. The unit belongs to the user
+# start it (CMD not run). The unit gets PATH (less ~/.claude and what is under it) and every HEAVY_RUN_* variable, nothing
+# else of the caller's environment; LOG's last line is `heavy-run: exit N at <time>`, N the run's own status. The unit belongs to the user
 # manager, not to the session, so the session's reaper cannot reach it (needs lingering for a run that must outlive
 # the login; serialhub and gpu0 linger). An ATTACHED run inside a Claude Code session (CLAUDECODE set) is stopped
 # after HEAVY_RUN_ATTACHED_MAX seconds (default 60; the queue wait counts) with exit 124 and a line saying to run it
@@ -581,6 +581,16 @@ if [ -n "$SUMMARY" ]; then
     /^FAILED: [0-9]+\/[0-9]+ suites/ { m = $0; sub(/^FAILED: /, "", m); k = m; sub(/ suites.*/, "", k); nm = m
       if (sub(/^[^ ]+ suites[^a-zA-Z0-9]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)
       su = "suites FAILED " k (nm != "" ? ": " nm : "") }
+    # a shard of the gate (tests/run.sh under RUN_SHARD) is named as one, with its total, never as "suites n/n pass"
+    # (Oracle r1 on dreamteam#802): fields SHARD R PASS (n/n of T suites) at HEAD | SHARD R FAILED: k/n of T suites — names
+    # at HEAD (money r2 N1: the head, first 8 hex, is said; a line from before the head was printed has none)
+    /^SHARD [a-z](-[a-z])? PASS \([0-9]+\/[0-9]+ of [0-9]+ suites\)( at ([0-9a-f]+|unknown))?$/ { split($0, f, " "); m = f[4]; sub(/^\(/, "", m)
+      hd = (f[9] != "" ? " at " substr(f[9], 1, 8) : "")
+      su = "shard " f[2] ": " m " suites pass (of " f[6] ")" hd }
+    /^SHARD [a-z](-[a-z])? FAILED: [0-9]+\/[0-9]+ of [0-9]+ suites/ { split($0, f, " "); nm = $0; hd = ""
+      if (match(nm, / at ([0-9a-f]+|unknown)$/)) { hd = " at " substr(nm, RSTART + 4, 8); nm = substr(nm, 1, RSTART - 1) }
+      if (sub(/^SHARD [^ ]+ FAILED: [^ ]+ of [0-9]+ suites[^a-zA-Z0-9(]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)
+      su = "shard " f[2] ": FAILED " f[4] " suites (of " f[6] ")" hd (nm != "" ? ": " nm : "") }
     /^[^ ]+: [0-9]+ passed, [0-9]+ failed$/ { n = split($0, f, " "); tp += f[n - 3]; tf += f[n - 1]; tb = 1 }
     /^(=+ )?[0-9]+ [a-z]+(, [0-9]+ [a-z]+)* in [0-9.]+s/ { m = $0; sub(/^=+ /, "", m); sub(/ in [0-9.]+s.*/, "", m); gsub(/[^ -~]/, "?", m); py = "pytest " m }
     END { o = su; if (tb) o = o (o != "" ? " · " : "") tp " passed, " tf " failed"; if (py != "") o = o (o != "" ? " · " : "") py; print o }' "$cap")
@@ -614,6 +624,8 @@ if [ -n "$DETACH" ]; then
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
   again
   unit="heavy-run-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$(date +%s)-$$"
+  # a session's ~/.claude entries (its rm-guard shim) do not go into the unit: a suite that forbids touching ~/.claude fails on them
+  left=$PATH:; PATH=""; while [ -n "$left" ]; do e=${left%%:*}; left=${left#*:}; case $e in "$HOME/.claude"|"$HOME/.claude/"*) ;; *) PATH+="${PATH:+:}$e" ;; esac; done
   envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
   "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
     -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
