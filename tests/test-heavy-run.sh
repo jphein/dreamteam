@@ -1099,6 +1099,92 @@ printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"];
 out=$(bash "$S" --queue 2>&1)
 [[ "$out" == *"2 queued: 1 t-first since "*", 2 t-second since "* ]] && ok "queue: the line keeps arrival order too" || bad "20t text: $out"
 touch "$T/rel20t"; wait $BG $W1 $W2 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
+# 20u. the arrival's fallbacks: bash 5 always has EPOCHREALTIME, so 20t never reaches the date path. A waiter run in a
+# shell where EPOCHREALTIME was unset (the script sourced, so $0 is still the script) and whose date has no %N is named
+# at the END of its second (<second>999999999); with no clock at all, last (09223372036854775807); an EPOCHREALTIME
+# that is not bash 5's 16 or 17 digits is not taken (8 digits used to become a name that sorts first). All three run
+# (their deadline reads date +%s; a date with no %N used to read as a passed deadline: 75 at once); a run with no clock
+# for its deadline either, queued behind a holder, leaves with 75 at its next look, CMD not run (a free lock on the
+# first look runs at once, clock or not: the deadline is only checked after a wait).
+mkdir -p "$T/noclk"
+# NOCLOCK=always: +%s fails too; NOCLOCK=<file>: +%s fails until that file exists, and the first failure makes it (the
+# arrival has no clock; the deadline, read after it, has one, so the waiter stays queued long enough to read its name)
+printf '#!/bin/sh\ncase "$1" in +%%s%%N) exit 1 ;; +%%s) case "$NOCLOCK" in "") ;; always) exit 1 ;; *) [ -e "$NOCLOCK" ] || { : > "$NOCLOCK"; exit 1; } ;; esac ;; esac\nexec %s "$@"\n' "$RDATE" > "$T/noclk/date"; chmod +x "$T/noclk/date"
+rm -f "$H"
+bash "$S" --wait 30 --who u-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20u" & BG=$!
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20u: holder never appeared"
+s0=$(date +%s)
+PATH="$T/noclk:$PATH" bash -c 'unset EPOCHREALTIME; . "$0" "$@"' "$S" --wait 30 --who u-end -- touch "$T/ran20u1" 2>/dev/null & W1=$!
+PATH="$T/noclk:$PATH" bash -c 'unset EPOCHREALTIME; EPOCHREALTIME=1234567.8; . "$0" "$@"' "$S" --wait 30 --who u-short -- touch "$T/ran20u2" 2>/dev/null & W2=$!
+NOCLOCK="$T/noclk/once" PATH="$T/noclk:$PATH" bash -c 'unset EPOCHREALTIME; . "$0" "$@"' "$S" --wait 30 --who u-none -- touch "$T/ran20u3" 2>/dev/null & W3=$!
+for w in u-end u-short u-none; do waitfor "grep -qs '^who=$w ' '$Q'/*" || bad "20u: $w never queued"; done
+s1=$(date +%s)
+tn() { local t; t=$(grep -ls "^who=$1 " "$Q"/* 2>/dev/null); t=${t##*/}; printf '%s' "${t%%.*}"; }
+e=$(tn u-end); sh=$(tn u-short); nn=$(tn u-none)
+[ "${e:11}" = 999999999 ] && [ "$((10#${e:0:11}))" -ge "$s0" ] && [ "$((10#${e:0:11}))" -le "$s1" ] \
+  && ok "arrival with no EPOCHREALTIME and a date with no %N: the end of its own second" || bad "20u end: '$e' ($s0..$s1)"
+[ "${sh:11}" = 999999999 ] && [ "$((10#${sh:0:11}))" -ge "$s0" ] && [ "$((10#${sh:0:11}))" -le "$s1" ] \
+  && ok "arrival: an EPOCHREALTIME of 8 digits is not taken" || bad "20u short: '$sh' ($s0..$s1)"
+[ "$nn" = 09223372036854775807 ] && ok "arrival with no clock at all: the end of the line" || bad "20u none: '$nn'"
+touch "$T/rel20u"; wait $BG 2>/dev/null; BG=""
+wait $W1; r1=$?; wait $W2; r2=$?; wait $W3; r3=$?
+[ "$r1$r2$r3" = 000 ] && [ -e "$T/ran20u1" ] && [ -e "$T/ran20u2" ] && [ -e "$T/ran20u3" ] \
+  && ok "the waiters without EPOCHREALTIME keep a working deadline (date +%s) and run" || bad "20u ran: rc $r1 $r2 $r3"
+rm -f "$Q"/* 2>/dev/null
+bash "$S" --wait 30 --who u-holder2 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20u2" & BG=$!
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20u: second holder never appeared"
+t0=$SECONDS
+NOCLOCK=always PATH="$T/noclk:$PATH" bash -c 'unset EPOCHREALTIME; . "$0" "$@"' "$S" --wait 30 --who u-dead -- touch "$T/ran20u4" 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran20u4" ] && [ $((SECONDS - t0)) -lt 25 ] \
+  && ok "a waiter with no clock at all for its deadline: 75 at its next look, CMD not run" || bad "20u no clock: rc $rc in $((SECONDS - t0))s"
+touch "$T/rel20u2"; wait $BG 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
+rm -f "$Q"/* 2>/dev/null
+# 20v. a tie on the 20 digits falls to .pid.start, compared in BYTE order whatever the caller's locale: en_US.UTF-8
+# collation skips the dots, so a waiter in that locale and one in C could each count the other ahead and idle a free
+# slot until a deadline. Pids cannot be chosen, so the C-side waiter is a ticket the test plants for a live process,
+# with the en_US waiter's own 20 digits and a pid and start that byte order puts first and en_US puts after (about one
+# waiter pid in three has such a partner here, so the waiter is relaunched until one does). The en_US waiter must count
+# it ahead and not take the free slot (exit 75 at its deadline), and --queue in en_US must list it first.
+if ! locale -a 2>/dev/null | grep -qix 'en_us\.utf-\{0,1\}8'; then echo "SKIP: 20v needs the en_US.UTF-8 locale"
+else
+  rm -f "$H"
+  bash "$S" --wait 60 --who v-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20v" & BG=$!
+  waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20v: holder never appeared"
+  f=""; W1=""
+  for try in $(seq 1 15); do
+    LC_ALL=en_US.UTF-8 bash "$S" --wait 8 --who v-en -- touch "$T/ran20v" 2>/dev/null & W1=$!
+    waitfor "grep -qs '^who=v-en ' '$Q'/*" || { bad "20v: the en_US waiter never queued"; break; }
+    me=$(grep -ls '^who=v-en ' "$Q"/*); me=${me##*/}
+    f=$(python3 -I -c '
+import locale, os, sys
+me = sys.argv[1]; d = me.split(".")[0]
+locale.setlocale(locale.LC_COLLATE, "en_US.UTF-8")
+for p in sorted(int(x) for x in os.listdir("/proc") if x.isdigit()):
+    try:
+        st = open("/proc/%d/stat" % p).read().rsplit(") ", 1)[1].split()[19]
+    except (OSError, IndexError):
+        continue
+    for s in (st, "0"):
+        c = "%s.%d.%s" % (d, p, s)
+        if c.encode() < me.encode() and locale.strcoll(c, me) > 0:
+            print(c); sys.exit(0)' "$me" 2>/dev/null)
+    [ -z "$f" ] || break
+    kill "$W1" 2>/dev/null; wait "$W1" 2>/dev/null; rm -f "$Q/$me"; W1=""
+  done
+  if [ -z "$f" ]; then echo "SKIP: 20v found no live process whose ticket orders differently in C and en_US (15 waiters)"
+  else
+    printf 'who=v-c class=heavy since=%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$Q/$f"
+    j=$(LC_ALL=en_US.UTF-8 bash "$S" --queue --json 2>&1)
+    printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["v-c", "v-en"], q' 2>/dev/null \
+      && ok "queue in en_US.UTF-8: a tie on the 20 digits listed in byte order" || bad "20v queue order ($f vs $me): $j"
+    touch "$T/rel20v"; wait $BG 2>/dev/null; BG=""
+    wait "$W1"; rc=$?
+    [ $rc -eq 75 ] && [ ! -e "$T/ran20v" ] && ok "a waiter in en_US.UTF-8 counts a byte-order-earlier tie ahead and leaves the slot to it" \
+      || bad "20v: the en_US waiter took the slot (rc $rc; $f vs $me)"
+  fi
+  [ -z "$BG" ] || { touch "$T/rel20v"; wait $BG 2>/dev/null; BG=""; }
+  rm -f "$Q"/* 2>/dev/null
+fi
 bash "$S" --queue -- touch "$T/ran20" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran20" ] && ok "queue with a command: 22, nothing run" || bad "20 cmd: rc $rc"
 bash "$S" --queue --host auto >/dev/null 2>&1; rc=$?
