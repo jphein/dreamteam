@@ -324,7 +324,17 @@ blocked && one_line && grep -q 'NOT CHECKED' "$TMP/callout.log" && pass "a silen
 #      (D) STILL ALIVE: the table the hook reads is a FROZEN copy (a mirror that adds every process it sees and
 #          never removes one), so what the hook signalled still shows after KILL: exit 1, one line naming it
 FP="$TMP/fproc"; mkdir -p "$FP"; rm -f "$TMP/mirror.stop" "$TMP/mirror.ready"
-( while [ ! -e "$TMP/mirror.stop" ]; do for d in /proc/[0-9]*; do q=${d##*/}; [ -e "$FP/$q/stat" ] || { mkdir -p "$FP/$q" && cp "$d/stat" "$FP/$q/stat"; } 2>/dev/null; done; : > "$TMP/mirror.ready"; "$REALSLEEP" 0.02; done ) & MIRROR=$!
+#          One pass forks ONCE (one mkdir for all new processes; the copies are shell builtins). With a mkdir and a cp
+#          per process a pass on a loaded host fell behind the hook's 2 s budget, the hook did not find its own pid in
+#          the table, and the case failed as NOT CHECKED.
+( while [ ! -e "$TMP/mirror.stop" ]; do
+    new=(); for d in /proc/[0-9]*; do q=${d##*/}; [ -e "$FP/$q/stat" ] || new+=("$q"); done
+    if [ "${#new[@]}" -gt 0 ]; then
+      mkdir -p "${new[@]/#/$FP/}"
+      for q in "${new[@]}"; do { IFS= read -r st < "/proc/$q/stat"; } 2>/dev/null && printf '%s\n' "$st" > "$FP/$q/stat"; done
+    fi
+    : > "$TMP/mirror.ready"; "$REALSLEEP" 0.02
+  done ) & MIRROR=$!
 for _ in $(seq 100); do [ -e "$TMP/mirror.ready" ] && break; "$REALSLEEP" 0.1; done
 reset; printf '#!/usr/bin/env bash\nexec "%s" 6\n' "$REALSLEEP" > "$TMP/bin/tmux"; list "$(row ffff002d example-lane ordered $T0 null)"
 PROCV="$FP" ASK_WHO="" BUDGET=2 run
