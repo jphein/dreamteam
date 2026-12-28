@@ -13,9 +13,9 @@
 # own rc 1 passes through unchanged with no cap line; argv reaches shellcheck unchanged. (4) auto picks scope when a
 # user manager answers, ulimit when systemd-run is absent. (5) no shellcheck -> 127; a malformed cap -> 2.
 #
-# Hermetic: all files under a mktemp dir; the scope cases start real transient user scopes (no --unit, so run.sh's
-# dreamteam-* shim passes them through) and are skipped, by name, where no user manager answers.
-# tests/perturb-shellcheck-capped.sh runs this suite against mutants and expects each red.
+# Hermetic: all files under a mktemp dir. Pins (1) and the scope half of (3) and (4) need a real user manager: they are
+# tests/probe-shellcheck-capped-scope.sh, by hand (Flow row 4fc22976). tests/perturb-shellcheck-capped.sh runs this
+# suite and that probe against mutants and expects each red.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SUT="${SHELLCHECK_CAPPED_SH:-$ROOT/scripts/shellcheck-capped.sh}"
@@ -54,27 +54,8 @@ run() {  # run <alloc MB> <standin rc> [env…] -- sets RC, ERR
 }
 : > "$TMP/target with space.sh"
 
-HAVE_SCOPE=0
-SR=$(command -v systemd-run 2>/dev/null || true)
-if [ -n "$SR" ] && "$SR" --user --scope -q true >/dev/null 2>&1; then HAVE_SCOPE=1; fi
-
-echo "== scope path (systemd-run --user --scope, MemoryMax)"
-if [ "$HAVE_SCOPE" = 1 ]; then
-  run 400 0 SHELLCHECK_CAP=64M SHELLCHECK_CAP_MODE=scope
-  if [ "$RC" -eq 137 ]; then ok "over the cap: rc 137"; else bad "over the cap: rc $RC, want 137" "$ERR"; fi
-  if printf '%s' "$ERR" | grep -q 'shellcheck-capped: shellcheck stopped by the 64M memory cap (scope; rc 137): -S warning .*target with space\.sh'; then
-    ok "over the cap: one line names shellcheck, the cap, scope and the file"; else bad "over the cap: no cap line" "$ERR"; fi
-  if grep -qE '^cgroup=.*/run-[^/]*\.scope$' "$STANDIN_LOG"; then ok "the stand-in ran inside a transient scope"; else bad "not in a scope" "$(cat "$STANDIN_LOG")"; fi
-  run 8 0 SHELLCHECK_CAP=64M SHELLCHECK_CAP_MODE=scope
-  if [ "$RC" -eq 0 ] && [ -z "$ERR" ]; then ok "control: under the cap rc 0, no cap line"; else bad "control under the cap: rc $RC" "$ERR"; fi
-  run 8 1 SHELLCHECK_CAP=64M SHELLCHECK_CAP_MODE=scope
-  if [ "$RC" -eq 1 ] && [ -z "$ERR" ]; then ok "control: findings rc 1 passes through"; else bad "findings rc $RC, want 1" "$ERR"; fi
-  if grep -qx 'argv=-S|warning|'"$TMP"'/target with space.sh' "$STANDIN_LOG"; then ok "argv reaches shellcheck unchanged"; else bad "argv changed" "$(cat "$STANDIN_LOG")"; fi
-  run 8 0 SHELLCHECK_CAP=64M
-  if [ "$RC" -eq 0 ] && grep -qE '^cgroup=.*/run-[^/]*\.scope$' "$STANDIN_LOG"; then ok "auto picks the scope when a user manager answers"; else bad "auto did not use a scope (rc $RC)" "$(cat "$STANDIN_LOG")"; fi
-else
-  SKIP=$((SKIP + 5)); echo "  skip scope path: no systemd user manager answers here (5 checks)"
-fi
+# The scope path (a real transient user scope, MemoryMax) is tests/probe-shellcheck-capped-scope.sh, run by hand:
+# tests/run.sh fails any suite that calls systemd-run --user (Flow row 4fc22976).
 
 echo "== ulimit path (systemd-run absent)"
 run 600 0 SHELLCHECK_CAP=256M SHELLCHECK_CAP_SYSTEMD_RUN=

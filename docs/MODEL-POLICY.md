@@ -55,3 +55,20 @@ friction row b64488d), whose constant `EXPECTED_DEFAULT` must change together wi
 - CHECK seat-need (plan-62 row b46cc922) reports assistant messages per model per lane per day from the transcripts and
   the registry's model per lane; a lane running above its table row is a warn.
 - Effort stays `high` by default on every lane; `xhigh`/`max` only on a row that says why.
+
+## API share (Sen 2026-12-27 08:0x, until the seat cancellations)
+
+JP 2026-12-26 07:34: use up the prepaid API credit as well as the seats. teamclaude's `overflow.directClients` sends
+every request from a named client key straight to the API key, whatever the pool holds (stacked on teamclaude #227;
+NOT live until that deploys, then this section is in force).
+
+- The named lane is **wisp**. It runs on its own client key: `claude --settings ~/.config/teamclaude-client/wisp.settings.json`.
+- **Oracles and subagents count toward the share only when they run as their own `claude` process on the share key**:
+  a tmux worker, or `claude -p`, started with `--settings ~/.config/teamclaude-client/api-share.settings.json`. A
+  subagent from the Agent tool runs inside its lead's process and goes through the lead's key and route, so it counts
+  as the lead's traffic. To bill one to the API, run it as a worker.
+- The model does not change: the share changes who pays, not which model a job gets (the table above still applies).
+- The two settings files (0600) are written at the deploy, from client keys added to `proxy.clientKeys`. Until then a
+  `--settings` path that does not exist is an error, so do not use it yet.
+- Mechanism: teamclaude `overflow.directClients` (config, reversible by a reload) and the overflow status's per-client
+  calls and dollars, read at the lead's 20:33 pass. Before the deploy: none yet (2026-12-27).

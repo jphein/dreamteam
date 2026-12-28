@@ -205,6 +205,17 @@ out=$(bash "$S"); now=$(num <<< "$out")
 [ "$now" = "$base" ] && ok "copies under align-backup-*/ and syncthing-backups/ are not counted (Sen 2026-11-18)" || bad "align/syncthing backups counted: $base -> $now"
 case "$out" in *", 5 kept dirs skipped · "*) ok "and they show in the skipped count (5)" ;; *) bad "skip count with the two new names: '$out'" ;; esac
 rm -rf "$B/scratch/align-backup-20261116-121840" "$A/repo/scratch/followups"
+# a housekeep run dir (housekeep-<date>) keeps its backups on purpose (Sen 2026-12-21 07:06: 6 copies under
+# ~/.claude/projects/-home-jp/scratch/housekeep-2026-11-17/backups/ were counted); a dir named just "housekeep" is not one
+mkdir -p "$B/projects/-home-jp/scratch/housekeep-2026-11-17/backups/logs" "$A/repo/skills/housekeep"
+touch "$B/projects/-home-jp/scratch/housekeep-2026-11-17/backups/logs/g.sync-conflict-20261220-000007-ABCDEFG.log"
+out=$(bash "$S"); now=$(num <<< "$out")
+[ "$now" = "$base" ] && ok "copies under a housekeep-<date> run dir are not counted (Sen 2026-12-21)" || bad "housekeep run dir counted: $base -> $now"
+case "$out" in *", 4 kept dirs skipped · "*) ok "and the housekeep run dir shows in the skipped count (4)" ;; *) bad "skip count with housekeep: '$out'" ;; esac
+touch "$A/repo/skills/housekeep/SKILL.sync-conflict-20261220-000008-ABCDEFG.md"
+h=$(bash "$S" | num)
+[ "$h" = $((base + 1)) ] && ok "a copy in a dir named just 'housekeep' still counts" || bad "plain housekeep dir hidden: $base -> $h"
+rm -rf "$B/projects/-home-jp/scratch/housekeep-2026-11-17" "$A/repo/skills/housekeep"
 touch "$A/repo/scratch/hk/backups/real.sync-conflict-20261117-000004-ABCDEFG.md"                 # a generic backups dir
 g=$(bash "$S" | num)
 [ "$g" = $((base + 1)) ] && ok "a copy in a plain 'backups' dir is NOT hidden (no generic default name)" || bad "generic backups hidden: $base -> $g"
