@@ -73,7 +73,17 @@ def shaped(v, rx):
     return v if isinstance(v, str) and re.fullmatch(rx, v) else None
 
 
-def desktop_doc(host, data, info):
+def senders(got, names):
+    """Who a desktop may name as a sender: the registry's agents and aliases, and the lanes the other hosts showed this
+    tick (a lane needs no registry row). Never a name only the desktop itself gives."""
+    out = set(names)
+    for h, (d, _) in got.items():
+        lanes = d.get("lanes") if h not in DESKTOPS and isinstance(d, dict) else None
+        out |= {ln["name"] for ln in (lanes if isinstance(lanes, list) else []) if isinstance(ln, dict) and isinstance(ln.get("name"), str)}
+    return out
+
+
+def desktop_doc(host, data, info, known):
     """A desktop's document, held to the promise here too, whatever the collector there sent: agents the registry has on
     that host, each value only in its own shape, no pane line, no text of the collector's (oracle 820 K1)."""
     lanes = []
@@ -87,10 +97,10 @@ def desktop_doc(host, data, info):
         lanes.append({"name": name, "host": host, "pane": shaped(ln.get("pane"), r"%[0-9]{1,6}"), "lines": [], "redactions": 0,
                       "model": shaped(ln.get("model"), r"claude-[a-z]{1,12}-[0-9-]{1,8}"), "ctx_pct": ctx if type(ctx) is int else None,
                       "state": shaped(ln.get("state"), "busy|idle|dialog|walled") or "unknown",
-                      "raven_last": {"at": at, "from": frm} if at and frm else None,
+                      "raven_last": {"at": at, "from": frm} if at and frm and frm.partition("@")[0] in known else None,
                       "error": "collector error" if ln.get("error") or data.get("errors") else None})
     mail = [m for m in map(flight, data["messages"] if isinstance(data.get("messages"), list) else []) if m
-            and m["from"].partition("@")[0] in info and info.get(m["to"].partition("@")[0], {}).get("host") == host]
+            and m["from"].partition("@")[0] in known and info.get(m["to"].partition("@")[0], {}).get("host") == host]
     return {"sampled_at": shaped(data.get("sampled_at"), r"[0-9T:+-]{20,30}"), "lanes": lanes, "gate": [], "errors": [],
             "messages": mail, "messages_error": "flights: error" if data.get("messages_error") else None}
 
@@ -250,7 +260,8 @@ class Feed:
             except Exception as e:
                 rows, ferr = [], f"flow: {type(e).__name__}"
             got = {h: f.result() for h, f in futs.items()}
-            got = {h: (desktop_doc(h, d, info) if d is not None and h in DESKTOPS else d, e) for h, (d, e) in got.items()}
+            known = senders(got, names)
+            got = {h: (desktop_doc(h, d, info, known) if d is not None and h in DESKTOPS else d, e) for h, (d, e) in got.items()}
             edata, eerr = efut.result()
         out_hosts, lanes, units = [], [], {}
         for h in hosts:

@@ -394,6 +394,18 @@ is "and it is said to be in error" "$(kq '[l["error"] for l in d["lanes"]]')" "[
 is "and only mail between registered agents, to one on that host" "$(kq '[(m["from"], m["to"]) for m in d["messages"]]')" "[('sen', 'squire@katana')]"
 is "and its mail error is a fixed word" "$(kq 'd["messages_error"]')" "katana: flights: error"
 case "$(cat "$T/state/k.json")" in *ODD-77aa*|*'ODD 77aa'*|*jp-own*|*elsewhere*) bad "an odd collector's text from a desktop reached fleet.json" ;; *) ok ;; esac
+is "a desktop's mail: from an agent, an alias or a lane read elsewhere this tick; nobody else, and no lane it claims itself" "$(cd "$ROOT/scripts/hearth" && python3 -c '
+import hearth_feed as F
+info, names = {"squire": {"host": "katana"}, "sen": {"host": "familiar"}}, {"squire": "squire", "sen": "sen", "spire": "sen"}
+m = [{"id": "01ARZ3NDEKTSV4RRFFQ69G5FA" + c, "at": "2026-12-27T21:00:00-08:00", "from": f, "to": "squire@katana"} for c, f in
+     zip("ABCDE", ("sen@familiar", "spire@familiar", "realm-atlas@gpu1", "jp-chat@katana", "own@katana"))]
+last = lambda f: [{"name": "squire", "raven_last": {"at": "2026-12-27T21:00:00-08:00", "from": f}}, {"name": "own"}]
+got = {"katana": ({"lanes": last("jp-chat@katana"), "messages": m}, None), "gpu1": ({"lanes": [{"name": "realm-atlas"}, 7, {"name": []}]}, None),
+       "gpu0": (None, "down"), "serialhub": ({"lanes": 5}, None)}
+s = F.senders(got, names)
+d = F.desktop_doc("katana", got["katana"][0], info, s)
+e = F.desktop_doc("katana", {"lanes": last("realm-atlas@gpu1")}, info, s)
+print([x["from"] for x in d["messages"]], d["lanes"][0]["raven_last"], e["lanes"][0]["raven_last"]["from"])')" "['sen@familiar', 'spire@familiar', 'realm-atlas@gpu1'] None realm-atlas@gpu1"
 is "the feed asks katana by default" "$(python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print('katana' in F.HOSTS, 'katana' in F.GATE_HOSTS)" 2>&1 | tail -n 1)" "True False"
 # on every host a shell over claude is a lane only when the registry names the session; panes.list is put back after it
 printf 'plan-62\t0\t0\t%%3\tbash\t700\nother\t0\t0\t%%3\tbash\t700\n' > "$T/panes.list"
