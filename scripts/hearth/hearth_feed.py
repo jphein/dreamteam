@@ -93,11 +93,13 @@ def desktop_doc(host, data, info, known):
             continue
         r = raven_who(ln.get("raven_last")) or {}
         at, frm = shaped(r.get("at"), r"[0-9T:+-]{20,30}"), shaped(r.get("from"), r"[A-Za-z0-9._@-]{1,130}")
+        who, _, at_host = (frm or "").partition("@")
+        frm = None if who not in known else frm if at_host in HOSTS else who      # both halves are the desktop's own words
         ctx = ln.get("ctx_pct")
         lanes.append({"name": name, "host": host, "pane": shaped(ln.get("pane"), r"%[0-9]{1,6}"), "lines": [], "redactions": 0,
                       "model": shaped(ln.get("model"), r"claude-[a-z]{1,12}-[0-9-]{1,8}"), "ctx_pct": ctx if type(ctx) is int else None,
                       "state": shaped(ln.get("state"), "busy|idle|dialog|walled") or "unknown",
-                      "raven_last": {"at": at, "from": frm} if at and frm and frm.partition("@")[0] in known else None,
+                      "raven_last": {"at": at, "from": frm} if at and frm else None,
                       "error": "collector error" if ln.get("error") or data.get("errors") else None})
     mail = [m for m in map(flight, data["messages"] if isinstance(data.get("messages"), list) else []) if m
             and m["from"].partition("@")[0] in known and info.get(m["to"].partition("@")[0], {}).get("host") == host]

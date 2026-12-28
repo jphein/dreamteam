@@ -406,6 +406,12 @@ s = F.senders(got, names)
 d = F.desktop_doc("katana", got["katana"][0], info, s)
 e = F.desktop_doc("katana", {"lanes": last("realm-atlas@gpu1")}, info, s)
 print([x["from"] for x in d["messages"]], d["lanes"][0]["raven_last"], e["lanes"][0]["raven_last"]["from"])')" "['sen@familiar', 'spire@familiar', 'realm-atlas@gpu1'] None realm-atlas@gpu1"
+is "the last raven's host is one the feed reads, or it is left out" "$(cd "$ROOT/scripts/hearth" && python3 -c '
+import hearth_feed as F
+def frm(f):
+    d = F.desktop_doc("katana", {"lanes": [{"name": "squire", "raven_last": {"at": "2026-12-27T21:00:00-08:00", "from": f}}]}, {"squire": {"host": "katana"}}, {"sen"})
+    return (d["lanes"][0]["raven_last"] or {}).get("from")
+print([frm(f) for f in ("sen@familiar", "sen", "sen@ODD-77aa.now", "sen@familiar@ODD-77aa", "@familiar", "ODD-77aa@familiar")])')" "['sen@familiar', 'sen', 'sen', 'sen', None, None]"
 is "the feed asks katana by default" "$(python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print('katana' in F.HOSTS, 'katana' in F.GATE_HOSTS)" 2>&1 | tail -n 1)" "True False"
 # on every host a shell over claude is a lane only when the registry names the session; panes.list is put back after it
 printf 'plan-62\t0\t0\t%%3\tbash\t700\nother\t0\t0\t%%3\tbash\t700\n' > "$T/panes.list"
