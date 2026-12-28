@@ -24,12 +24,12 @@ chmod +x "$T/bin/claude"
 printf 'export PATH="%s:$PATH"\n' "$T/bin" > "$T/env.sh"
 E=(env -u TMUX -u TMUX_PANE "DREAMTEAM_TMUX_SOCKET=$SOCK" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECKS_DIR=$T/checks" "LEAD_LAUNCH_ENV=$T/env.sh" "LANE_RELAUNCH_SCOPE=${SCOPE:-off}" "LANE_RELAUNCH_READY_S=20" "LANE_RELAUNCH_BRIEF=probe brief: read your handoff")
-"${E[@]}" bash "$R/scripts/lane-registry.sh" record probe-lane --cwd "$T/work" --sid "$SID" --model probe-model > /dev/null
+"${E[@]}" bash "$R/scripts/lane-registry.sh" record probe-lane --cwd "$T/work" --sid "$SID" --model claude-opus-probe > /dev/null
 "${E[@]}" bash "$R/scripts/lane-registry.sh" alive probe-lane; want "alive before the relaunch" "$?" 1
 out=$("${E[@]}" bash "$R/scripts/lane-relaunch.sh"); want "relaunch exit code" "$?" 0
 want "relaunch line" "$out" "lane probe-lane: relaunched (resume 12345678), brief submitted"
 sleep 1
-want "argv" "$(cat "$T/claude.argv" 2>&1)" "--resume $SID --permission-mode bypassPermissions --model probe-model"
+want "argv" "$(cat "$T/claude.argv" 2>&1)" "--resume $SID --permission-mode bypassPermissions --model claude-opus-probe"
 want "cwd" "$(cat "$T/claude.cwd" 2>&1)" "$T/work"
 want "the line the stand-in was given" "$(cat "$T/claude.lines" 2>&1)" "probe brief: read your handoff"
 "${E[@]}" bash "$R/scripts/lane-registry.sh" alive probe-lane; want "alive after" "$?" 0
