@@ -1027,7 +1027,14 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
   if [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB$(memwaiters)"; exit 75; fi
   if [ "$CLASS" != heavy ]; then echo "heavy-run: free (class $CLASS)$(memwaiters)"; else echo "heavy-run: free"; fi; exit 0
 fi
-ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
+# The arrival (Flow 4b609ff6): EPOCHREALTIME first (bash 5, no fork, so it cannot fail under load; its decimal mark follows
+# the locale, so only its digits are kept), in ns; else date +%s%N. A run whose sub-second is unknown is named at the END of
+# its second (it used to be the start, so it went ahead of every run that arrived earlier in that second), and one with no
+# clock at all at the end of the line.
+ns=${EPOCHREALTIME:-}; ns=${ns//[!0-9]/}; if [ ${#ns} -ge 7 ] && [ ${#ns} -le 17 ]; then ns="${ns}000"; else ns=$(date +%s%N); fi
+if ! [[ "$ns" =~ ^[0-9]{1,19}$ ]]; then
+  ns=$(date +%s); if [[ "$ns" =~ ^[0-9]{1,10}$ ]]; then ns="${ns}999999999"; else ns=9223372036854775807; fi
+fi
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
 TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$(date +%Y-%m-%dT%H:%M:%S%z)"

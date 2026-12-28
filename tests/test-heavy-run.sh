@@ -1052,7 +1052,7 @@ printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d
 bash "$S" --wait 30 --who q-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20" & BG=$!
 waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20: holder never appeared"
 bash "$S" --wait 30 --who q-first -- true 2>/dev/null & W1=$!
-waitfor "[ \$(qcount) -ge 1 ]" || bad "20: first waiter never queued"
+waitfor "grep -qs '^who=q-first ' '$Q'/*" || bad "20: first waiter never queued"   # its own ticket, not any file in the queue
 bash "$S" --wait 30 --who q-second -- true 2>/dev/null & W2=$!
 waitfor "[ \$(qcount) -ge 2 ]" || bad "20: second waiter never queued"
 grep -qh '^who=q-first class=heavy since=20' "$Q"/* && ok "a ticket says who queued it, the class and since" || bad "20 ticket: $(cat "$Q"/* 2>&1)"
