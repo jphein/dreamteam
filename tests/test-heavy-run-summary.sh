@@ -3,7 +3,8 @@
 # of its context in 38 min of three gates, every suite's output landing in it. With --summary LOG the run (the job's
 # output and heavy-run's own lines) is APPENDED to LOG and the caller sees exactly ONE line:
 #   heavy-run: <host> exit <N> in <S>s · <counts> · log <LOG>
-# <counts> are read from this run's part of LOG: run.sh's "ALL SUITES PASS (n/n)" or "FAILED: k/n suites — names",
+# <counts> are read from this run's part of LOG: run.sh's "ALL SUITES PASS (n/n)" or "FAILED: k/n suites — names" (a
+# shard's "SHARD R PASS (n/n of T suites)" or "SHARD R FAILED: k/n of T suites — names" reads "shard R: …", never as these),
 # the bash suites' "<name>: N passed, M failed" lines (summed), pytest's last "N passed, …" line, and how many FAIL lines
 # there are (named, on request, by --failed LOG). No counts: "no counts" and the run's last heavy-run line or log line.
 # The exit status is the run's own. --failed LOG prints the failing lines of the LAST --summary run in LOG.
@@ -67,6 +68,26 @@ re "$out" " · pytest 1 failed, 9767 passed, 37 skipped · 1 FAIL line \(" && ok
 printf 'echo building\necho "done: 3 files"\n' > "$T/s6.sh"
 out=$(hr --summary "$T/logs/6.log" -- bash "$T/s6.sh" 2>/dev/null)
 re "$out" " exit 0 in [0-9]+s · no counts; last: done: 3 files · log " && ok "no tallies: says so, with the run's last line" || bad "none [$out]"
+# a shard of the gate (tests/run.sh under RUN_SHARD, Oracle r1 on dreamteam#802) is named as a shard with its total,
+# never "suites n/n pass": the one line must not read as the full gate
+printf 'echo "SHARD a-g PASS (21/21 of 157 suites)"\n' > "$T/s9.sh"
+out=$(hr --summary "$T/logs/9.log" -- bash "$T/s9.sh" 2>/dev/null)
+re "$out" " exit 0 in [0-9]+s · shard a-g: 21/21 suites pass \(of 157\) · log " && [[ "$out" != *"suites 21/21 pass"* ]] \
+  && ok "run.sh shard: shard a-g: 21/21 suites pass (of 157), never suites 21/21 pass" || bad "shard pass [$out]"
+printf 'echo "SHARD s-s FAILED: 2/21 of 157 suites — test-sa.sh test-sb.sh"\nexit 1\n' > "$T/s10.sh"
+out=$(hr --summary "$T/logs/10.log" -- bash "$T/s10.sh" 2>/dev/null)
+re "$out" " exit 1 in [0-9]+s · shard s-s: FAILED 2/21 suites \(of 157\): test-sa.sh test-sb.sh · log " && [[ "$out" != *"suites FAILED 2/21"* ]] \
+  && ok "run.sh shard failing: shard s-s: FAILED 2/21 suites (of 157), the suites named" || bad "shard failed [$out]"
+
+# a shard line names its head (money r2 N1 on dreamteam#802): the one line says which head, first 8 hex
+printf 'echo "SHARD a-g PASS (21/21 of 157 suites) at 0123456789abcdef0123456789abcdef01234567"\n' > "$T/s11.sh"
+out=$(hr --summary "$T/logs/11.log" -- bash "$T/s11.sh" 2>/dev/null)
+re "$out" " exit 0 in [0-9]+s · shard a-g: 21/21 suites pass \(of 157\) at 01234567 · log " \
+  && ok "run.sh shard with its head: shard a-g: 21/21 suites pass (of 157) at 01234567" || bad "shard head pass [$out]"
+printf 'echo "SHARD s-s FAILED: 2/21 of 157 suites — test-sa.sh test-sb.sh at 0123456789abcdef0123456789abcdef01234567"\nexit 1\n' > "$T/s12.sh"
+out=$(hr --summary "$T/logs/12.log" -- bash "$T/s12.sh" 2>/dev/null)
+re "$out" " exit 1 in [0-9]+s · shard s-s: FAILED 2/21 suites \(of 157\) at 01234567: test-sa.sh test-sb.sh · log " \
+  && ok "run.sh shard failing with its head: the head, then the suites named" || bad "shard head failed [$out]"
 
 # 4. a run heavy-run refuses or gives up on is one line too, with heavy-run's own reason
 exec 7>> "$HEAVY_RUN_LOCK"; flock 7
