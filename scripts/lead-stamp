@@ -414,12 +414,15 @@ def ruling_condition(cs: list[dict]) -> str:
         lines = str(c.get("body") or "").replace("\r", "").split("\n")
         if not _plain(lines[0]).startswith("Lead ruling (Sen"):
             continue
+        if not _one(lines, "lead-ruling: v1 "):   # a comment that quotes a ruling carries no token line of its own
+            continue
         cid = c.get("id")
         body = " ".join(_plain(x) for x in lines[1:] if not x.startswith("lead-ruling: v1 "))
         body = " ".join(body.split())
         m = MERGE_WORD.search(body)
         if not m:
-            return f" · ruling {cid}: no condition line"
+            # none found is not none there: "land after X" is a condition too
+            return f' · ruling {cid}: no sentence with the word "merge" was found: read the ruling before merging'
         end = SENTENCE_END.search(body, m.start())
         start = max((e.end() for e in SENTENCE_END.finditer(body, 0, m.start())), default=0)
         sent = body[start:end.end() if end else len(body)].strip()

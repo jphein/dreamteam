@@ -97,6 +97,9 @@ mutate "a collaborator's ruling is quoted" 'RULERS = {"OWNER", "MEMBER"}' 'RULER
 mutate "an untrusted ruling is quoted" '        if str(c.get("author_association") or "").upper() not in RULERS:
             continue
         lines = str(c.get("body")' '        lines = str(c.get("body")'
+mutate "a comment that only quotes a ruling counts as one" '        if not _one(lines, "lead-ruling: v1 "):' '        if False:'
+mutate "a quoted token line counts" '        if not _one(lines, "lead-ruling: v1 "):' '        if not any("lead-ruling: v1 " in x for x in lines):'
+mutate "no merge sentence reads as no condition" 'no sentence with the word "merge" was found: read the ruling before merging' 'no condition line'
 echo "---"
 echo "$red red, $green still green, $na not applied, $herr harness errors"
 [ "$green" -eq 0 ] && [ "$na" -eq 0 ] && [ "$herr" -eq 0 ]
