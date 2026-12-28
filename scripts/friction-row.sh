@@ -50,8 +50,10 @@
 #   scrub-check --message --require-deny (fax-console's, DREAMTEAM_FRICTION_SCRUB overrides) before any call. A
 #   deny-list hit (a lane, host or account name) refuses (22), the rule named, never the value, unless
 #   --lane-names-ok '<reason>' is given with a row from three arguments: the row is written with "; lane names ok:
-#   <reason>" in its what-happened cell. A finding of the generic rules alone is a note; no scrub-check on the host, or
-#   one that cannot run (no deny-list there), is a note and the row goes on. A --dated mark is not scanned: its owner
+#   <reason>" in its what-happened cell (the row only: the commit message is refused all the same). A finding of the
+#   generic rules alone is a note. Where the private deny-list is not (no scrub-check, or none with its list), gitleaks
+#   scans the text instead; with neither it is 3, the hosts that have one named from a private file
+#   (~/.config/dreamteam/scanner-hosts); a scanner that fails otherwise is 3. A --dated mark is not scanned: its owner
 #   is a lane name by design. The commit message names no lane in any mode (the filer is in the Lane cell, a --dated
 #   owner on its mark) and goes through the same scrub-check before any write (Sen 2026-12-27 08:1x).
 # --shipped (Sen 2026-12-17: "tooling fixes shipped" must be countable): <row> is the commit that added the row (a sha;
@@ -462,25 +464,55 @@ public_check() {  # $1 a file of what is written: this repository is public, no 
   fi
 }
 
-scrub_check() {  # $1 a file of what is written ($2 what it is, for the refusal), the Lane cell left out (it names the filer by design): the PRIVATE deny-list
-  # (lane, host and account names) through scrub-check --require-deny (Flow 96f3a497). Its output names the rule and
-  # never the value. A deny-list hit refuses unless --lane-names-ok gave a reason (written on the row); a finding of the
-  # generic rules alone is a note (this script's own checks above cover the shapes it refuses); a host without
-  # scrub-check, or one where it cannot run (no deny-list here: exit 2), gets a note and the row goes on.
+scanner_hosts() {  # the hosts that have a scanner, from a PRIVATE file (this repository is public: it names no host)
+  local f="${DREAMTEAM_SCANNER_HOSTS_FILE:-$HOME/.config/dreamteam/scanner-hosts}" h
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  h=$(grep -E '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' -- "$f" | head -n 12 | tr '\n' ' ')
+  [ -z "$h" ] || printf ' (hosts that have one: %s)' "${h% }"
+}
+gl_scan() {  # $1 a file, $2 what it is: gitleaks over it when the private deny-list is not here. 1 = no gitleaks
+  local g="${DREAMTEAM_FRICTION_GITLEAKS-$(command -v gitleaks 2>/dev/null)}" grc
+  [ -n "$g" ] && [ -x "$g" ] || return 1
+  rm -rf -- "$W/gscan"; mkdir "$W/gscan" && cp -- "$1" "$W/gscan/text.txt" || die 3 "scratch copy failed"
+  "$g" dir --no-banner --log-level error --redact --ignore-gitleaks-allow --exit-code 42 -i "$W/gscan" "$W/gscan/text.txt" >/dev/null 2>&1; grc=$?
+  [ "$grc" -ne 42 ] || die 22 "gitleaks flags ${2:-the row}: a secret is in it; take it out: nothing sent"
+  [ "$grc" -eq 0 ] || die 3 "gitleaks could not scan ${2:-the row} (exit $grc): nothing sent"
+  return 0
+}
+scrub_check() {  # $1 a file of what is written, $2 what it is (for the refusal), $3 "strict": a deny-list hit refuses even
+  # with --lane-names-ok (the commit message). The Lane cell is left out (it names the filer by design). The PRIVATE
+  # deny-list (lane, host and account names) through scrub-check --require-deny (Flow 96f3a497); its output names the
+  # rule and never the value. A scanner that is missing or fails REFUSES (smol's review of #798, Sen 12-27 16:10):
+  #   exit 0 clean · exit 1 with a finding line (": [rule]") a finding · exit 2 saying the private deny-list is not here
+  #   (not found, no entries): gitleaks scans it instead, and without gitleaks it is 3 · no scrub-check on the host:
+  #   gitleaks, else 3 · any other exit, or exit 1 with no finding line (a traceback): 3. Nothing is sent on a refusal.
+  # The scan reads the text as written plus, when it holds any, a copy with its \xNN escapes as spaces: the command
+  # encoder writes a control byte as \xNN, and its last letter glued to a name would hide it from a \b<name>\b rule.
   local sc="${DREAMTEAM_FRICTION_SCRUB:-$HOME/Projects/fax-console/scripts/scrub-check.sh}" r rules
-  if [ ! -f "$sc" ]; then echo "friction-row: note: no scrub-check on this host; lane and host names not checked" >&2; return 0; fi
-  bash "$sc" --message "$1" --require-deny > "$W/scrub.out" 2>&1; r=$?
+  sed -E 's/\\x[0-9A-Fa-f]{2}/ /g' -- "$1" > "$W/scan.dex" || die 3 "scratch copy failed"
+  if cmp -s -- "$1" "$W/scan.dex"; then cp -- "$1" "$W/scan.in"; else cat -- "$1" "$W/scan.dex" > "$W/scan.in"; fi || die 3 "scratch copy failed"
+  if [ ! -f "$sc" ]; then
+    gl_scan "$W/scan.in" "${2:-}" || die 3 "no scanner on this host for ${2:-the row}: neither the private scrub-check nor gitleaks; file it from a host that has one$(scanner_hosts): nothing sent"
+    echo "friction-row: note: no scrub-check on this host: gitleaks scanned ${2:-the row}; lane and host names not checked" >&2
+    return 0
+  fi
+  bash "$sc" --message "$W/scan.in" --require-deny > "$W/scrub.out" 2>&1; r=$?
   case "$r" in
     0) ;;
-    1) rules=$(grep -oE '\[[A-Za-z0-9#_-]+\]' "$W/scrub.out" | sort -u | tr '\n' ' ')
+    1) grep -qE ': \[[A-Za-z0-9#_.-]+\]$' "$W/scrub.out" || die 3 "scrub-check failed on ${2:-the row} (exit 1 with no finding line: a scanner error): nothing sent"
+       rules=$(grep -oE '\[[A-Za-z0-9#_-]+\]' "$W/scrub.out" | sort -u | tr '\n' ' ')
        if ! grep -q '\[deny-list#' "$W/scrub.out"; then
          echo "friction-row: note: scrub-check: ${rules}(generic rules only, not refused)" >&2
-       elif [ "$LNOK_SET" = 1 ]; then
+       elif [ "$LNOK_SET" = 1 ] && [ "${3:-}" != strict ]; then
          echo "friction-row: note: scrub-check: ${rules}written as --lane-names-ok says" >&2
        else
-         die 22 "scrub-check flags ${2:-the row}: ${rules}(the private deny-list: a lane, host or account name). This repository is public: name the role instead, or give --lane-names-ok '<reason>' (the reason is written on the row): nothing sent"
+         die 22 "scrub-check flags ${2:-the row}: ${rules}(the private deny-list: a lane, host or account name). This repository is public: name the role instead${3:+ (--lane-names-ok covers the row, never this)}, or give --lane-names-ok '<reason>' (the reason is written on the row): nothing sent"
        fi ;;
-    *) echo "friction-row: note: scrub-check could not run here (exit $r: no private deny-list?); lane and host names not checked" >&2 ;;
+    2) grep -qE 'private deny-list (not found|has no entries)' "$W/scrub.out" \
+         || die 3 "scrub-check could not run on ${2:-the row} (exit 2): nothing sent"
+       gl_scan "$W/scan.in" "${2:-}" || die 3 "no private deny-list here and no gitleaks on PATH to scan ${2:-the row}; file it from a host that has one$(scanner_hosts): nothing sent"
+       echo "friction-row: note: no private deny-list here: gitleaks scanned ${2:-the row}; lane and host names not checked" >&2 ;;
+    *) die 3 "scrub-check could not run on ${2:-the row} (exit $r): nothing sent" ;;
   esac
 }
 
@@ -514,6 +546,7 @@ else
   [ "$LNOK_SET" = 0 ] || c2="$c2; lane names ok: $LNOK"
   printf '| %s | %s | %s | %s |\n' "$NOW" "$c1" "$c2" "$c3" > "$W/rows"
   LABEL=$(printf '%s' "$c1" | tr -d '`' | cut -c1-60)
+  [ "$LNOK_SET" = 0 ] || LABEL="names allowed on the row"   # the reason covers the row, never the commit message
 fi
 if [ "$MODE" = row ]; then
 N=$(grep -c '' "$W/rows"); [ "$N" -gt 0 ] || die 22 "no row to append"
@@ -560,8 +593,10 @@ fi
 [ "$MODE" = dated ] && { MSG="docs(friction): due $DDATE for one row"; DONE="the due mark"; }
 [ "$MODE" = closed ] && { MSG="docs(friction): closed one row"; DONE="the closed mark"; }
 [ "$MODE" = migrate ] && { MSG="docs(friction): Lane column, a lane cell before Fix on each row"; DONE="the Lane column"; }
-MSG=$(printf '%s' "${MSG:-}" | tr -d '\r\n' | cut -c1-200)
-if [ -n "$MSG" ]; then printf '%s\n' "$MSG" > "$W/msg"; scrub_check "$W/msg" "the commit message"; fi
+MSG=$(printf '%s' "${MSG:-}" | tr -d '\r\n')
+# scanned whole before the cut (a long --shipped fix held a name past column 200), and strictly
+if [ -n "$MSG" ]; then printf '%s\n' "$MSG" > "$W/msg"; scrub_check "$W/msg" "the commit message" strict; fi
+MSG=$(printf '%s' "$MSG" | cut -c1-200)
 
 read_main() {  # main's file into $W/cur and its blob sha into $sha; any doubt is 3
   # The sha and the content are two reads: another lane's write can land between them (12-19 09:1x, 4 of 8 marks died
