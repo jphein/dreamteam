@@ -40,9 +40,7 @@ m "no schema number"                   check-line "$L" 'schema: 1, ' ''
 m "the line is not in the sidecar"     check-line "$L" 'line: $line,' 'line: "",'
 m "a second source for the fact"       check-line "$L" '_check_sidecar "$dir" "$name" "$st" "$fact" "$nxt" "$line"' '_check_sidecar "$dir" "$name" "$st" "$3" "$nxt" "$line"'
 m "the sidecar written in place"       check-line "$L" 'mv -T -f "$tmp" "$dir/$name.json" 2>/dev/null' 'cat "$tmp" > "$dir/$name.json" && rm -f "$tmp"'
-m "the switch changes stdout"          check-line "$L" '  echo "$line"
-  mkdir -p "$dir"' '  [ "${CHECK_LINE_JSON:-0}" = 1 ] || echo "$line"
-  mkdir -p "$dir"'
+m "the switch changes stdout"          check-line "$L" "  printf '%s\\n' \"\$line\"   # never echo" "  [ \"\${CHECK_LINE_JSON:-0}\" = 1 ] || printf '%s\\n' \"\$line\"   # never echo"   # repointed: dreamteam#640 r2 (printf)
 m "unpushed: inherited switch"         unpushed-commits unpushed-commits-check.sh 'LIST=0; CHECK_LINE_JSON=0; unset CHECK_LINE_ITEMS' 'LIST=0'
 m "unpushed: --json not an argument"   unpushed-commits unpushed-commits-check.sh '  --json) CHECK_LINE_JSON=1 ;;' '  --json) ;;'
 m "unpushed: no rows"                  unpushed-commits unpushed-commits-check.sh 'CHECK_LINE_ITEMS=$listf ' ': '
@@ -60,4 +58,7 @@ m "r3: a run without --json writes a sidecar (sync)" sync-conflicts lib/check-li
 m "r3: the line without --json differs from main's (sync)" sync-conflicts sync-conflicts-check.sh 'fact="$total conflict copies ($parts), $age$skipnote"' 'fact="$total conflict copies ($parts),  $age$skipnote"'
 m "r3: the line without --json differs from main's (unpushed)" unpushed-commits lib/check-line.sh 'if [ "${CHECK_LINE_JSON:-0}" = 1 ] && ! _check_sidecar' 'if ! _check_sidecar'
 m "r3: the line without --json differs from main's (interface)" interface-issues lib/check-line.sh 'if [ "${CHECK_LINE_JSON:-0}" = 1 ] && ! _check_sidecar' 'if ! _check_sidecar'
+# dreamteam#640 r2: stdout is the line byte for byte (printf, never echo: xpg_echo decodes a fact's \x escapes)
+m "640 r2: the published line is echoed"  check-line lib/check-line.sh  "  printf '%s\\n' \"\$line\"   # never echo" "  echo \"\$line\"   # never echo"
+m "640 r2: the refused line is echoed"    check-line lib/check-line.sh  "    printf '%s\\n' \"\$line\"; return 1" "    echo \"\$line\"; return 1"
 echo "perturb-check-json: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

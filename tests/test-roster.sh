@@ -123,12 +123,12 @@ echo "== defaults agreement: dashboard-data / mem-budget / mem-gate (+ scope cap
 # Guards the 600/4000 drift class. Anchored on the default LITERALS themselves —
 #   dashboard-data.sh:  m("KEY", N)
 #   mem-budget.sh:      getcfg KEY N
-#   mem-gate.sh:        getcfg KEY N   (#55 — the ACTUAL admission gate)
+#   mem-gate.sh:        memory.KEY:int:N in its one cfgmany pass (#55 — the ACTUAL admission gate; Flow 45ac2fc5)
 # — so a concurrent edit that moves the roster section doesn't affect this parse.
 DASH="$ROOT/scripts/dashboard-data.sh"; BUD="$ROOT/scripts/mem-budget.sh"; GATE="$ROOT/scripts/mem-gate.sh"
-extract_dash(){ grep -oE "m\\(\"$1\", *[0-9]+\\)" "$DASH" | head -1 | grep -oE '[0-9]+' | head -1; }
-extract_bud(){  grep -oE "getcfg +$1 +[0-9]+"      "$BUD"  | head -1 | grep -oE '[0-9]+' | head -1; }
-extract_gate(){ grep -oE "getcfg +$1 +[0-9]+"      "$GATE" | head -1 | grep -oE '[0-9]+' | head -1; }
+extract_dash(){ grep -m1 -oE "m\\(\"$1\", *[0-9]+\\)" "$DASH" | sed -n 1p | grep -m1 -oE '[0-9]+' | sed -n 1p; }
+extract_bud(){  grep -m1 -oE "getcfg +$1 +[0-9]+"      "$BUD"  | sed -n 1p | grep -m1 -oE '[0-9]+' | sed -n 1p; }
+extract_gate(){ grep -m1 -oE "memory\\.$1:int:[0-9]+"   "$GATE" | sed -n 1p | grep -m1 -oE '[0-9]+$' | sed -n 1p; }
 # All THREE consumers of the .memory defaults must agree. mem-gate.sh is the
 # PreToolUse admission gate — if its baked default drifts from mem-budget /
 # dashboard, the gate ADMITS on a different budget than /dreamteam-status and the
@@ -248,12 +248,12 @@ for c in 'underflow|{"memory":{"minSwapFreeMB":-1e-400}}' 'nearint|{"memory":{"m
 done
 
 # Local-lane reserve (#37): .local.reserveMB is read in THREE places — dashboard-data
-# (ml("reserveMB", N)), mem-budget + mem-gate (getlocal reserveMB N). All must agree,
+# (ml("reserveMB", N)), mem-budget (getlocal reserveMB N), mem-gate (local.reserveMB:int:N). All must agree,
 # or the dashboard shows a budget the gate won't enforce (same drift class, new knob).
 # (GATE defined above, with DASH/BUD.)
-dl="$(grep -oE 'ml\("reserveMB", *[0-9]+\)' "$DASH" | grep -oE '[0-9]+' | head -1)"
-bl="$(grep -oE 'getlocal +reserveMB +[0-9]+'  "$BUD"  | grep -oE '[0-9]+' | head -1)"
-gl="$(grep -oE 'getlocal +reserveMB +[0-9]+'  "$GATE" | grep -oE '[0-9]+' | head -1)"
+dl="$(grep -m1 -oE 'ml\("reserveMB", *[0-9]+\)' "$DASH" | grep -m1 -oE '[0-9]+' | sed -n 1p)"
+bl="$(grep -m1 -oE 'getlocal +reserveMB +[0-9]+'  "$BUD"  | grep -m1 -oE '[0-9]+' | sed -n 1p)"
+gl="$(grep -m1 -oE 'local\.reserveMB:int:[0-9]+'  "$GATE" | grep -m1 -oE '[0-9]+$' | sed -n 1p)"
 if   [ -z "$dl" ]; then fail "defaults: '.local.reserveMB' default not found in dashboard-data.sh"
 elif [ -z "$bl" ]; then fail "defaults: '.local.reserveMB' default not found in mem-budget.sh"
 elif [ -z "$gl" ]; then fail "defaults: '.local.reserveMB' default not found in mem-gate.sh"
@@ -269,7 +269,7 @@ fi
 # containment inconsistency in the config-absent fallback path. Same literal-anchored
 # parse as above; values carry a unit (20G/24G/8G).
 LAUNCH="$ROOT/scripts/launch-dreamteam.sh"; ATTACH="$ROOT/scripts/scope-attach.sh"
-sval(){ grep -oE "$2 +$1 +[0-9]+[A-Za-z]*" "$3" | head -1 | grep -oE '[0-9]+[A-Za-z]*' | head -1; }
+sval(){ grep -m1 -oE "$2 +$1 +[0-9]+[A-Za-z]*" "$3" | sed -n 1p | grep -m1 -oE '[0-9]+[A-Za-z]*' | sed -n 1p; }
 for k in memoryHigh memoryMax; do
   l="$(sval "$k" getcfg "$LAUNCH")"; a="$(sval "$k" getscope "$ATTACH")"; m="$(sval "$k" getscope "$BUD")"
   if   [ -z "$l" ]; then fail "scope: '$k' default not found in launch-dreamteam.sh"

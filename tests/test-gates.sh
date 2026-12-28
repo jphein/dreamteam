@@ -271,6 +271,20 @@ r=$(RB stop s-a morpheus --id bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb >/dev/null 2>&1; 
 [ "$r" -eq 0 ] && [ ! -e "$b" ] && [ -e "$a" ] && pass "B1: stop --id releases exactly that reservation, the other of the class stays" || fail "stop --id: rc=$r A=$([ -e "$a" ] && echo y || echo n) B=$([ -e "$b" ] && echo y || echo n)"
 r=$(RB stop s-a morpheus --agent ag-1 >/dev/null 2>&1; echo $?)
 [ "$r" -eq 0 ] && [ ! -e "$a" ] && pass "B1: stop --agent releases the reservation start bound to that agent_id" || fail "stop --agent: rc=$r A=$([ -e "$a" ] && echo y || echo n)"
+# TOOLING-FRICTION 2026-12-25 20:06 (mem-gate budget 0): an agent resumed twice holds three records (each resume's
+# SubagentStart binds another; a lane host had agents with 2 and 3). Its end releases every one of them; another
+# agent's record stays.
+fresh_resv; a=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111a); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+b=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111b); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+c=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111c); RB start s-a morpheus --agent ag-r >/dev/null 2>&1
+o=$(RB add 300 90 s-a morpheus --id 1111111111111111111111111111111d); RB start s-a morpheus --agent ag-o >/dev/null 2>&1
+r=$(RB stop s-a morpheus --agent ag-r >/dev/null 2>&1; echo $?)
+if [ "$r" -eq 0 ] && [ ! -e "$a" ] && [ ! -e "$b" ] && [ ! -e "$c" ] && [ -e "$o" ] \
+   && grep -q '^1111111111111111111111111111111a ' "$(dirname "$RESV")/released-ids" && grep -q '^1111111111111111111111111111111c ' "$(dirname "$RESV")/released-ids"; then
+  pass "stop --agent releases every record bound to that agent (a resumed agent's three), each id into the seen-set; another agent's stays"
+else
+  fail "stop --agent, resumed agent: rc=$r a=$([ -e "$a" ] && echo y || echo n) b=$([ -e "$b" ] && echo y || echo n) c=$([ -e "$c" ] && echo y || echo n) other=$([ -e "$o" ] && echo y || echo n)"
+fi
 # (the transcript read itself is pinned in 2i: the session's own path is read, a symlink and an outside path are not)
 fresh_resv; mkdir -p "$RESV"; printf '300 %s s-a morpheus 0 - -\n' "$(( $(date +%s) - 200000 ))" > "$RESV/5-5-5.expired"; touch -d '2 days ago' "$RESV/5-5-5.expired"
 r=$(RB start s-a morpheus >/dev/null 2>&1; echo $?)
@@ -319,6 +333,24 @@ printf '{"type":"user","message":{"content":"[dreamteam reservation 0123456789ab
 fresh_resv; a=$(RB add 300 90 s-a morpheus --id 0123456789abcdef0123456789abcdef); RB start s-a morpheus --agent ag-9 >/dev/null 2>&1
 hook_in "$tr_ok" | RB stop-hook >/dev/null 2>&1
 [ ! -e "$a" ] && pass "r1 (2): a marker whose id is not exactly 32 hex is not an id: release by agent_id (a, bound to ag-9)" || fail "bad marker: a still there"
+# TOOLING-FRICTION 2026-12-25 20:06 (mem-gate budget 0): a RESUMED agent. Spawned under id A, stopped (A released,
+# in the seen-set), resumed: SubagentStart binds a new reservation B to the same agent_id. Its next SubagentStop reads
+# A again from the transcript's first message; stop --id A is refused as a replay. B, bound to the ended agent, must
+# still be released (by agent_id); C, bound to another agent, stays.
+tr_res="$sdir/s-a/subagents/agent-ag-9.jsonl"
+printf '{"type":"user","message":{"content":"[dreamteam reservation 0123456789abcdef0123456789abcdef]\\nx"}}\n' > "$tr_res"
+fresh_resv; RB record-session s-a "$sdir" >/dev/null 2>&1
+a=$(RB add 300 90 s-a morpheus --id 0123456789abcdef0123456789abcdef); RB start s-a morpheus --agent ag-9 >/dev/null 2>&1
+hook_in "$tr_res" | RB stop-hook >/dev/null 2>&1
+b=$(RB add 300 90 s-a morpheus --id bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb); RB start s-a morpheus --agent ag-9 >/dev/null 2>&1
+c=$(RB add 300 90 s-a morpheus --id cccccccccccccccccccccccccccccccc); RB start s-a morpheus --agent ag-8 >/dev/null 2>&1
+bound=$(awk '{print $7}' "$b" 2>/dev/null)
+hook_in "$tr_res" | RB stop-hook >/dev/null 2>&1
+if [ ! -e "$a" ] && [ "$bound" = ag-9 ] && [ ! -e "$b" ] && [ -e "$c" ]; then
+  pass "resumed agent: its first stop releases the spawn's id; the reservation its resume bound is released at its next stop (the replayed id is refused, agent_id releases it); another agent's stays"
+else
+  fail "resumed agent: a=$([ -e "$a" ] && echo y || echo n) b-bound=[$bound] b=$([ -e "$b" ] && echo still-counting || echo released) c=$([ -e "$c" ] && echo y || echo n)"
+fi
 # (3) validation before every scan or prune, in every verb
 fresh_resv; mkdir -p "$RESV"; echo garbage > "$RESV/1-1-1.expired"; printf '300 %s s-a morpheus 0 - -\n' "$(( $(date +%s) + 60 ))" > "$RESV/1-1-2"
 r=$(RB live >/dev/null 2>&1; echo $?); [ "$r" -eq 1 ] && pass "r1 (3): a malformed tombstone is an error for live (exit 1): one validation pass before any scan" || fail "live with a malformed tombstone: rc=$r"
@@ -561,6 +593,132 @@ if [ "$GRC" -eq 0 ]; then
 else
   fail "lane-armed w/ ample RAM should allow — got exit $GRC; stderr: $(head -1 "$TMP/err")"
 fi
+
+# ── per-session sub-agent cap (memory.maxPerSession; the lead, 2026-12-19: 1 on the fleet host) ───────────────────────────
+# A session's sub-agents = max(its teammate processes, its STARTED reservations) + its UNSTARTED reservations. The
+# processes are read from a fake proc root (DREAMTEAM_PROC_ROOT): `--parent-session-id <id>` as two arguments, the
+# form Claude Code starts a teammate with. RAM is plentiful throughout, so only the cap can block.
+SC_PROC="$TMP/sc-proc"; SC_RESV="$TMP/sc-resv"; SC_ME=11111111-aaaa-4aaa-8aaa-111111111111; SC_OTHER=22222222-bbbb-4bbb-8bbb-222222222222
+SC_CAP1="$TMP/sc-cap1.json"; printf '%s' '{"memory":{"maxPerSession":1}}' > "$SC_CAP1"
+SC_CAP2="$TMP/sc-cap2.json"; printf '%s' '{"memory":{"maxPerSession":2}}' > "$SC_CAP2"
+SC_BAD="$TMP/sc-bad.json";   printf '%s' '{"memory":{"maxPerSession":"1"}}' > "$SC_BAD"
+sc_reset() { rm -rf "$SC_PROC" "$SC_RESV" "$TMP/released-ids" "$TMP/sessions"; mkdir -p "$SC_PROC/1"; printf 'init\0' > "$SC_PROC/1/cmdline"; }
+sc_proc() {   # sc_proc <pid> <arg>…: a fake process with that argument list
+  mkdir -p "$SC_PROC/$1"; local p=$1; shift; printf '%s\0' "$@" > "$SC_PROC/$p/cmdline"
+}
+sc_gate() {   # sc_gate <config> [session]: the gate for an Agent call of that session
+  local in; in=$(jq -nc --arg s "${2-$SC_ME}" '{tool_name:"Agent", tool_input:{prompt:"x"}} + (if $s == "" then {} else {session_id:$s} end)')
+  GRC=0; printf '%s' "$in" | DREAMTEAM_CONFIG="$1" DREAMTEAM_PROC_ROOT="$SC_PROC" DREAMTEAM_RESERVATIONS="$SC_RESV" \
+    FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=1 bash "$MEM_GATE" >"$TMP/gate.out" 2>"$TMP/err" || GRC=$?
+}
+SC_CLI=(/x/claude/versions/2.1.346 --agent-id luna-x@team --agent-name luna-x --team-name team --parent-session-id)
+sc_reset; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: no sub-agent of this session yet → ALLOW" || fail "session cap 1, none: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$SC_CAP1"
+if [ "$GRC" -eq 2 ] && grep -q 'per-session' "$TMP/err" && grep -q '1 teammate process' "$TMP/err"; then
+  pass "session cap 1: one teammate process of this session → BLOCK, naming the per-session cap and the count"
+else fail "session cap 1, one teammate: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_OTHER"; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: a teammate of ANOTHER session does not count (control: same fixture, other id)" || fail "session cap, other session's teammate: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; sc_proc 4100 /x/claude --note "--parent-session-id $SC_ME"; sc_proc 4101 /x/claude "--parent-session-id=$SC_ME"; sc_proc 4102 /x/claude --resume "$SC_ME"
+sc_proc 4103 /x/claude --parent-session-id "${SC_ME}0"; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: the id in one argument, after another flag, or as a prefix of a longer id does not count" || fail "session cap, look-alike args: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_ME" luna >/dev/null; sc_gate "$SC_CAP1"
+if [ "$GRC" -eq 2 ] && grep -q '1 unstarted' "$TMP/err"; then pass "session cap 1: an UNSTARTED reservation of this session (a spawn in flight) → BLOCK"
+else fail "session cap, unstarted reservation: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_ME" luna >/dev/null
+DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" start "$SC_ME" luna >/dev/null 2>&1; sc_gate "$SC_CAP1"
+if [ "$GRC" -eq 2 ] && grep -q '1 started' "$TMP/err"; then pass "session cap 1: a STARTED reservation with no process (an in-process sub-agent) → BLOCK"
+else fail "session cap, started reservation: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$SC_CAP2"
+# xreview r1 F2: max(processes, started) is no upper bound: a teammate with no reservation beside a DIFFERENT in-process
+# sub-agent with a started one are two, and max says 1. The count is the sum; a teammate WITH its own started reservation
+# then counts twice, an over-count (fail closed) that changes nothing at cap 1
+if [ "$GRC" -eq 2 ] && grep -q 'already has 2 sub-agent' "$TMP/err"; then pass "session cap 2: a teammate process beside a started reservation counts as two (the sum, an upper bound) → BLOCK"
+else fail "session cap 2, process + a started reservation: exit $GRC; $(head -1 "$TMP/err")"; fi
+sc_reset; DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_OTHER" luna >/dev/null; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: another session's reservation does not count" || fail "session cap, other session's reservation: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_proc 4101 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$CONFIG"
+[ "$GRC" -eq 0 ] && pass "no maxPerSession (the base config): two teammates of this session do not block (the cap is off)" || fail "cap off: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; sc_gate "$SC_CAP1" ""
+if [ "$GRC" -eq 2 ] && grep -q 'session id' "$TMP/err"; then pass "session cap on, no session_id in the hook input → BLOCK (cannot be counted, fail closed)"
+else fail "session cap, no session id: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; sc_gate "$SC_CAP1" 'a b/c'
+[ "$GRC" -eq 2 ] && pass "session cap on, a session id that is not a plain token → BLOCK" || fail "session cap, odd session id: exit $GRC"
+sc_reset; rm -rf "$SC_PROC"; sc_gate "$SC_CAP1"
+if [ "$GRC" -eq 2 ] && grep -q 'cannot count' "$TMP/err"; then pass "session cap on, a proc root that cannot be read → BLOCK (an unread table is never zero)"
+else fail "session cap, unreadable proc root: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; sc_gate "$SC_BAD"
+[ "$GRC" -eq 2 ] && grep -q 'maxPerSession' "$TMP/err" && pass "maxPerSession \"1\" (a string) is an invalid config → BLOCK" || fail "bad maxPerSession: exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; r=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" session "$SC_ME"); [ "$r" = "0 0" ] && pass "reservation.sh session: an empty ledger is \"0 0\"" || fail "reservation session empty: '$r'"
+# xreview r1 (#529). F1: one process whose cmdline cannot be read (EACCES) is not proof it is gone: the count is unread
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; chmod 000 "$SC_PROC/4100/cmdline"; sc_gate "$SC_CAP1"; chmod 644 "$SC_PROC/4100/cmdline"
+if [ "$GRC" -eq 2 ] && grep -q 'cannot count' "$TMP/err" && grep -q 'cannot read 4100/cmdline' "$TMP/err"; then pass "session cap 1: one process whose cmdline cannot be read (EACCES) → BLOCK (never skipped as gone)"
+else fail "session cap, unreadable cmdline: exit $GRC; $(head -2 "$TMP/err")"; fi
+sc_reset; mkdir -p "$SC_PROC/4200"; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: a process that ended between the listing and the read (no cmdline) is skipped (control)" || fail "session cap, vanished process: exit $GRC; $(head -1 "$TMP/err")"
+# a blocked cap decision writes no reservation
+sc_reset; sc_proc 4100 "${SC_CLI[@]}" "$SC_ME"; sc_gate "$SC_CAP1"; r=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" session "$SC_ME" 2>/dev/null)
+[ "$GRC" -eq 2 ] && [ "$r" = "0 0" ] && pass "session cap 1: a blocked spawn writes no reservation" || fail "session cap block wrote a reservation: exit $GRC, '$r'"
+# F3: the session id is checked on the hook's JSON value itself: a number, a boolean, or a string with a newline blocks
+sc_raw() { GRC=0; printf '%s' "$2" | DREAMTEAM_CONFIG="$1" DREAMTEAM_PROC_ROOT="$SC_PROC" DREAMTEAM_RESERVATIONS="$SC_RESV" \
+    FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=1 bash "$MEM_GATE" >"$TMP/gate.out" 2>"$TMP/err" || GRC=$?; }
+for v in 123 true '"abc\n"'; do
+  sc_reset; sc_raw "$SC_CAP1" '{"tool_name":"Agent","tool_input":{"prompt":"x"},"session_id":'"$v"'}'
+  if [ "$GRC" -eq 2 ] && grep -q 'not a plain token' "$TMP/err"; then pass "session cap on, session_id $v in the hook JSON → BLOCK (checked before any text step)"
+  else fail "session cap, session_id $v: exit $GRC; $(head -1 "$TMP/err")"; fi
+done
+# F6: a reservation file is exactly one record line: a second line (even a valid record of this session) or trailing
+# garbage is malformed, and an unread ledger blocks
+for extra in "400 9999999999 $SC_ME luna 0 - -" "garbage"; do
+  sc_reset; f=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" add 400 90 "$SC_OTHER" luna); printf '%s\n' "$extra" >> "$f"
+  r=$(DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$ROOT/scripts/reservation.sh" session "$SC_ME" 2>"$TMP/rerr"); rc=$?
+  [ "$rc" -eq 1 ] && grep -q 'malformed' "$TMP/rerr" && pass "reservation.sh session: a record file with a second line ($extra) is malformed (exit 1)" || fail "reservation session, second line '$extra': rc $rc '$r'"
+  sc_gate "$SC_CAP1"
+  [ "$GRC" -eq 2 ] && pass "session cap 1: a reservation file with a second line ($extra) → BLOCK" || fail "session cap, second record line '$extra': exit $GRC; $(head -1 "$TMP/err")"
+done
+# xreview r2 (#529) #1: a LATE start (its unstarted reservation expired before SubagentStart) must leave a STARTED record
+# for its session, type and agent that counts, in `session` and in the MB sums, until its SubagentStop releases it; it
+# is still logged as a late start and the start hook still exits 0. Two ways in: the record expired but not yet
+# tombstoned (start prunes it), and already tombstoned by a scan. Then a second Agent call at cap 1 must BLOCK.
+SC_RS="$ROOT/scripts/reservation.sh"
+SCR() { DREAMTEAM_RESERVATIONS="$SC_RESV" bash "$SC_RS" "$@"; }
+for how in expired tombstoned; do
+  sc_reset; rm -f "$TMP/late-starts.log"; f=$(SCR add 400 90 "$SC_ME" luna --id cccccccccccccccccccccccccccccccc); sed -i "s/^400 [0-9]*/400 $(( $(date +%s) - 1 ))/" "$f"
+  [ "$how" = tombstoned ] && SCR live >/dev/null 2>&1
+  printf '{"hook_event_name":"SubagentStart","session_id":"%s","agent_type":"luna","agent_id":"ag-late"}' "$SC_ME" | SCR start-hook >/dev/null 2>&1; hrc=$?
+  ses=$(SCR session "$SC_ME" 2>/dev/null); mb=$(SCR live 2>/dev/null)
+  sc_gate "$SC_CAP1"
+  if [ "$hrc" -eq 0 ] && grep -q "late start: $SC_ME luna id cccccccccccccccccccccccccccccccc agent ag-late" "$SC_RESV/../late-starts.log" 2>/dev/null \
+     && [ "$ses" = "1 0" ] && [ "$mb" = 400 ] && [ "$GRC" -eq 2 ] && grep -q '1 started' "$TMP/err"; then
+    pass "session cap 1: a late start ($how reservation) leaves a started record (session 1 0, 400 MB counted), logged; a second Agent call → BLOCK"
+  else fail "session cap, late start ($how): hook rc $hrc, session '$ses', live '$mb', gate exit $GRC; $(head -1 "$TMP/err"); files=[$(ls "$SC_RESV" | tr '\n' ' ')]"; fi
+  # its SubagentStop (no transcript: released by agent_id) releases it, and the next call is admitted
+  printf '{"hook_event_name":"SubagentStop","session_id":"%s","agent_type":"luna","agent_id":"ag-late"}' "$SC_ME" | SCR stop-hook >/dev/null 2>&1
+  ses=$(SCR session "$SC_ME" 2>/dev/null); sc_gate "$SC_CAP1"
+  [ "$ses" = "0 0" ] && [ "$GRC" -eq 0 ] && pass "session cap 1: the late start's SubagentStop releases its record → ALLOW ($how)" || fail "session cap, late start released ($how): session '$ses', gate exit $GRC; $(head -1 "$TMP/err")"
+done
+# the late record is the tombstone's own: a start that dies after writing it and is replayed does not count it twice
+sc_reset; f=$(SCR add 400 90 "$SC_ME" luna); sed -i "s/^400 [0-9]*/400 $(( $(date +%s) - 1 ))/" "$f"; SCR live >/dev/null 2>&1
+cp "$f.expired" "$TMP/tomb.keep"; SCR start "$SC_ME" luna --agent ag-1 >/dev/null 2>&1; r1=$?; cp "$TMP/tomb.keep" "$f.expired"
+SCR start "$SC_ME" luna --agent ag-1 >/dev/null 2>&1; r2=$?; ses=$(SCR session "$SC_ME" 2>/dev/null)
+[ "$r1$r2" = 55 ] && [ "$ses" = "1 0" ] && [ ! -e "$f.expired" ] && pass "reservation.sh start: a late start replayed over its restored tombstone still leaves ONE started record (exit 5 twice)" \
+  || fail "late start replayed: rc $r1,$r2 session '$ses' files=[$(ls "$SC_RESV" | tr '\n' ' ')]"
+# #2: a cmdline longer than the scanner's old 1 MiB read: ten 120000-byte arguments, then the flag and this session's id.
+# The whole list is read (the reviewer's fixture counts 1 → BLOCK); one past the hard bound (16 MiB) is exit 1, naming
+# the pid, never a silent zero
+big=$(head -c 120000 /dev/zero | tr '\0' a)
+sc_reset; sc_proc 4100 /x/claude "$big" "$big" "$big" "$big" "$big" "$big" "$big" "$big" "$big" "$big" --parent-session-id "$SC_ME"
+n=$(DREAMTEAM_PROC_ROOT="$SC_PROC" python3 -I "$ROOT/scripts/lib/session_children.py" "$SC_ME" 2>/dev/null); sc_gate "$SC_CAP1"
+[ "$n" = 1 ] && [ "$GRC" -eq 2 ] && grep -q '1 teammate process' "$TMP/err" && pass "session cap 1: a 1.2 MB argument list with the flag at its end is read whole (count 1) → BLOCK" \
+  || fail "session cap, 1.2 MB cmdline: scanner '$n', gate exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; mkdir -p "$SC_PROC/4300"; { head -c $(( 16 * 1024 * 1024 )) /dev/zero | tr '\0' a; printf '\0--parent-session-id\0%s\0' "$SC_ME"; } > "$SC_PROC/4300/cmdline"
+DREAMTEAM_PROC_ROOT="$SC_PROC" python3 -I "$ROOT/scripts/lib/session_children.py" "$SC_ME" >"$TMP/sco" 2>"$TMP/sce"; src=$?; sc_gate "$SC_CAP1"
+[ "$src" -eq 1 ] && [ ! -s "$TMP/sco" ] && grep -q '4300' "$TMP/sce" && [ "$GRC" -eq 2 ] && grep -q 'cannot count' "$TMP/err" \
+  && pass "session cap 1: an argument list past the 16 MiB bound is exit 1 naming the pid (no number) → BLOCK" \
+  || fail "session cap, over-bound cmdline: scanner rc $src out '$(cat "$TMP/sco")' err '$(head -c 120 "$TMP/sce")', gate exit $GRC; $(head -1 "$TMP/err")"
+sc_reset; rm -rf "$SC_PROC/4300"; sc_proc 4100 /x/claude "$big" "$big" --parent-session-id "$SC_OTHER"; sc_gate "$SC_CAP1"
+[ "$GRC" -eq 0 ] && pass "session cap 1: a long argument list of ANOTHER session does not count (control)" || fail "session cap, long cmdline other session: exit $GRC; $(head -1 "$TMP/err")"
 unset FAKE_AVAIL FAKE_SWAP_USED FAKE_PGREP_COUNT
 
 echo "── reuse-gate.sh (reuse-before-spawn gate) ──────────────────────"
@@ -709,11 +867,21 @@ g DREAMTEAM_CONFIG="$OV/config.json" DREAMTEAM_HOST=trunc FAKE_AVAIL=30000 FAKE_
 # gained prune_quarantine / prune_keep_days / prune_min_free_pct (#255), and the exact comparison that stood here
 # turned CHECK dreamteam-audit red on 11-22 with every floor still as accepted.
 # perAgentMB 800 since 2026-12-19 (was 750): the measured teammate maximum is 0.79 GB (docs/MEMORY-BUDGET.md).
-floors_ok() { jq -e '.memory == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048} and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
+# .memory.maxPerSession (the lead, 2026-12-19: 1 on the fleet host) is the one other .memory key allowed: absent (before the deploy)
+# or exactly 1; a raised per-session cap is refused like a lowered floor
+floors_ok() { jq -e '(.memory | del(.maxPerSession)) == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048}
+         and ((.memory | has("maxPerSession") | not) or .memory.maxPerSession == 1) and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
          and (.overnight | type == "object" and .min_available_mb == 5500 and .min_swap_free_mb == 4096) and (.memory | has("balloonReserveMB") | not)' "$1" >/dev/null 2>&1; }
 FL='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096}'
 printf '{%s,"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096,"prune_quarantine":"/srv/q","prune_keep_days":14,"prune_min_free_pct":10}}\n' "$FL" > "$TMP/fl-more.json"
 floors_ok "$TMP/fl-more.json" && pass "overlay floors: other keys in .overnight (the prune settings) do not fail the check" || fail "overlay floors: extra .overnight keys were refused"
+FLC='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048,"maxPerSession":%s},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096},"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096}'
+# shellcheck disable=SC2059  # the format is the fixture
+printf "{$FLC}\n" 1 > "$TMP/fl-cap1.json"; floors_ok "$TMP/fl-cap1.json" && pass "overlay floors: maxPerSession 1 beside the floors passes" || fail "overlay floors: maxPerSession 1 was refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 3 > "$TMP/fl-cap3.json"; floors_ok "$TMP/fl-cap3.json" && fail "overlay floors: a raised maxPerSession (3) passed" || pass "overlay floors: a raised maxPerSession (3) is refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" null > "$TMP/fl-capnull.json"; floors_ok "$TMP/fl-capnull.json" && fail "overlay floors: maxPerSession null passed (the gate refuses it)" || pass "overlay floors: maxPerSession null is refused, as the gate refuses it"
 printf '{%s,"overnight":{"min_available_mb":5400,"min_swap_free_mb":4096}}\n' "$FL" > "$TMP/fl-low.json"
 floors_ok "$TMP/fl-low.json" && fail "overlay floors: a lowered overnight floor (5400) passed" || pass "overlay floors: a lowered overnight floor is still refused"
 printf '{%s}\n' "$FL" > "$TMP/fl-none.json"

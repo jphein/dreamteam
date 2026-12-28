@@ -196,7 +196,7 @@ assert_eq "idle --team <missing> → [] (no fallback)"            "0"     "$(jqr
 echo "== docs/json-contract.md: exists, semver-versioned, names every frozen key =="
 if [ -f "$DOC" ]; then
   pass "contract doc exists"
-  VER="$(grep -oE 'contract-version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+' "$DOC" | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+  VER="$(grep -m1 -oE 'contract-version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+' "$DOC" | sed -n 1p | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p)"
   if [ -n "$VER" ]; then pass "contract doc carries semver version marker (=$VER)"; else fail "contract doc missing 'contract-version: X.Y.Z' marker"; fi
   # every frozen key must be named in the doc → doc cannot silently drift from the lock
   miss=""

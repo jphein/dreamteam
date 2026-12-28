@@ -1,0 +1,8 @@
+[Unit]
+Description=dreamteam: lanehost-repo-pull every 10 minutes (lane hosts: gpu0, gpu1, serialhub)
+[Timer]
+OnCalendar=*:3/10
+RandomizedDelaySec=45
+Persistent=true
+[Install]
+WantedBy=timers.target
