@@ -376,16 +376,17 @@ is "katana: a process that is gone is no lane, and the host was read" "$(kq '(d[
 # an odd collector on katana (an edit in a synced tree): the feed itself lets only a registered agent's own values through
 cat > "$T/bin/oddkatana" <<'EOF'
 #!/bin/bash
-echo '{"host":"katana","sampled_at":"2026-12-27T21:00:00-08:00","gate":[],"errors":["ODD-77aa err"],
+echo '{"host":"katana","sampled_at":"NOW","gate":[],"errors":["ODD-77aa err"],
  "messages_error":"flights: ODD 77aa words","messages":[
- {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","at":"2026-12-27T21:00:00-08:00","from":"sen@familiar","to":"squire@katana"},
- {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAW","at":"2026-12-27T21:00:00-08:00","from":"sen@familiar","to":"ODD-77aa@katana"},
- {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","at":"2026-12-27T21:00:00-08:00","from":"ODD-77aa@familiar","to":"squire@katana"},
- {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAY","at":"2026-12-27T21:00:00-08:00","from":"squire@katana","to":"sen@familiar"}, 7, {"to":["ODD-77aa"]}],
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","at":"NOW","from":"sen@familiar","to":"squire@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAW","at":"NOW","from":"sen@familiar","to":"ODD-77aa@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","at":"NOW","from":"ODD-77aa@familiar","to":"squire@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAY","at":"NOW","from":"squire@katana","to":"sen@familiar"}, 7, {"to":["ODD-77aa"]}],
  "lanes":[
  {"name":"squire","host":"elsewhere","pane":"ODD-77aa","model":"ODD-77aa","ctx_pct":"ODD-77aa","state":"ODD-77aa","lines":["ODD-77aa"],"redactions":"ODD-77aa","raven_last":{"at":"ODD-77aa x","from":"ODD-77aa x"},"error":"ODD-77aa"},
  {"name":"jp-own","host":"katana","pane":"%1","state":"busy","lines":[]}, "ODD-77aa", {"name":["ODD-77aa"]}]}'
 EOF
+sed -i "s/\"NOW\"/\"$(date +%FT%T%:z)\"/g" "$T/bin/oddkatana"      # the feed takes a recent time only
 chmod +x "$T/bin/oddkatana"
 HEARTH_REGISTRY="$T/kreg.yaml" HEARTH_HOSTS=katana HEARTH_SSH="$T/bin/oddkatana" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
   python3 -I "$H/hearth_feed.py" --once --out "$T/state/k.json"
@@ -397,9 +398,9 @@ case "$(cat "$T/state/k.json")" in *ODD-77aa*|*'ODD 77aa'*|*jp-own*|*elsewhere*)
 is "a desktop's mail: from an agent, an alias or a lane read elsewhere this tick; nobody else, and no lane it claims itself" "$(cd "$ROOT/scripts/hearth" && python3 -c '
 import hearth_feed as F
 info, names = {"squire": {"host": "katana"}, "sen": {"host": "familiar"}}, {"squire": "squire", "sen": "sen", "spire": "sen"}
-m = [{"id": "01ARZ3NDEKTSV4RRFFQ69G5FA" + c, "at": "2026-12-27T21:00:00-08:00", "from": f, "to": "squire@katana"} for c, f in
+m = [{"id": "01ARZ3NDEKTSV4RRFFQ69G5FA" + c, "at": F.now_iso(), "from": f, "to": "squire@katana"} for c, f in
      zip("ABCDE", ("sen@familiar", "spire@familiar", "realm-atlas@gpu1", "jp-chat@katana", "own@katana"))]
-last = lambda f: [{"name": "squire", "raven_last": {"at": "2026-12-27T21:00:00-08:00", "from": f}}, {"name": "own"}]
+last = lambda f: [{"name": "squire", "raven_last": {"at": F.now_iso(), "from": f}}, {"name": "own"}]
 got = {"katana": ({"lanes": last("jp-chat@katana"), "messages": m}, None), "gpu1": ({"lanes": [{"name": "realm-atlas"}, 7, {"name": []}]}, None),
        "gpu0": (None, "down"), "serialhub": ({"lanes": 5}, None)}
 s = F.senders(got, names)
@@ -409,9 +410,27 @@ print([x["from"] for x in d["messages"]], d["lanes"][0]["raven_last"], e["lanes"
 is "the last raven's host is one the feed reads, or it is left out" "$(cd "$ROOT/scripts/hearth" && python3 -c '
 import hearth_feed as F
 def frm(f):
-    d = F.desktop_doc("katana", {"lanes": [{"name": "squire", "raven_last": {"at": "2026-12-27T21:00:00-08:00", "from": f}}]}, {"squire": {"host": "katana"}}, {"sen"})
+    d = F.desktop_doc("katana", {"lanes": [{"name": "squire", "raven_last": {"at": F.now_iso(), "from": f}}]}, {"squire": {"host": "katana"}}, {"sen"})
     return (d["lanes"][0]["raven_last"] or {}).get("from")
 print([frm(f) for f in ("sen@familiar", "sen", "sen@ODD-77aa.now", "sen@familiar@ODD-77aa", "@familiar", "ODD-77aa@familiar")])')" "['sen@familiar', 'sen', 'sen', 'sen', None, None]"
+is "no number, model, id or time of a desktop's can spell a word; an agent has one lane; mail is capped" "$(cd "$ROOT/scripts/hearth" && python3 -c '
+import datetime as dt, hearth_feed as F
+word, now, old = "JPREADSDXVRCEPAPERSTQNXGHT", F.now_iso(), "1234567890123456789012345678T:"
+def doc(at=now, n=1, mid=word, **lane):
+    return F.desktop_doc("katana", {"sampled_at": at, "lanes": [dict({"name": "squire", "raven_last": {"at": at, "from": "sen"}}, **lane)] * 2,
+        "messages": [{"id": mid, "at": at, "from": "sen@familiar", "to": "squire@katana"}] * n}, {"squire": {"host": "katana"}}, {"sen"})
+lane = lambda **k: doc(**k)["lanes"][0]
+print(len(doc()["lanes"]), [lane(ctx_pct=c)["ctx_pct"] for c in (0, 42, 100, 101, -1, True, int.from_bytes(b"JP reads"))])
+print([lane(model=m)["model"] for m in ("claude-opus-5-6", "claude-fable-5", "claude-jpdivorcepap-4-2", "claude-opus-5-6-7", "claude-opus-123456")])
+ids = [doc(mid=i)["messages"][0]["id"] for i in (word, word, word[::-1])]
+print(ids[0] == ids[1] != ids[2], word in ids, all(F.flight(m) for m in doc()["messages"]), len(doc(n=500)["messages"]))
+far = [(dt.datetime.now().astimezone() + dt.timedelta(days=x)).isoformat(timespec="seconds") for x in (-40, 3)]
+print([(d["sampled_at"], d["lanes"][0]["raven_last"], d["messages"]) for d in map(doc, far + [old, "9999-99-99T99:99:99+99:99", "0001-01-01T00:00:00+14:00"])] == [(None, None, [])] * 5,
+      doc()["sampled_at"] == now, lane()["raven_last"]["at"] == now, doc()["messages"][0]["at"] == now,
+      F.recent(dt.datetime.fromisoformat(now).astimezone(dt.timezone(dt.timedelta(hours=5, minutes=17))).isoformat().replace("+05:17", ".123456+05:17")) == now)')" "1 [0, 42, 100, None, None, None, None]
+['claude-opus-5-6', 'claude-fable-5', None, None, None]
+True False True 20
+True True True True True"
 is "the feed asks katana by default" "$(python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print('katana' in F.HOSTS, 'katana' in F.GATE_HOSTS)" 2>&1 | tail -n 1)" "True False"
 # on every host a shell over claude is a lane only when the registry names the session; panes.list is put back after it
 printf 'plan-62\t0\t0\t%%3\tbash\t700\nother\t0\t0\t%%3\tbash\t700\n' > "$T/panes.list"

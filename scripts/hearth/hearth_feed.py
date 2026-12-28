@@ -17,6 +17,7 @@ Seams (tests only): HEARTH_SSH, HEARTH_COLLECT (local command), HEARTH_REMOTE_CO
 HEARTH_EDGES (command), HEARTH_FLOW_JSON (a file instead of the plan), HEARTH_REGISTRY, HEARTH_HOSTS.
 """
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -33,6 +34,8 @@ sys.path.insert(0, HERE)
 from hearth_collect import flight  # noqa: E402  (one shape rule for a raven in flight, on the host and here)
 OUT = os.path.expanduser("~/.local/state/hearth/fleet.json")
 WINDOW_S, STALE_S = 5, 15
+DESKTOP_MAIL = 20       # ravens in flight a desktop may show at once
+MODEL_ID = r"claude-(opus|sonnet|haiku|fable|mythos)-[0-9]{1,2}(-[0-9]{1,2})?"      # what the collector's MODEL can give
 LANE_HOSTS = ("familiar", "serialhub", "gpu0", "gpu1", "katana")
 DESKTOPS = ("katana",)      # a person's own machine: only registered sessions, never a pane line (Flow d57dbe69)
 HOSTS = LANE_HOSTS
@@ -73,6 +76,20 @@ def shaped(v, rx):
     return v if isinstance(v, str) and re.fullmatch(rx, v) else None
 
 
+def recent(v):
+    """A time a desktop gives, parsed and written anew: within the last 31 days (or a day ahead), else None."""
+    try:
+        t = dt.datetime.fromisoformat(v).astimezone()
+        return t.isoformat(timespec="seconds") if -31 * 86400 < t.timestamp() - time.time() < 86400 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def opaque(mid):
+    """A raven's id as a digest in the same shape: enough to tell two apart, and nobody's choice of letters."""
+    return "0" + "".join("0123456789ABCDEFGHJKMNPQRSTVWXYZ"[b % 32] for b in hashlib.sha256(mid.encode()).digest()[:25])
+
+
 def senders(got, names):
     """Who a desktop may name as a sender: the registry's agents and aliases, and the lanes the other hosts showed this
     tick (a lane needs no registry row). Never a name only the desktop itself gives."""
@@ -89,21 +106,22 @@ def desktop_doc(host, data, info, known):
     lanes = []
     for ln in data.get("lanes") if isinstance(data.get("lanes"), list) else []:
         name = ln.get("name") if isinstance(ln, dict) else None
-        if not isinstance(name, str) or info.get(name, {}).get("host") != host:
+        if not isinstance(name, str) or info.get(name, {}).get("host") != host or name in [x["name"] for x in lanes]:
             continue
         r = raven_who(ln.get("raven_last")) or {}
-        at, frm = shaped(r.get("at"), r"[0-9T:+-]{20,30}"), shaped(r.get("from"), r"[A-Za-z0-9._@-]{1,130}")
+        at, frm = recent(r.get("at")), shaped(r.get("from"), r"[A-Za-z0-9._@-]{1,130}")
         who, _, at_host = (frm or "").partition("@")
         frm = None if who not in known else frm if at_host in HOSTS else who      # both halves are the desktop's own words
         ctx = ln.get("ctx_pct")
         lanes.append({"name": name, "host": host, "pane": shaped(ln.get("pane"), r"%[0-9]{1,6}"), "lines": [], "redactions": 0,
-                      "model": shaped(ln.get("model"), r"claude-[a-z]{1,12}-[0-9-]{1,8}"), "ctx_pct": ctx if type(ctx) is int else None,
+                      "model": shaped(ln.get("model"), MODEL_ID), "ctx_pct": ctx if type(ctx) is int and 0 <= ctx <= 100 else None,
                       "state": shaped(ln.get("state"), "busy|idle|dialog|walled") or "unknown",
                       "raven_last": {"at": at, "from": frm} if at and frm else None,
                       "error": "collector error" if ln.get("error") or data.get("errors") else None})
     mail = [m for m in map(flight, data["messages"] if isinstance(data.get("messages"), list) else []) if m
             and m["from"].partition("@")[0] in known and info.get(m["to"].partition("@")[0], {}).get("host") == host]
-    return {"sampled_at": shaped(data.get("sampled_at"), r"[0-9T:+-]{20,30}"), "lanes": lanes, "gate": [], "errors": [],
+    mail = [dict(m, id=opaque(m["id"]), at=recent(m["at"])) for m in mail if recent(m["at"])][-DESKTOP_MAIL:]
+    return {"sampled_at": recent(data.get("sampled_at")), "lanes": lanes, "gate": [], "errors": [],
             "messages": mail, "messages_error": "flights: error" if data.get("messages_error") else None}
 
 
