@@ -47,8 +47,8 @@
 # ssh gates). --detach LOG starts this same run (its --host/--dir/--wait/--who) as a transient user unit
 # (systemd-run --user --collect, unit heavy-run-<who>-<epoch>-<pid>), stdout and stderr appended to LOG (an absolute
 # path in an existing directory), and returns at once: 0 with the unit's name, or 75 when systemd-run could not
-# start it (CMD not run). The unit gets PATH and every HEAVY_RUN_* variable, nothing else of the caller's
-# environment; LOG's last line is `heavy-run: exit N at <time>`, N the run's own status. The unit belongs to the user
+# start it (CMD not run). The unit gets PATH (less ~/.claude and what is under it) and every HEAVY_RUN_* variable, nothing
+# else of the caller's environment; LOG's last line is `heavy-run: exit N at <time>`, N the run's own status. The unit belongs to the user
 # manager, not to the session, so the session's reaper cannot reach it (needs lingering for a run that must outlive
 # the login; serialhub and gpu0 linger). An ATTACHED run inside a Claude Code session (CLAUDECODE set) is stopped
 # after HEAVY_RUN_ATTACHED_MAX seconds (default 60; the queue wait counts) with exit 124 and a line saying to run it
@@ -581,6 +581,16 @@ if [ -n "$SUMMARY" ]; then
     /^FAILED: [0-9]+\/[0-9]+ suites/ { m = $0; sub(/^FAILED: /, "", m); k = m; sub(/ suites.*/, "", k); nm = m
       if (sub(/^[^ ]+ suites[^a-zA-Z0-9]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)
       su = "suites FAILED " k (nm != "" ? ": " nm : "") }
+    # a shard of the gate (tests/run.sh under RUN_SHARD) is named as one, with its total, never as "suites n/n pass"
+    # (Oracle r1 on dreamteam#802): fields SHARD R PASS (n/n of T suites) at HEAD | SHARD R FAILED: k/n of T suites — names
+    # at HEAD (money r2 N1: the head, first 8 hex, is said; a line from before the head was printed has none)
+    /^SHARD [a-z](-[a-z])? PASS \([0-9]+\/[0-9]+ of [0-9]+ suites\)( at ([0-9a-f]+|unknown))?$/ { split($0, f, " "); m = f[4]; sub(/^\(/, "", m)
+      hd = (f[9] != "" ? " at " substr(f[9], 1, 8) : "")
+      su = "shard " f[2] ": " m " suites pass (of " f[6] ")" hd }
+    /^SHARD [a-z](-[a-z])? FAILED: [0-9]+\/[0-9]+ of [0-9]+ suites/ { split($0, f, " "); nm = $0; hd = ""
+      if (match(nm, / at ([0-9a-f]+|unknown)$/)) { hd = " at " substr(nm, RSTART + 4, 8); nm = substr(nm, 1, RSTART - 1) }
+      if (sub(/^SHARD [^ ]+ FAILED: [^ ]+ of [0-9]+ suites[^a-zA-Z0-9(]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)
+      su = "shard " f[2] ": FAILED " f[4] " suites (of " f[6] ")" hd (nm != "" ? ": " nm : "") }
     /^[^ ]+: [0-9]+ passed, [0-9]+ failed$/ { n = split($0, f, " "); tp += f[n - 3]; tf += f[n - 1]; tb = 1 }
     /^(=+ )?[0-9]+ [a-z]+(, [0-9]+ [a-z]+)* in [0-9.]+s/ { m = $0; sub(/^=+ /, "", m); sub(/ in [0-9.]+s.*/, "", m); gsub(/[^ -~]/, "?", m); py = "pytest " m }
     END { o = su; if (tb) o = o (o != "" ? " · " : "") tp " passed, " tf " failed"; if (py != "") o = o (o != "" ? " · " : "") py; print o }' "$cap")
@@ -614,6 +624,8 @@ if [ -n "$DETACH" ]; then
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
   again
   unit="heavy-run-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$(date +%s)-$$"
+  # a session's ~/.claude entries (its rm-guard shim) do not go into the unit: a suite that forbids touching ~/.claude fails on them
+  left=$PATH:; PATH=""; while [ -n "$left" ]; do e=${left%%:*}; left=${left#*:}; case $e in "$HOME/.claude"|"$HOME/.claude/"*) ;; *) PATH+="${PATH:+:}$e" ;; esac; done
   envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
   "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
     -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
@@ -1219,8 +1231,10 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
 # detached (nohup … &, or setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
 # inherits (trap - does nothing there), and a suite that tests its own signal handling then fails for the launch, not
-# the code (#488, #490). env --default-signal resets both in the job (GNU coreutils 9.0+, uutils); an env without it
-# is said, and the job runs with what it inherited. "--" keeps a dash-led CMD the job's, never env's option.
+# the code (#488, #490). env --default-signal resets them in the job (GNU coreutils 9.0+, uutils); an env without it
+# is said, and the job runs with what it inherited. SIGPIPE too (friction 2026-12-27 06:03): a systemd user unit starts with it
+# ignored (every --detach job), and so does a Claude Code session's shell, so a suite that tests SIGPIPE was red only here.
+# "--" keeps a dash-led CMD the job's, never env's option.
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
 CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice and nice)
@@ -1236,8 +1250,8 @@ else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; f
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
 [ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
 held_at=$SECONDS
-if env --default-signal=HUP,INT true 2>/dev/null; then
-  env --default-signal=HUP,INT -- "${JOB[@]}" 9>&- <&0 &
+if env --default-signal=HUP,INT,PIPE true 2>/dev/null; then
+  env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&- <&0 &
 else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
   "${JOB[@]}" 9>&- <&0 &
