@@ -41,7 +41,7 @@ M = {
  "C4 any pane of the session is judged": ("check", (CHK, 'mine.get(d["pane"]) or (list(mine.values())[0] if len(mine) == 1 else None)', 'list(mine.values())[-1]')),
  "C5 a bad lane exits 0": ("check", (CHK, '[ "$st" != fail ]\n', 'true\n')),
  "C6 an unjudged lane is ok": ("check", (CHK, '[ "${#odd[@]}" = 0 ] || st=warn;', '')),
- "C7 a cut answer is believed": ("check", (CHK, '|| { WHY="the probe printed nothing usable"; return 1; }', '|| :')),
+ "C7 a cut answer is believed": ("check", (CHK, '|| { WHY="unreachable (the probe printed nothing usable)"; return 1; }', '|| :')),
  "C8 a failed tmux reads as not running": ("check", (CHK, 'if not tmux_ok:', 'if False:')),
  "C9 no lane anywhere is ok": ("check", (CHK, '[ "$total" = 0 ]; then st=warn;', '[ "$total" = 0 ]; then')),
  "C10 --local publishes": ("check", (CHK, 'if [ "$ONE" = 1 ]; then printf', 'if false; then printf')),

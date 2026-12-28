@@ -1083,6 +1083,16 @@ for r in 'because' "$TODAY" "$TODAY:" "$TODAY:   " "$TOMORROW: next day" '2026-0
 done
 fresh; onhost ubox0 "$LAU" money --cwd "$T/work/a" --sid "$SID1" --host-reason "$TODAY: the other hosts are down"; rc=$?
 [ "$rc" = 0 ] && [ "$(calls '^new-session')" = 1 ] && grep -qF "$TODAY: the other hosts are down" "$T/err" && ok "ubox0 with a dated reason: started, and the reason is said" || bad "dated reason: rc=$rc [$(cat "$T/err")]"
+#    a day that does not exist, inside the 7 days: only where a month has just ended, so "today" is 2026-03-02 here
+mkdir -p "$T/dbin"; printf '#!/bin/bash\n[ "$*" = +%%F ] && { echo 2026-03-02; exit 0; }\nexec %s "$@"\n' "$(command -v date)" > "$T/dbin/date"; chmod +x "$T/dbin/date"
+for r in 2026-02-30 2026-02-28; do
+  fresh; "${E[@]}" DREAMTEAM_CHECK_HOST=ubox0 "PATH=$T/dbin:$T/bin:$PATH" bash "$LAU" money --cwd "$T/work/a" --sid "$SID1" --host-reason "$r: the other hosts are down" > "$T/out" 2> "$T/err"; rc=$?
+  case "$r:$rc" in
+    2026-02-30:1) one_err "$HRULE" && [ "$(calls '^new-session')" = 0 ] && ok "on 2026-03-02 the reason date 2026-02-30 is refused: no such day" || bad "02-30: [$(cat "$T/err")]" ;;
+    2026-02-28:0) ok "…and 2026-02-28 is accepted (control)" ;;
+    *) bad "on 2026-03-02, reason date $r: rc=$rc [$(cat "$T/err")]" ;;
+  esac
+done
 fresh; onhost ubox0.lan "$LAU" money --cwd "$T/work/a" --sid "$SID1" --host-reason "$WEEK: the other hosts are down"; rc=$?
 [ "$rc" = 0 ] && [ "$(calls '^new-session')" = 1 ] && grep -qF "$WEEK: the other hosts are down" "$T/err" && ok "a reason seven days old still counts, and under the host's full name it is said too" || bad "week-old reason: rc=$rc [$(cat "$T/err")]"
 fresh; onhost ubox0 "$LAU" money --cwd "$T/work/a" --sid "$SID1" --model claude-sonnet-5-5 --host-reason "$TODAY: why"; [ "$?" = 1 ] && one_err "$RULE" && ok "a host reason never buys another model" || bad "reason and sonnet: $(cat "$T/err")"
