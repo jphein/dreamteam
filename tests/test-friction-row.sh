@@ -65,6 +65,7 @@ FX=${FX:?}; echo "$*" >> "$FX/scrub.args"
 # something else (a traceback), so exit 1 or 2 is then a scanner error, not a finding or a missing list
 if [ -n "${STUB_SCRUB_RC:-}" ]; then
   if [ -n "${STUB_SCRUB_ODD:-}" ]; then echo "Traceback (most recent call last):" >&2; echo "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff" >&2
+  elif [ -n "${STUB_SCRUB_MSG:-}" ]; then echo "$STUB_SCRUB_MSG" >&2
   else echo "scrub-check: private deny-list not found (/nowhere/scrub-deny.txt); generic rules only -- refusing (--require-deny)" >&2; fi
   exit "$STUB_SCRUB_RC"
 fi
@@ -90,7 +91,7 @@ base() { printf '# Tooling friction ledger\n\n| Date | Tool | What happened | Fi
 puts() { if [ -e "$T/fx/puts" ]; then grep -c put "$T/fx/puts"; else echo 0; fi; }
 run() { env -i HOME="$T/home" PATH="${XPATH:+$XPATH:}$T/bin:$(dirname "$REALGIT"):$(dirname "$REALJQ"):/usr/bin:/bin" XDG_RUNTIME_DIR="$T/run" FX="$T/fx" \
           STUB_GL_RC="${STUB_GL_RC:-}" STUB_PD_RC="${STUB_PD_RC:-}" DREAMTEAM_FRICTION_PD_SCAN="${PDSCAN-$T/bin/pd-scan}" \
-          STUB_SCRUB_RC="${STUB_SCRUB_RC:-}" STUB_SCRUB_ODD="${STUB_SCRUB_ODD:-}" DREAMTEAM_FRICTION_SCRUB="${SCRUB-$T/bin/scrub-check}" ${NOGLX:+DREAMTEAM_FRICTION_GITLEAKS="$NOGLX"} \
+          STUB_SCRUB_RC="${STUB_SCRUB_RC:-}" STUB_SCRUB_ODD="${STUB_SCRUB_ODD:-}" STUB_SCRUB_MSG="${STUB_SCRUB_MSG:-}" DREAMTEAM_FRICTION_SCRUB="${SCRUB-$T/bin/scrub-check}" ${NOGLX:+DREAMTEAM_FRICTION_GITLEAKS="$NOGLX"} \
           DREAMTEAM_FRICTION_NOW="${NOWX-2026-12-01 10:00 PST}" DREAMTEAM_FRICTION_WHO="${WHO-example-lane}" ASK_WHO="${ASKWHO-}" \
           STUB_META="${STUB_META:-}" STUB_COMMIT="${STUB_COMMIT:-}" STUB_RAW="${STUB_RAW:-}" STUB_PUT="${STUB_PUT:-}" \
           GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000 GH_PACED_LOCK_WAIT="${LOCKWAIT:-900}" \
@@ -935,7 +936,7 @@ for g in 0 42 1; do
     rm -f "$T/fx/gl.calls"; base
     if [ "$how" = rc2 ]; then STUB_SCRUB_RC=2 NOGLX="$GL/gitleaks" STUB_GL_RC=$g run "the tool" "it misfired again" "open"; else SCRUB="$T/none" NOGLX="$GL/gitleaks" STUB_GL_RC=$g run "the tool" "it misfired again" "open"; fi; rc=$?
     want=0; [ "$g" = 42 ] && want=22; [ "$g" = 1 ] && want=3
-    { [ "$rc" = "$want" ] && grep -q '^dir ' "$T/fx/gl.calls" 2>/dev/null && { [ "$want" = 0 ] && [ "$(puts)" = 1 ] || [ "$(puts)" = 0 ]; }; } \
+    { [ "$rc" = "$want" ] && grep -q '^dir ' "$T/fx/gl.calls" 2>/dev/null && { [ "$want" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'lane and host names were NOT checked' "$T/err" || [ "$(puts)" = 0 ]; }; } \
       && ok "19 gitleaks stands in ($how, gitleaks exit $g): $want" || bad "19 gl stand-in $how/$g: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
   done
 done
@@ -946,6 +947,11 @@ done
 for r in 1 2; do
   base; STUB_SCRUB_RC=$r STUB_SCRUB_ODD=1 NOGLX="$GL/gitleaks" STUB_GL_RC=0 run "the tool" "it misfired again" "open"; rc=$?   # a clean gitleaks here: only the scanner error can refuse
   { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ]; } && ok "19 scrub-check exit $r with no finding line (a traceback): refused (3), nothing sent" || bad "19 scrub tb $r: rc=$rc err=[$(cat "$T/err")]"
+done
+# a list that is there but broken (no entries, a bad regex) refuses; it never falls back to gitleaks (smol r1 measurement, Sen 16:20)
+for m in "scrub-check: the private deny-list has no entries (/somewhere/scrub-deny.txt) -- refusing (--require-deny)" "scrub-check: bad regex on deny-list line 3: unterminated character set"; do
+  rm -f "$T/fx/gl.calls"; base; STUB_SCRUB_RC=2 STUB_SCRUB_MSG="$m" NOGLX="$GL/gitleaks" STUB_GL_RC=0 run "the tool" "it misfired again" "open"; rc=$?
+  { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/gl.calls" ]; } && ok "19 a broken deny-list (${m:13:30}…): refused (3), no gitleaks fallback" || bad "19 broken list [${m:13:30}]: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 done
 base; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --closed "it misfired" "fixed upstream"; rc=$?; [ "$rc" = 3 ] && [ ! -e "$T/fx/calls" ] && ok "19 a --closed reason with a failing scanner: 3, no call" || bad "19 closed tb: rc=$rc"
 base; run --closed "it misfired" "the quillhost lane fixed it"; rc=$?
