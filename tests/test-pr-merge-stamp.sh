@@ -56,8 +56,8 @@ case "$*" in
   *"/commits/main"*) echo 1111111111 ;;
 esac
 FAKE
-chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
-export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS=/bin/true
+printf '#!/bin/sh\nexit 0\n' | tee "$t/gate" > "$t/lgs"; chmod +x "$t/gh" "$t/gate" "$t/lgs"   # a poster that works: /bin/true run by bash is exit 126
+export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
 run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
@@ -309,7 +309,7 @@ run --gated-sha "$HEAD"; [ "$rc" = 2 ] && ! merged && grep -qF -- "--gated-sha $
   && ok "a sensitive PR with --gated-sha alone is refused (exit 2), naming the allowed form" || bad "sens-gated [$rc $out]"
 run --dry-run --gated-sha "$HEAD"; [ "$rc" = 2 ] && ! merged && ! grep -q "DRY RUN: would merge" <<<"$out" \
   && ok "... and a dry run says the same (exit 2)" || bad "sens-gated dry [$rc $out]"
-DREAMTEAM_LOCAL_GATE_STATUS=/bin/true run --gated-sha "$HEAD" --gate-rc 0 --suite "bash tests/run.sh"
+DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs" run --gated-sha "$HEAD" --gate-rc 0 --suite "bash tests/run.sh"
 [ "$rc" = 0 ] && merged && grep -q "gate skipped" <<<"$out" && ok "with --gate-rc 0 --suite the sensitive PR merges on the gated head" || bad "sens-suite [$rc $out]"
 run; [ "$rc" = 0 ] && merged && ok "a sensitive PR without --gated-sha goes through the CI gate as before" || bad "sens-ci [$rc $out]"
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"

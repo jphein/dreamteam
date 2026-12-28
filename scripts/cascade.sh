@@ -237,6 +237,7 @@ for spec in "$@"; do
 
   if [ "$DRY" -eq 1 ]; then
     echo "  DRY RUN: would merge $repo#$pr"
+    [ -n "${LG_SUITE[$pr]+x}" ] || echo "    (the real run stops here without --gate-rc $pr=0 --suite \"$pr=<cmd>\" --suite-sha $pr=$headsha)"
     merged_count=$((merged_count + 1))
     continue
   fi

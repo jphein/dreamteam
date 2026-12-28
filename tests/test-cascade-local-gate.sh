@@ -120,6 +120,12 @@ printf 'src/app.py\n' > "$t/files"                                   # an ordina
 run o/r 7
 [ "$rc" = 2 ] && ! merged && ! posted && grep -q -- "--gate-rc 7=0 --suite" <<<"$out" \
   && ok "an ordinary PR without its line stops too (exit 2) and names the form (Flow fb20a266)" || bad "ordinary [$rc] out=$out"
+run --dry-run o/r 7
+[ "$rc" = 0 ] && ! merged && grep -q "the real run stops here without --gate-rc 7=0" <<<"$out" \
+  && ok "a dry run without the line says the real run would stop" || bad "dry without its line [$rc] out=$out"
+run --dry-run --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$HEAD o/r 7
+[ "$rc" = 0 ] && ! merged && grep -q "DRY RUN: would merge" <<<"$out" && ! grep -q "the real run stops" <<<"$out" \
+  && ok "a dry run with the line says only that it would merge" || bad "dry with its line [$rc] out=$out"
 run --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$HEAD o/r 7
 [ "$rc" = 0 ] && merged && posted && ok "an ordinary PR with its line merges" || bad "ordinary with its line [$rc] out=$out"
 

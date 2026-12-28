@@ -62,16 +62,24 @@ M = {
  "M39 --gated-sha alone merges":           (G, 'if [ -n "$GATED_SHA" ] && { [ "$HAS_RC" != 1 ] || [ "$HAS_SUITE" != 1 ]; }; then', 'if false; then'),
  "M40 a missing suite says only usage":    (G, '{ [ "$HAS_RC" != 1 ] || [ "$HAS_SUITE" != 1 ]; }', '[ "$HAS_RC" != 1 ]'),
  "M41 a missing rc says only usage":       (G, '{ [ "$HAS_RC" != 1 ] || [ "$HAS_SUITE" != 1 ]; }', '[ "$HAS_SUITE" != 1 ]'),
- "M42 --suite none unchecked":             (G, 'if [[ "${SUITE,,}" =~ ^[[:space:]]*none[[:space:]]*$ ]]; then', 'if false; then'),
+ "M42 --suite none unchecked":             (G, 'if [[ "${SUITE,,}" =~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]; then', 'if false; then'),
  "M43 None and NONE unchecked":            (G, '"${SUITE,,}" =~', '"${SUITE}" =~'),
  "M44 file names not judged":              (G, 'if ! [[ "$f" =~ $DOCS_RE ]] || ', 'if '),
  "M45 what agents run on counts as docs":  (G, ' || [[ "$f" =~ $AGENT_RE ]]', ''),
  "M46 a sensitive path counts as docs":    (G, ' || grep -qE "$SENSITIVE_RE" <<< "$f"; then', '; then'),
- "M47 modes not judged":                   (G, "''|100644) ;; *) printf", "*) ;; x) printf"),
- "M48 an executable passes":               (G, "''|100644)", "''|100644|100755)"),
- "M49 a symlink passes":                   (G, "''|100644)", "''|100644|120000)"),
+ "M47 modes not judged":                   (G, '"gone "|*" 100644") ;;', '*) ;;'),
+ "M48 an executable passes":               (G, '*" 100644") ;;', '*" 100644"|*" 100755") ;;'),
+ "M49 a symlink passes":                   (G, '*" 100644") ;;', '*" 100644"|*" 120000") ;;'),
  "M50 a truncated tree is believed":       (G, 'if .truncated == false and (.tree', 'if (.tree'),
  "M51 a red rc accepted":                  (G, '[ "$GATE_RC" = 0 ] || {', 'true || {'),
+ # Oracle r1 on dreamteam 815: names and tree paths joined by newlines let a name forge or hide an entry
+ "M52 changed names not encoded":          (G, '(.filename | @json), (.previous', '.filename, (.previous'),
+ "M53 tree paths not encoded":             (G, '\\(.path | @json)"', '\\"\\(.path)\\""'),
+ "M54 an absent path is taken as deleted": (G, '"gone "|*" 100644") ;;', '"gone "|"here "|*" 100644") ;;'),
+ "M55 over 300 files not refused":         (G, 'if [ "$nchanged" -gt 300 ]; then', 'if false; then'),
+ "M56 only the bare word none checked":    (G, '=~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]', '=~ ^[[:space:]]*none[[:space:]]*$ ]]'),
+ "M57 an output style counts as a document": (G, '|commands|output-styles)/', '|commands)/'),
+ "M58 a rename's old name not judged":     (G, ', (.previous_filename // empty | \\"gone \\" + @json)) else', ') else'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

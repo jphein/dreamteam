@@ -19,6 +19,7 @@ case "$*" in
   *"/issues/7/comments"*) jq -n --arg b "sen-stamp: $HEAD" '[{author_association: "OWNER", body: $b}]' | jq -r "$q" ;;
   *"-X PUT"*"/pulls/7/merge"*) printf 'true\tmerged\t9999999999999999999999999999999999999999\n' ;;
   *".commit.tree.sha"*) echo 7777777777777777777777777777777777777777 ;;
+  *"/pulls/7/files"*) jq '.files' "$T/compare.json" | jq -r "$q" ;;
   *"--jq .changed_files"*) jq '.files | length' "$T/compare.json" ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
   *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
@@ -32,9 +33,9 @@ run(){ : > "$t/calls"; rm -f "$t/lgs-args"; out=$(bash "$M" "$@" o/r 7 2>&1); rc
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 # pr MODE:PATH… : the PR changes these paths; mode "gone" = deleted, "PATH<OLD" = renamed from OLD (which is gone)
 pr(){
-  local a m p; : > "$t/f"; : > "$t/e"; echo '100755 run.sh' >> "$t/e"
-  for a in "$@"; do m=${a%%:*}; p=${a#*:}; echo "$p" >> "$t/f"; [ "$m" = gone ] || echo "$m ${p%%<*}" >> "$t/e"; done
-  jq -Rn '{files: [inputs | split("<") | {filename: .[0]} + (if .[1] then {previous_filename: .[1]} else {} end)]}' < "$t/f" > "$t/compare.json"
+  local a m p g=""; : > "$t/f"; : > "$t/e"; echo '100755 run.sh' >> "$t/e"
+  for a in "$@"; do m=${a%%:*}; p=${a#*:}; echo "$p" >> "$t/f"; if [ "$m" = gone ]; then g="$g$p|"; else echo "$m ${p%%<*}" >> "$t/e"; fi; done
+  jq -Rn --arg g "|$g" '{files: [inputs | split("<") | . as $n | {filename: .[0], status: (if $g | contains("|" + $n[0] + "|") then "removed" else "modified" end)} + (if .[1] then {previous_filename: .[1]} else {} end)]}' < "$t/f" > "$t/compare.json"
   jq -Rn '{truncated: false, tree: [inputs | {mode: .[0:6], path: .[7:]}]}' < "$t/e" > "$t/tree.json"
 }
 
@@ -64,8 +65,29 @@ refused "requirements.txt"                     requirements.txt         100644:r
 refused "an SVG (it can hold a script)"        docs/a.svg               100644:docs/a.svg
 refused "a file with no extension"             docs/Makefile            100644:docs/Makefile
 refused "a document on a sensitive path"       hooks/README.md          100644:hooks/README.md
-for f in skills/x/SKILL.md agents/a.md commands/c.md CLAUDE.md AGENTS.md sub/CLAUDE.local.md; do refused "what agents run on: $f" "$f" "100644:$f"; done
-for S in None "  none  " NONE; do S=$S refused "spelled '$S'" src/app.py 100644:src/app.py; done
+for f in skills/x/SKILL.md agents/a.md commands/c.md output-styles/lane.md CLAUDE.md AGENTS.md sub/CLAUDE.local.md; do refused "what agents run on: $f" "$f" "100644:$f"; done
+for w in None "  none  " NONE "none (docs only)" none. "(none)" $'none\u00a0' "none: docs"; do S=$w refused "spelled '$w'" src/app.py 100644:src/app.py; done
+# names as GitHub sends them, control characters included (Oracle r1 on dreamteam 815): prj FILES-JSON TREE-JSON,
+# the tree in git's order (the plain name first)
+prj(){ jq -n --argjson f "$1" '{files: $f}' > "$t/compare.json"; jq -n --argjson e "$2" '{truncated: false, tree: $e}' > "$t/tree.json"; }
+refusedj(){ prj "$3" "$4"; none; [ "$rc" = 2 ] && ! merged && grep -q "docs-only PR with no executable file" <<<"$out" && grep -qF -- "  $2" <<<"$out" \
+  && ok "--suite none refused: $1" || bad "json: $1 [$rc $out]"; }
+refusedj "an executable whose name ends in a newline, beside the plain name" 'docs/a.md\n' \
+  '[{"filename":"docs/a.md\n"}]' '[{"mode":"100644","path":"docs/a.md"},{"mode":"100755","path":"docs/a.md\n"}]'
+for m in 100755 120000; do
+  refusedj "a newline inside a name, mode $m, beside both plain halves" 'docs/a.md\nb.md' \
+    '[{"filename":"docs/a.md\nb.md"}]' '[{"mode":"100644","path":"b.md"},{"mode":"100644","path":"docs/a.md"},{"mode":"'$m'","path":"docs/a.md\nb.md"}]'
+done
+refusedj "a tree name that forges the line of an executable" 'docs/x.md (mode 100755)' \
+  '[{"filename":"docs/x.md"}]' '[{"mode":"100644","path":"a.md\n100644 docs/x.md"},{"mode":"100644","path":"a.md\n100644 \"docs/x.md\""},{"mode":"100755","path":"docs/x.md"}]'
+refusedj "a changed document the head's tree does not list" "docs/x.md (not in the head's tree)" \
+  '[{"filename":"docs/x.md","status":"modified"}]' '[{"mode":"100644","path":"README.md"}]'
+jq -n '{files: [range(301) | {filename: "docs/n\(.).md"}]}' > "$t/compare.json"; jq '{truncated: false, tree: [.files[] | {mode: "100644", path: .filename}]}' "$t/compare.json" > "$t/tree.json"; none
+[ "$rc" = 2 ] && ! merged && grep -q "over 300 files" <<<"$out" && ok "--suite none refused over 300 files: that list has no count to hold it to" || bad "301 [$rc $out]"
+jq -n '{files: [range(300) | {filename: "docs/n\(.).md"}]}' > "$t/compare.json"; jq '{truncated: false, tree: [.files[] | {mode: "100644", path: .filename}]}' "$t/compare.json" > "$t/tree.json"; none
+[ "$rc" = 0 ] && merged && ok "control: 300 plain documents merge with --suite none" || bad "300 [$rc $out]"
+pr 100644:src/app.py; run --gated-sha "$HEAD" --gate-rc 0 --suite "nonesuch-tests"
+[ "$rc" = 0 ] && merged && ! grep -q "git/trees" "$t/calls" && ok "control: a suite whose name only begins with those letters is a suite" || bad "nonesuch [$rc $out]"
 pr 100644:src/app.py; run --dry-run --gated-sha "$HEAD" --gate-rc 0 --suite none
 [ "$rc" = 2 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "a dry run refuses it the same way" || bad "dry none [$rc $out]"
 
