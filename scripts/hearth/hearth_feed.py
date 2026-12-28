@@ -89,8 +89,10 @@ def desktop_doc(host, data, info):
                       "state": shaped(ln.get("state"), "busy|idle|dialog|walled") or "unknown",
                       "raven_last": {"at": at, "from": frm} if at and frm else None,
                       "error": "collector error" if ln.get("error") or data.get("errors") else None})
+    mail = [m for m in map(flight, data["messages"] if isinstance(data.get("messages"), list) else []) if m
+            and m["from"].partition("@")[0] in info and info.get(m["to"].partition("@")[0], {}).get("host") == host]
     return {"sampled_at": shaped(data.get("sampled_at"), r"[0-9T:+-]{20,30}"), "lanes": lanes, "gate": [], "errors": [],
-            "messages": data.get("messages"), "messages_error": data.get("messages_error")}
+            "messages": mail, "messages_error": "flights: error" if data.get("messages_error") else None}
 
 
 def collect_cmd(host, info, names):

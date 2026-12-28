@@ -376,7 +376,13 @@ is "katana: a process that is gone is no lane, and the host was read" "$(kq '(d[
 # an odd collector on katana (an edit in a synced tree): the feed itself lets only a registered agent's own values through
 cat > "$T/bin/oddkatana" <<'EOF'
 #!/bin/bash
-echo '{"host":"katana","sampled_at":"2026-12-27T21:00:00-08:00","gate":[],"errors":["ODD-77aa err"],"lanes":[
+echo '{"host":"katana","sampled_at":"2026-12-27T21:00:00-08:00","gate":[],"errors":["ODD-77aa err"],
+ "messages_error":"flights: ODD 77aa words","messages":[
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","at":"2026-12-27T21:00:00-08:00","from":"sen@familiar","to":"squire@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAW","at":"2026-12-27T21:00:00-08:00","from":"sen@familiar","to":"ODD-77aa@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","at":"2026-12-27T21:00:00-08:00","from":"ODD-77aa@familiar","to":"squire@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAY","at":"2026-12-27T21:00:00-08:00","from":"squire@katana","to":"sen@familiar"}, 7, {"to":["ODD-77aa"]}],
+ "lanes":[
  {"name":"squire","host":"elsewhere","pane":"ODD-77aa","model":"ODD-77aa","ctx_pct":"ODD-77aa","state":"ODD-77aa","lines":["ODD-77aa"],"redactions":"ODD-77aa","raven_last":{"at":"ODD-77aa x","from":"ODD-77aa x"},"error":"ODD-77aa"},
  {"name":"jp-own","host":"katana","pane":"%1","state":"busy","lines":[]}, "ODD-77aa", {"name":["ODD-77aa"]}]}'
 EOF
@@ -385,7 +391,9 @@ HEARTH_REGISTRY="$T/kreg.yaml" HEARTH_HOSTS=katana HEARTH_SSH="$T/bin/oddkatana"
   python3 -I "$H/hearth_feed.py" --once --out "$T/state/k.json"
 is "an odd collector on katana: Squire alone, on katana, unknown" "$(kq '[(l["name"], l["host"], l["state"], l["lines"], l["pane"], l["raven_last"]) for l in d["lanes"]]')" "[('squire', 'katana', 'unknown', [], None, None)]"
 is "and it is said to be in error" "$(kq '[l["error"] for l in d["lanes"]]')" "['collector error']"
-case "$(cat "$T/state/k.json")" in *ODD-77aa*|*jp-own*|*elsewhere*) bad "an odd collector's text from a desktop reached fleet.json" ;; *) ok ;; esac
+is "and only mail between registered agents, to one on that host" "$(kq '[(m["from"], m["to"]) for m in d["messages"]]')" "[('sen', 'squire@katana')]"
+is "and its mail error is a fixed word" "$(kq 'd["messages_error"]')" "katana: flights: error"
+case "$(cat "$T/state/k.json")" in *ODD-77aa*|*'ODD 77aa'*|*jp-own*|*elsewhere*) bad "an odd collector's text from a desktop reached fleet.json" ;; *) ok ;; esac
 is "the feed asks katana by default" "$(python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print('katana' in F.HOSTS, 'katana' in F.GATE_HOSTS)" 2>&1 | tail -n 1)" "True False"
 # on every host a shell over claude is a lane only when the registry names the session; panes.list is put back after it
 printf 'plan-62\t0\t0\t%%3\tbash\t700\nother\t0\t0\t%%3\tbash\t700\n' > "$T/panes.list"
