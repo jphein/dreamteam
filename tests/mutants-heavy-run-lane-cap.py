@@ -36,7 +36,10 @@ M = [
     ("L24-lane-lock-wait-unbounded", 'lw=$(left_us); [ "$lw" -le 30000000 ] || lw=30000000; [ "$lw" -gt 0 ] || lw=0', 'lw=30000000'),
     ("L25-busy-lock-returns-cap", '{ exec {lf}>&-; return 2; }', '{ exec {lf}>&-; return 1; }'),
     ("L26-busy-lock-said-as-cap", '[ "$lcs" = 2 ] && why=lanelock', '[ "$lcs" = 9 ] && why=lanelock'),
-    ("L27-busy-lock-deadline-not-said", 'before_dl || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to', 'true || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to'),
+    # L27 (the busy-lock deadline exit disabled) is retired as equivalent (#845 r1 delta, finding A): the generic exit names the lane
+    # lock to the deadline with the same 75 when the last miss was the lane lock, so no row can tell the two exits apart.
+    ("L30-lane-lock-miss-kept-past-a-cap-miss", 'stayed at its cap of $capnow running units for ${WAIT}s ($capwhy); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }\n    lockmiss=0; looked=1;',
+     'stayed at its cap of $capnow running units for ${WAIT}s ($capwhy); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }\n    looked=1;'),
     ("L29-lane-lock-miss-forgotten-in-the-nap", '   lockmiss=1   # remembered', '   lockmiss=0   # remembered'),
     ("L28-holder-kept-past-the-unlock", '  if [ "$LANECAP" != 0 ] && [ -n "${tok:-}" ]; then ! grep -qF -- "$tok" "$HOLDER" 2>/dev/null || rm -f -- "$HOLDER"; fi\n', ''),
 ]

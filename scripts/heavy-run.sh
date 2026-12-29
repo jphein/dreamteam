@@ -1374,7 +1374,7 @@ while :; do
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$memsaid" = 1 ] || { scan; echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$MEMW" >&2; memsaid=1; }
     before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
-    looked=1; nap; continue
+    lockmiss=0; looked=1; nap; continue   # (#845 r1 delta, B) this look missed for its own reason: an older lane-lock miss is not the last one
   fi
   capnow=$LANECAP; capwhy="cap $LANECAP, HEAVY_RUN_LANE_CAP"; lr=$(lane_running)
   # 2026-12-26 17:40 rule: one slot per lane while another lane waits. A lane with a unit running steps down to cap 1 while some
@@ -1387,7 +1387,7 @@ while :; do
     [ "$marked" = 1 ] || { mark 1; marked=1; }
     [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) has $lr units running on this host ($capwhy); waiting for one to end, holding no slot" >&2; capsaid=$capnow; }
     before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed at its cap of $capnow running units for ${WAIT}s ($capwhy); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
-    looked=1; nap; continue
+    lockmiss=0; looked=1; nap; continue   # (#845 r1 delta, B) this look missed for its own reason: an older lane-lock miss is not the last one
   fi
   [ "$marked" = 0 ] || { mark 0; marked=0; }
   # (xreview r2 of 571, finding 2) only the FIRST look may try for the lock at or past the deadline (--wait 0's one
@@ -1437,7 +1437,8 @@ while :; do
    [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) reached its cap of $capnow running units on this host while this job took a slot ($capwhy); the slot is let go, waiting for one to end" >&2; capsaid=$capnow; }
    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) was at its cap of $capnow running units each time it took a slot, for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  elif [ "$why" = lanelock ]; then   # (#774 row 1) the lane lock itself stayed held: no unit of the lane need be running (a stopped holder)
-   lockmiss=1   # remembered: a deadline that falls in the nap below ends at the generic exit, which names this lock then
+   lockmiss=1   # remembered: a deadline that falls in the nap below ends at the generic exit, which names this lock then (cleared by
+   #              any later look that misses for another reason: the memory floor, the lane cap, or a try of its own)
    [ "$locksaid" = 1 ] || { echo "heavy-run: lane lock busy: $LANELOCK stayed held while this job took a slot (a stopped holder of it?); the slot is let go, waiting again" >&2; locksaid=1; }
    before_dl || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to the ${WAIT}s deadline; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  else

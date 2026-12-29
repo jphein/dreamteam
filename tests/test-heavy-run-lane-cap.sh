@@ -267,13 +267,32 @@ bg flock "$LL" bash -c "touch '$T/st.95'; while [ ! -e '$T/rel.95' ]; do sleep 0
 waitfor "[ -e '$T/st.95' ]" || bad "21. the lane lock holder never started"
 t0=$SECONDS
 HEAVY_RUN_QPOLL=10 timeout 90 bash "$S" --wait 33 --who lane1 -- bash -c "touch '$T/never21'" > "$T/o21" 2>&1; rc=$?; el=$((SECONDS - t0))
-[ "$rc" = 75 ] && [ ! -e "$T/never21" ] && grep -q 'lane lock busy: .* waiting again' "$T/o21" \
+[ "$rc" = 75 ] && [ ! -e "$T/never21" ] && [ "$(grep -c 'lane lock busy: .* waiting again' "$T/o21")" = 1 ] \
   && ok "21. a lane lock held past a 30 s try with --wait 33: said busy once, 75 in ${el}s, CMD not run" \
   || bad "21. lane lock past 30 s: rc $rc in ${el}s, ran $([ -e "$T/never21" ] && echo yes || echo no): $(tr '\n' '|' < "$T/o21" | cut -c1-300)"
 tail -n 1 "$T/o21" | grep -q 'lane lock busy: .* stayed held to the 33s deadline; CMD not run' && ! grep -q 'not acquired\|holder unknown' "$T/o21" \
   && ok "...and its last line names the lane lock to the deadline, not a free slot lock" \
   || bad "21. the last line blames another lock: $(tail -n 1 "$T/o21" | cut -c1-250)"
 reset; rm -f "$T/o21" "$LL"
+
+# 22. (#845 r1 delta, finding B) a lane-lock miss is forgotten once a later look misses for another reason. The lane lock is held through
+#     the first 30 s try ("waiting again"); then it is let go and two units of lane1 start, so the next look waits on the lane cap; those
+#     units end during that look's nap, and the deadline comes before another try. The last line must not blame the lane lock, which has
+#     been free since the first nap.
+bg flock "$LL" bash -c "touch '$T/st.95'; while [ ! -e '$T/rel.95' ]; do sleep 0.1; done"
+waitfor "[ -e '$T/st.95' ]" || bad "22. the lane lock holder never started"
+HEAVY_RUN_QPOLL=5 timeout 90 bash "$S" --wait 38 --who lane1 -- bash -c "touch '$T/never22'" > "$T/o22" 2>&1 &
+p22=$!
+w22() { local i; for i in $(seq 1 900); do grep -q "$1" "$T/o22" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+w22 'waiting again' || bad "22. the first try never failed on the lane lock: $(tr '\n' '|' < "$T/o22" | cut -c1-200)"
+touch "$T/rel.95"; J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" || bad "22. lane1's two units did not start"
+w22 'lane cap' || bad "22. the next look did not wait on the lane cap: $(tr '\n' '|' < "$T/o22" | cut -c1-300)"
+touch "$T/rel.1" "$T/rel.2"   # the cap clears during this look's nap: the deadline comes before another try
+wait "$p22"; rc=$?
+[ "$rc" = 75 ] && [ ! -e "$T/never22" ] && ! tail -n 1 "$T/o22" | grep -q 'lane lock busy' \
+  && ok "22. a lane-lock miss, then a lane-cap miss that clears in the last nap: 75, CMD not run, the last line does not blame the lane lock" \
+  || bad "22. stale lane-lock miss: rc $rc, ran $([ -e "$T/never22" ] && echo yes || echo no), last line: $(tail -n 1 "$T/o22" | cut -c1-250)"
+reset; rm -f "$T/o22" "$LL"
 
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]
