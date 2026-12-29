@@ -17,3 +17,11 @@
 - Mutants, all RED: a ceiling of 5; a fraction accepted; the overnight floor unchecked; an off overlay not named (73/15); the separator not scrubbed.
 
 **Not covered:** the weekly audit run on familiar itself, which reads the real overlay.
+
+## 12-29: the read (drain-gpu1)
+
+An Oracle read of 41ee0ea9 gave MERGE-WITH-ROWS. 88/0; nothing of main's test-gates coverage dropped (#795's floors_ok rows all kept); overlay content cannot run anything; no new test passes vacuously.
+- **Row 1 (fixed):** an overlay the audit cannot read was reported as "not one JSON object", and a named pipe there would hang the weekly audit (no timeout). Now a directory, a named pipe, a link to nothing or a file with no read permission is "unreadable (not a readable regular file)" and fails the line; before, a link to nothing read as "absent" and the line stayed ok.
+- **Row 2 (noted, low, inferred):** floors_ok now lives only in tests/test-gates.sh and nothing in scripts/ calls it; the real rule is self-audit's jq program, so the two could drift unnoticed.
+
+**Checks:** test-self-audit 92/0 at the head; 88/4 on 41ee0ea9 (the pipe hangs to the 20 s bound: rc 124; the others carry the wrong message or "absent"). Mutants, each red: no -f check; no -r check; a dangling link read as absent; the readable branch dropped.

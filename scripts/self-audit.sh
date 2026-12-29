@@ -148,7 +148,10 @@ if length != 1 or (.[0] | type) != "object" then "not one JSON object" else .[0]
   (if (.overnight | type) != "object" then "overnight is \(.overnight | tojson | .[:40]), want an object" else
      fl(.overnight.min_available_mb; 5500; "overnight.min_available_mb"), fl(.overnight.min_swap_free_mb; 4096; "overnight.min_swap_free_mb") end)
 end'
-if [ ! -e "$OVL_FILE" ]; then OVERLAY="familiar overlay absent"
+if [ ! -e "$OVL_FILE" ] && [ ! -L "$OVL_FILE" ]; then OVERLAY="familiar overlay absent"
+elif [ ! -f "$OVL_FILE" ] || [ ! -r "$OVL_FILE" ]; then
+  # a directory, a named pipe (jq would block on it), a dangling link or no read permission (Oracle row on #788)
+  OVL_BAD="unreadable (not a readable regular file)"
 elif ! OVL_OUT=$(jq -rs "$OVL_JQ" "$OVL_FILE" 2>/dev/null); then
   # jq refuses what is not JSON at all; that is the same finding as two values or a non-object
   jq -s . "$OVL_FILE" >/dev/null 2>&1 && OVL_BAD="unreadable (jq could not judge it)" || OVL_BAD="not one JSON object"
