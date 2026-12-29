@@ -1034,7 +1034,7 @@ sbase; run --dated "it blocked a read" 2026-12-20 quillhost --reason 'waits on r
 { [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -qF 'due: 2026-12-20 quillhost (waits on review) |' "$T/fx/file"; } \
   && ok "20 control: a lane-named owner with a clean reason is written (only the reason is scanned)" || bad "20 owner+reason: rc=$rc err=[$(cat "$T/err")]"
 sbase; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --dated "it blocked a read" 2026-12-20 lane-a --reason 'waits on review'; rc=$?
-{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ]; } && ok "20 a --reason with a failing scanner: 3, nothing written" || bad "20 reason scanner fail: rc=$rc puts=$(puts)"
+{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ]; } && ok "20 a --dated --reason with a failing scanner: 3, nothing written (the commit-message scan also fails here, so the deny row above is what proves the reason itself is scanned)" || bad "20 reason scanner fail: rc=$rc puts=$(puts)"
 sbase; run --closed "it blocked a read" 'x' --reason 'y'; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--reason without --dated: 22, no call" || bad "reason closed: rc=$rc"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]
