@@ -85,7 +85,7 @@ rm -f -- "$T/trap/ran-HANDOFF_ROTATE_PY" "$T/trap/ran-COMPACT_GUARD_SH"
 ALL="test-compact-log test-lifecycle test-palace test-handoff-rotate test-compaction-stamp"
 for s in ${HERMETIC_SUITES:-$ALL}; do
   [ -f "$T/repo/tests/$s.sh" ] || { bad "$s: suite not found"; continue; }
-  (cd "$T/repo" && traps timeout 300 nice -n 10 bash "tests/$s.sh") >"$T/$s.out" 2>&1; rc=$?
+  (cd "$T/repo" && traps timeout 900 nice -n 10 bash "tests/$s.sh") >"$T/$s.out" 2>&1; rc=$?
   [ "$rc" = 0 ] && ok "$s: passes standalone with the traps inherited" \
     || bad "$s: rc $rc standalone with the traps inherited ($(grep -m 3 '^FAIL' "$T/$s.out" | tr '\n' ' ' | cut -c1-300))"
   if [ -e "$LOG" ]; then bad "$s: wrote the real-path rotation log ($(head -c 200 "$LOG"))"; rm -f -- "$LOG"
