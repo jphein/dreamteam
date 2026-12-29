@@ -407,7 +407,9 @@ chmod +x "$SLOW/find" "$SLOW/python3"
 reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 run
 check "walk budget: an 8 s handoffs walk is read when the per-call timeout is 2 s (the walk is not capped at 3 x 2 s)" '[ "$(src handoffs "s[\"status\"]")" = ok ]'
 check "walk budget: an 8 s unpushed-commits walk is read when the per-call timeout is 2 s" '[ "$(src branches "s[\"status\"]")" = ok ]'
-reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 OPEN_WORK_WALK_TIMEOUT=3 run
+# The check name carries the host off familiar (check_name: open-work-<host>), and lane hosts have digits in their names:
+# pin one here so the line is matched the same way on every host (the merge-result gate on a lane host failed 106/1).
+reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 OPEN_WORK_WALK_TIMEOUT=3 DREAMTEAM_CHECK_HOST=lanehost1 run
 check "walk budget: a walk past OPEN_WORK_WALK_TIMEOUT is still an error, never a zero (handoffs and branches)" '[ "$(src handoffs "s[\"status\"]")" = error ] && [ "$(src branches "s[\"status\"]")" = error ] && echo "$LINE" | grep -q "^CHECK [a-z-]* fail"'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
