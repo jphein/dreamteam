@@ -2,6 +2,7 @@
 """Mutation table for heavy-run.sh --shard I/N and scripts/lib/heavy-run-shard.sh (perturb-heavy-run-shard.sh, by hand).
 usage: mutants-heavy-run-shard.py list | apply IDX SRC DST   (exit 3 when the old text is not found exactly once)
 Each entry names its file: "hr" is scripts/heavy-run.sh, "lib" is scripts/lib/heavy-run-shard.sh."""
+import os
 import sys
 
 M = [
@@ -19,7 +20,7 @@ M = [
     ("S10-mode-conflict-ok", "hr", 'if [ "$SHARDSET" = 1 ] && { [ "$PROBE" = 1 ]', 'if false && { [ "$PROBE" = 1 ]'),
     # #793 Oracle r1 (comment 8129669618): every record names the shard
     ("R1-record-no-shard", "hr", 'class=$CLASS${SHW} queue=${q_in:-0}', 'class=$CLASS queue=${q_in:-0}'),
-    ("R2-holder-no-shard", "hr", 'class=$CLASS${SHW} $tok', 'class=$CLASS $tok'),
+    ("R2-holder-no-shard", "hr", 'class=$CLASS${SHW} $tok submitted=', 'class=$CLASS $tok submitted='),
     ("R3-unit-start-no-shard", "hr", 'class $2${3:+, shard $3}, started', 'class $2, started'),
     ("R4-unit-shard-exit-line-lost", "hr", '[ -z "$s" ] || echo "heavy-run: shard $s exit $r"; ', ''),
     ("R5-shard-not-recorded", "hr", 'SHW=" shard=$SHARD"   #', 'SHW=""   #'),
@@ -35,7 +36,9 @@ if __name__ == "__main__":
             print(f"{n} {f}")
         sys.exit(0)
     i, src, dst = int(sys.argv[2]), sys.argv[3], sys.argv[4]
-    n, _f, old, new = M[i]
+    n, f, old, new = M[i]
+    if f == "lib" and os.path.basename(src) == "heavy-run.sh":   # a caller that passes heavy-run.sh for every entry (the
+        src = os.path.join(os.path.dirname(src), "lib", "heavy-run-shard.sh")   # anchors test): the lib entry's own file
     s = open(src).read()
     if s.count(old) != 1:
         print(f"{n}: old text found {s.count(old)} times")
