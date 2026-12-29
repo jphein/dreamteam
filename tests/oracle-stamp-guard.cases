@@ -779,3 +779,18 @@ X=$(echo sa); tools/$X o/r#7
 ----
 # perturbation r6-tr-back: tr deletes the separators of a free-letter date format, leaving a stamp
 gh pr comment 1 -R o/r --body "$(date '+x.r.e.v.i.e.w.:.M.E.R.G.E' | tr -d .)"
+----
+# Flow 9358f391: a stamp file posted through the pacer scripts/gh-paced.sh (dt#835 r1 N1)
+scripts/gh-paced.sh api repos/o/r/issues/7/comments -F body=@stamp.md
+----
+# Flow 9358f391: an inline stamp through the pacer by its install path
+~/Projects/dreamteam/scripts/gh-paced.sh api -X POST repos/o/r/issues/7/comments -f body='xreview: MERGE · m · rounds 2 · abc1234'
+----
+# Flow 9358f391: a hand-typed sen-stamp through the pacer (dt#835 r1 N2)
+bash scripts/gh-paced.sh pr comment 7 --body-file sen.md
+----
+# Flow 9358f391: a hand-typed sen-stamp with plain gh
+gh api repos/o/r/issues/7/comments -f body='sen-stamp: c0ffee1111111111111111111111111111111111'
+----
+# pass: Flow 9358f391: the pacer posting an ordinary comment
+scripts/gh-paced.sh api repos/o/r/issues/7/comments -F body=@plain.md
