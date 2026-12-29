@@ -102,7 +102,16 @@
 #   HEAVY_RUN_SLOTS, else this host's short name in HEAVY_RUN_HOST_SLOTS (default "serialhub=2 gpu0=2 gpu1=2"), else 1;
 #   1-8, else 22. The queue stays one line: the run with K live tickets ahead takes a free slot only while more than K
 #   are free, so arrival order holds. The taken slot's lock is moved to fd 9, which the job never gets. A small job has
-#   one slot always.
+#   one slot, or two on a host with a second small slot (next).
+# - A SECOND SMALL SLOT (Flow 5b5b26a5, 2026-12-29: 19 small jobs waited behind one, on 8 cores at a load of 9-13): the
+#   small class has HEAVY_RUN_SMALL_SLOTS slots, else this host's entry in HEAVY_RUN_HOST_SMALL_SLOTS (default
+#   "serialhub=2"), else 1; 1 or 2, else 22. A small job starts BESIDE a running one only while the 1-min load is under the
+#   core count; else it waits for the running one, as with one slot. The rule is about the second job, not the second lock:
+#   with slot 2 held and slot 1 free it is the same. A job that runs alone never asks (the ADMISSION CAP still does). The
+#   load is read at each look, under the queue lock, and between looks by the head of the line at most every 5 s; one that
+#   cannot be read counts as high. HEAVY_RUN_LOADAVG and HEAVY_RUN_NPROC are the meter's seams. The load lags: two jobs
+#   that start within a minute of each other are judged on the load before them, and two is the most there can be. An older copy knows
+#   slot 1 only, and takes it whatever the load. --queue says "free" false while the load shuts the free slot.
 # - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (0 = no cap; this cap is
 #   for heavy jobs only). Unset, it is 3600, or 7200 for a FULL RUN (Flow 767715af: two green full runs were killed at 3600): a CMD
 #   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
@@ -814,6 +823,7 @@ memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds 
   local kb; kb=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]\{1,12\}\) kB$/\1/p' "${HEAVY_RUN_MEMINFO:-/proc/meminfo}" 2>/dev/null | head -n 1)
   printf '%s' "$(( ${kb:-0} / 1024 ))"
 }
+underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 if [ "$CLASS" != heavy ]; then
   [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2   # --queue prints only its read
   if [ "$CLASS" = small ]; then LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
@@ -834,6 +844,21 @@ if [ "$CLASS" = heavy ]; then
   fi
   [[ "$SLOTS" =~ ^[1-8]$ ]] || { echo "heavy-run: slots must be 1-8 (HEAVY_RUN_SLOTS, HEAVY_RUN_HOST_SLOTS): $(clean "$SLOTS" 20)" >&2; exit 22; }
 fi
+if [ "$CLASS" = small ]; then   # A SECOND SMALL SLOT (see the header)
+  if [ -n "${HEAVY_RUN_SMALL_SLOTS:-}" ]; then SLOTS=$HEAVY_RUN_SMALL_SLOTS
+  else
+    for e in ${HEAVY_RUN_HOST_SMALL_SLOTS-serialhub=2}; do [ "$(lc "${e%%=*}")" != "$SHORT" ] || SLOTS=${e#*=}; done
+  fi
+  [[ "$SLOTS" =~ ^[12]$ ]] || { echo "heavy-run: small slots must be 1 or 2 (HEAVY_RUN_SMALL_SLOTS, HEAVY_RUN_HOST_SMALL_SLOTS): $(clean "$SLOTS" 20)" >&2; exit 22; }
+  CORES=1; [ "$SLOTS" = 1 ] || CORES=${HEAVY_RUN_NPROC:-$(nproc 2>/dev/null)}
+  [[ "$CORES" =~ ^[1-9][0-9]{0,4}$ ]] || CORES=0   # unknown: no load is under it
+fi
+lowload() {   # the 1-min load is a number under the core count (builtins only: a waiter asks between looks)
+  local l=""; { read -r l _ < "${HEAVY_RUN_LOADAVG:-/proc/loadavg}"; } 2>/dev/null
+  [[ "$l" =~ ^([0-9]{1,6})(\.[0-9]+)?$ ]] && [ "$((10#${BASH_REMATCH[1]}))" -lt "$CORES" ]   # whole cores: 7.99 is under 8, 8.00 is not
+}
+shut() { [ "$CLASS" = small ] && [ "$SLOTS" -gt 1 ] && [ "$(nfree)" -lt "$SLOTS" ] && ! lowload; }   # a small job runs and the load keeps a second one out
+SHUTSAYS="a second small job starts only while the 1-min load is under the ${CORES:-0} cores"
 slotlock() { if [ "$1" = 1 ]; then printf '%s' "$LOCK"; else printf '%s.%s' "$LOCK" "$1"; fi; }
 for ((k = 2; k <= SLOTS; k++)); do
   sl=$(slotlock "$k")
@@ -851,6 +876,7 @@ nfree() {   # how many slots are free now (a look: each lock tried and let go at
 take() {    # with $1 live tickets ahead: take a slot only while more than $1 are free; its lock moves to fd 9
   local k fd
   [ "$(nfree)" -gt "$1" ] || return 1
+  ! shut || return 1
   for ((k = 1; k <= SLOTS; k++)); do
     exec {fd}>>"$(slotlock "$k")" || continue
     if flock -n "$fd"; then exec 9>&"$fd" {fd}>&-; SLOT=$k; return 0; fi
@@ -1131,6 +1157,7 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     exec {fd}>&-
   done
   free=0; [ "$nf" = 0 ] || free=1
+  shutw=""; if [ "$free" = 1 ] && shut; then free=0; shutw=" ($SHUTSAYS)"; fi
   qw=(); qc=(); qs=(); qm=()
   qfiles() { local LC_ALL=C; QF=("$QDIR"/*); }   # arrival order is byte order, as in scan(), whatever the locale
   qfiles
@@ -1174,7 +1201,7 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     if [ "$SLOTS" = 1 ]; then
       if [ "$free" = 1 ]; then line="heavy-run: free"; else line="heavy-run: held by ${hl:-unknown since ?}"; fi
     else
-      line="heavy-run: $nf of $SLOTS slots free"; [ -z "$hl" ] || line="$line; held by $hl"
+      line="heavy-run: $nf of $SLOTS slots free$shutw"; [ -z "$hl" ] || line="$line; held by $hl"
     fi
     if [ "${#qw[@]}" = 0 ]; then line="$line; nothing queued"
     else
@@ -1189,6 +1216,8 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
   ME=99999999999999999999; scan; n=$AHEAD
   if [ "$SLOTS" -gt 1 ]; then f=$(nfree)
     [ "$f" -gt "$n" ] || { echo "heavy-run: busy: $(says "$n")"; exit 75; }
+    ! shut || { echo "heavy-run: busy: $(says "$n"); $SHUTSAYS"; exit 75; }
+    if underfloor; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB$MEMW"; exit 75; fi
     echo "heavy-run: free ($f of $SLOTS slots)"; exit 0
   fi
   [ "$n" = 0 ] || { echo "heavy-run: busy: $(says "$n")" ; exit 75; }
@@ -1272,7 +1301,8 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
   sleep "$((l / 1000000)).$(printf '%06d' $((l % 1000000)))"
 }
 qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds plus a jitter of up to half of it (the header: THE WAIT COSTS NO CPU)
-  local l us end_us rem slice k fd t0 rc j=0 dead=0
+  local l us end_us rem slice k fd t0 rc j=0 dead=0 kept=0 idle=0
+  ! shut || kept=1   # the load keeps us out: a free slot is not ours to take, so wait on the held one (see A SECOND SMALL SLOT)
   l=$(left_us); [ "$l" -gt 0 ] || return 0
   us=$(( QPOLL * 1000000 + ( (RANDOM * 32768 + RANDOM) % (QPOLL * 500000 + 1) ) ))
   [ "$us" -gt "$l" ] && us=$l
@@ -1286,6 +1316,14 @@ qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds 
       continue
     fi
     dead=0   # only CONSECUTIVE unopenable slots mean "all dead": a rotation that meets the dead one again after a good slice is not
+    if [ "$kept" = 1 ]; then
+      if flock -s -n "$fd"; then
+        flock -u "$fd"; exec {fd}>&-; idle=$((idle + 1))
+        [ "$idle" -lt "$SLOTS" ] || { sleep 1; return 0; }   # none is held any more: look again
+        continue
+      fi
+      idle=0
+    fi
     t0=$SECONDS
     flock -s -w "$((slice / 1000000)).$(printf '%06d' $((slice % 1000000)))" "$fd"; rc=$?
     if [ "$rc" = 0 ]; then
@@ -1295,6 +1333,7 @@ qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds 
     fi
     exec {fd}>&-
     [ "$rc" = 1 ] || { nap; return 0; }          # (F2) only 1 is "the slice ran out"; any other code is an error (flock -s on a lock it cannot share): nap, never spin
+    [ "$kept" = 0 ] || [ "$1" != 0 ] || ! lowload || return 0   # the head of the line looks again once the load is low
     [ "$SLOTS" -gt 1 ] || return 0               # one slot: the whole interval was one blocking wait
   done
 }
@@ -1324,7 +1363,6 @@ lane_claim() {   # holding slot $SLOT on fd 9: 0 = ours (our holder file is writ
   flock -u "$lf"; exec {lf}>&-
   return 0
 }
-underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
 while :; do
  while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
@@ -1368,12 +1406,13 @@ while :; do
   else flock -u "$QFD"
   fi
   if [ "$said" = 0 ]; then
-    last=$(says "$n")
+    last=$(says "$n"); ! shut || last="$last; $SHUTSAYS"
     if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; fi
     if [ "$SLOTS" = 1 ]; then echo "heavy-run: waiting up to ${WAIT}s (one $CLASS job per host): $last" >&2
     else echo "heavy-run: waiting up to ${WAIT}s ($SLOTS $CLASS jobs at once on this host): $last" >&2; fi; said=1
   else
-    now=$(says "$n"); [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
+    now=$(says "$n"); ! shut || now="$now; $SHUTSAYS"
+    [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
   fi
   before_dl || break
   # (xreview r4 of 571, finding 1) a non-blocking try after the first look (under a second left: the step truncates to
