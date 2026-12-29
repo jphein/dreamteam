@@ -19,7 +19,9 @@ A started record had no expiry, and the pid in its file name is the gate hook's 
 - Mutants: `tests/perturb-gpu-reservations.sh` gains 16 (one per rule: reap never, gone kept, reused kept, unreadable
   reaped, no pid reaped, kept not reported, reported every read, reap after the sum, reap unlogged, reap id not seen,
   start records no pid, wrong stat field, first paren, pid alone accepted, hook passes no pid, probe reads seven
-  fields); four older ones re-anchored on the lines this change moved. Run by hand on a non-gate host.
+  fields); four older ones re-anchored on the lines this change moved. Two more were already NOT APPLIED on main
+  before this change (`gate-reserved-slots-uncounted`: the line now reads `10#$NAGENTS`; `tombstone-deleted-before-append`:
+  the late-start line starts with `printf`, not `if printf`) and are re-anchored too. Run by hand on a non-gate host.
 - NOT covered: the walk from the hook to its `claude` ancestor on a real session (the suites use the seam); whether
   SubagentStart for an out-of-process teammate fires in the teammate's process or the lead's (then the record lives as
   long as the lead); an in-process sub-agent that crashed inside a live session is still released by hand only.
