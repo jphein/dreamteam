@@ -213,7 +213,7 @@ guard_line() {
           # process is gone (a session can outlive its process with remain-on-exit). Only "it is not there" answers
           # mean gone: no such session, no server, or no socket file. Permission and other errors are unmeasured.
           local pout perr prc
-          pout=$("${DREAMTEAM_TMUX_PROBE:-tmux}" -L "$TMUX_SOCK" list-panes -t "=$rid" -F '#{pane_dead}' 2>"$STATE/.probe.err"); prc=$?
+          pout=$("${DREAMTEAM_TMUX_PROBE:-tmux}" -L "$TMUX_SOCK" list-panes -t "=$rid:" -F '#{pane_dead}' 2>"$STATE/.probe.err"); prc=$?
           perr=$(head -c 300 "$STATE/.probe.err" 2>/dev/null); rm -f "$STATE/.probe.err"
           if [ "$prc" -eq 0 ] && [ "$pout" = 0 ]; then :
           elif { [ "$prc" -eq 0 ] && grep -qx 1 <<<"$pout"; } \
