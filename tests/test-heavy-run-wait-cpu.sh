@@ -13,7 +13,7 @@ ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-waitcpu.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 BGS=()
-cleanup() { local p i; for i in 0 1 2 3 4 5 6 7 8 9; do touch "$T/rel.$i" 2>/dev/null; done; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
+cleanup() { [ "$BASHPID" = "$$" ] || return 0; local p i; for i in 0 1 2 3 4 5 6 7 8 9; do touch "$T/rel.$i" 2>/dev/null; done; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 REALPY=$(command -v python3)
 mkdir -p -- "$T/cwd" "$T/shim" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
