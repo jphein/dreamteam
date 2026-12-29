@@ -12,7 +12,10 @@
 # REPEAT_TEST REPEATS  optional: run that one test alone REPEATS times at COMMIT, then at the branch head.
 #
 # LOGDIR is SHARD_AT_LOGDIR, else CLONE/../gate-logs-<clone name>. SHARD_AT_METER names a command whose last output
-# line is printed before the shard and before each repeat (a load reading); unset, the line says "none".
+# line is printed before the shard and before each repeat (a load reading). Unset, the line says "none", why, and the
+# host's /proc/loadavg, so a run never comes back with no load figure. heavy-run --detach forwards only PATH and
+# HEAVY_RUN_* into its unit, so SHARD_AT_METER set in front of heavy-run never arrives (three mempalace 769 runs on
+# gpu1, 12-25): set it inside the command, `heavy-run.sh --detach LOG ... -- env SHARD_AT_METER=... bash shard-at.sh`.
 # Output: "== SHARD-AT", "meter before", "shard K at COMMIT rc=N <pytest tally>" and the FAILED/ERROR ids, the repeat
 # lines, and "HEAD at end <sha> branch <branch>". Exit 2: a usage or checkout problem. Run it under heavy-run.
 set -u
@@ -22,7 +25,11 @@ cd "$CLONE" || exit 2
 L=${SHARD_AT_LOGDIR:-$CLONE/../gate-logs-$(basename "$CLONE")}
 [ "$K" = - ] || [ -s "$L/shard-$K.txt" ] || { echo "no shard list $L/shard-$K.txt" >&2; exit 2; }
 mkdir -p "$L/pyc" || exit 2
-meter() { if [ -n "${SHARD_AT_METER:-}" ]; then bash -c "$SHARD_AT_METER" 2>/dev/null | tail -n 1; else echo none; fi; }
+meter() {
+  if [ -n "${SHARD_AT_METER:-}" ]; then bash -c "$SHARD_AT_METER" 2>/dev/null | tail -n 1; return; fi
+  local la; la=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null) || la=unreadable
+  printf 'none (SHARD_AT_METER unset: heavy-run --detach does not forward it; set it inside the command: -- env SHARD_AT_METER=... bash shard-at.sh) loadavg %s\n' "$la"
+}
 export PYTHONDONTWRITEBYTECODE=1
 PYTHONPYCACHEPREFIX=$(mktemp -d -p "$L/pyc" a.XXXX) || exit 2
 export PYTHONPYCACHEPREFIX

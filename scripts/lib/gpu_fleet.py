@@ -342,6 +342,8 @@ def check_claim(fleet: dict, claims: dict, new: dict, windows: dict, vulkan: boo
     if not c.get("compute_ok", True) and not vulkan:
         raise Refused(f"{new['card']} ({c['model']}) cannot run compute: {c.get('blocked_by', 'compute_ok is false')}."
                       f" Pass --vulkan for a Vulkan-only job.")
+    if vulkan and c.get("caps", {}).get("vulkan") is False:   # a dead card has neither (Flow eb9d9f0e)
+        raise Refused(f"{new['card']} ({c['model']}) has no Vulkan: {c.get('blocked_by', 'caps.vulkan is false')}.")
     if new.get("estimate") and not new.get("solo"):
         raise Refused("an estimated peak needs --solo: an unmeasured job runs alone on its host until measured "
                       "(FAMILIAR-RULES rule 7: '46 bands: unmeasured; run it solo first')", USAGE)
@@ -522,15 +524,34 @@ def _recheck_peak(a, fleet, L, t, claim, peak, grows):
     return host_budget(fleet, host, others, add={**claim, "peak_ram_mb": peak, "grows": grows}, lane=lane_footprint(fleet, host))
 
 
-def live_vram_check(fleet: dict, card: str, peak_vram_mib: int) -> str:
+def resolve_index(fleet: dict, card: str, p: dict | None = None) -> tuple[int, dict | None]:
+    """(the CUDA index of CARD now, the probe read). fleet.json's index is a snapshot: CUDA renumbers when a card leaves the
+    bus or returns (Flow eb9d9f0e, row 8b5f1d55), so a CUDA card with a pci on a host whose nvidia-smi answers gets the
+    index nvidia-smi gives that pci now. A card it does not list is refused (off the bus), never sent to whatever card now
+    has its old index. No pci, no CUDA, an unreachable host or no GPU rows: fleet.json's index, as before."""
+    c = fleet["cards"][card]
+    if not c.get("caps", {}).get("cuda") or not c.get("pci"):
+        return c["index"], p
+    p = probe(fleet, c["host"]) if p is None else p
+    if not p.get("reachable") or not p.get("gpus"):
+        return c["index"], p
+    idx = p.get("pci_to_idx", {}).get(short_pci(c["pci"]))   # a fleet pci with a domain matches too (dt#803 r1)
+    if idx is None:
+        raise Refused(f"{card}: nvidia-smi on {c['host']} lists no GPU at {c['pci']} (off the bus? mark it in fleet.json; "
+                      f"inventory --check {c['host']} shows what it lists)")
+    return idx, p
+
+
+def live_vram_check(fleet: dict, card: str, peak_vram_mib: int, p: dict | None = None) -> str:
     """Refuse when the card's LIVE free VRAM cannot hold the claim's peak + margin (another process, e.g.
     llama-server on familiar:0, may already hold it). An unreadable card (no nvidia-smi, asleep) passes with
     a note: the claim's static check still ran, and the launcher's preflight is next."""
     c = fleet["cards"][card]
     if not c.get("caps", {}).get("cuda"):
         return f"{card}: live VRAM not readable for {c['arch']} (no nvidia-smi); static check only"
-    p = probe(fleet, c["host"])
-    g = p.get("gpus", {}).get(c["index"]) if p.get("reachable") else None
+    idx, p = resolve_index(fleet, card, p)
+    p = probe(fleet, c["host"]) if p is None else p
+    g = p.get("gpus", {}).get(idx) if p.get("reachable") else None
     if not g:
         return f"{card}: live VRAM unreadable ({'asleep' if not p.get('reachable') else 'no nvidia-smi row'}); static check only"
     margin = fleet.get("defaults", {}).get("vram_margin_mib", 1024)
@@ -538,7 +559,7 @@ def live_vram_check(fleet: dict, card: str, peak_vram_mib: int) -> str:
     line = f"{card} live VRAM: free {free} MiB >= peak {peak_vram_mib} + {margin} margin"
     if free < peak_vram_mib + margin:
         holders = "; ".join(f"{x['pid']} {x['used_mib']}MiB {proc_label(x['name'])}"
-                            for x in p.get("apps", []) if x.get("index") == c["index"])
+                            for x in p.get("apps", []) if x.get("index") == idx)
         raise Refused(line.replace(">=", "<") + (f" (in use: {holders})" if holders else ""))
     return line
 
@@ -667,6 +688,12 @@ def cmd_probe_script(a, fleet, cfg) -> int:
     return 0
 
 
+def short_pci(bus: str) -> str:
+    """nvidia-smi's '00000000:04:00.0' as fleet.json writes it: '04:00.0' (domain dropped, lower case)."""
+    b = (bus or "").strip().lower()
+    return b.split(":", 1)[1] if b.count(":") == 2 else b
+
+
 def probe(fleet: dict, host: str) -> dict:
     script = probe_script(fleet, host)
     try:
@@ -677,10 +704,12 @@ def probe(fleet: dict, host: str) -> dict:
         return {"host": host, "reachable": False}
     out = {"host": host, "reachable": True, "gpus": {}, "apps": [], "disk": {}, "pause": False}
     bus_to_idx = {}
+    out["pci_to_idx"] = {}    # "04:00.0" -> the CUDA index nvidia-smi gives that card now (Flow eb9d9f0e)
     for line in r.stdout.splitlines():
         parts = [p.strip() for p in line.split(",")]
         if parts[0] == "GPU" and len(parts) >= 6:
             bus_to_idx[parts[2].lower()] = int(parts[1])
+            out["pci_to_idx"][short_pci(parts[2])] = int(parts[1])
             out["gpus"][int(parts[1])] = {"used_mib": int(parts[3]), "total_mib": int(parts[4]), "util": parts[5]}
         elif parts[0] == "APP" and len(parts) >= 5:
             out["apps"].append({"bus": parts[1].lower(), "pid": parts[2], "used_mib": parts[3], "name": parts[4]})
@@ -827,11 +856,15 @@ def board_data(fleet: dict, cfg: dict | None = None) -> dict:
     cards = []
     for cid, c in fleet["cards"].items():
         p = probes.get(c["host"], {})
-        g = p.get("gpus", {}).get(c["index"]) if c.get("caps", {}).get("cuda") else None
+        try:
+            idx = resolve_index(fleet, cid, p)[0] if p else c["index"]
+        except Refused:
+            idx = None   # nvidia-smi lists no GPU at its pci: no numbers, never another card's (row 8b5f1d55)
+        g = p.get("gpus", {}).get(idx) if c.get("caps", {}).get("cuda") and idx is not None else None
         holders = sorted((v for v in live.values() if v["card"] == cid), key=lambda v: v["until"])
         nxt = sorted((v for v in upcoming.values() if v["card"] == cid), key=_start)
         spec = windows.get(cid, {}).get("spec", "always")
-        apps = [x for x in p.get("apps", []) if x.get("index") == c["index"]] if g else []
+        apps = [x for x in p.get("apps", []) if x.get("index") == idx] if g else []
         cards.append({
             "card": cid, "model": c["model"], "vram_mib": c["vram_mib"], "compute_ok": c.get("compute_ok", True),
             "holders": [{"lane": v["lane"], "until": v["until"], "purpose": v.get("purpose"), "exclusive": bool(v.get("exclusive")),
@@ -840,6 +873,7 @@ def board_data(fleet: dict, cfg: dict | None = None) -> dict:
             "next": [{"lane": v["lane"], "from": _start(v), "until": v["until"]} for v in nxt[:3]],
             "window": spec, "window_open": window_open(spec, t),
             "used_mib": g["used_mib"] if g else None, "apps": apps, "host_reachable": p.get("reachable", False),
+            "cuda_index": idx if c.get("caps", {}).get("cuda") else None,
             "unclaimed_use": [] if holders else unclaimed_use(apps, c.get("residents")),
             "resident_mib": resident_vram(c)})
     hosts = {h: {k: v for k, v in p.items() if k in ("reachable", "avail_mb", "swap_pct", "disk", "pause")}
@@ -917,7 +951,18 @@ def cmd_inventory(a, fleet, cfg) -> int:
         for cid, c in fleet["cards"].items():
             if c["host"] != a.check or not c.get("caps", {}).get("cuda"):
                 continue
-            live = p["gpus"].get(c["index"])
+            idx = c["index"]
+            if c.get("pci"):      # match by PCI address: CUDA renumbers when a card leaves the bus (Flow eb9d9f0e)
+                pci = short_pci(c["pci"])
+                idx = p.get("pci_to_idx", {}).get(pci)
+                if idx is None:
+                    drift += 1
+                    print(f"ABSENT {cid}: nvidia-smi lists no GPU at {pci} (off the bus? mark it in fleet.json)")
+                    continue
+                if idx != c["index"]:
+                    drift += 1
+                    print(f"INDEX DRIFT {cid}: fleet.json says index {c['index']}, nvidia-smi has {pci} at index {idx}")
+            live = p["gpus"].get(idx)
             if not live or live["total_mib"] != c["vram_mib"]:
                 drift += 1
                 print(f"DRIFT {cid}: fleet.json says {c['vram_mib']} MiB, measured {live and live['total_mib']}")
@@ -971,9 +1016,11 @@ def _install(host: str, name: str) -> str:
     return got[1]
 
 
-def build_launch(a, fleet: dict, claim: dict) -> tuple:
-    """(host, argv-or-remote-string, human description). Pure: no side effects (tested)."""
+def build_launch(a, fleet: dict, claim: dict, index: int | None = None) -> tuple:
+    """(host, argv-or-remote-string, human description). Pure: no side effects (tested). INDEX is the card's live CUDA
+    index (resolve_index); None means fleet.json's."""
     c = fleet["cards"][a.card]
+    idx = c["index"] if index is None else index
     host, h = c["host"], fleet["hosts"][c["host"]]
     peak, grows, cap = _peaks_for_run(a, claim, fleet)
     form = h["launch_form"]
@@ -987,7 +1034,7 @@ def build_launch(a, fleet: dict, claim: dict) -> tuple:
                f"GPU_PROT_MAX_SWAP_PCT={b.get('protected_max_swap_pct', 50)} "
                f"GPU_ONE_HEAVY={1 if b.get('max_heavy_jobs', 1) == 1 else 0} "
                f"GPU_HEAVY_PATHS={shlex.quote(b.get('heavy_paths', 'fwork/gems|/archive/gems/'))} "
-               f"CUDA_VISIBLE_DEVICES={c['index']}")
+               f"CUDA_VISIBLE_DEVICES={idx}")
         launcher = "safe_run.sh"
         args = f"{'--protected ' if (a.protected or claim.get('protected')) else ''}{cap}M {cmd}"
     elif form == "guest":
@@ -997,13 +1044,13 @@ def build_launch(a, fleet: dict, claim: dict) -> tuple:
         env = (f"GUEST_MAX_MEM_MB={b['guest_ram_mb']} GUEST_MAX_GPU_MIB={b['guest_gpu_mib']} "
                f"GUEST_HEADROOM_MB={b['headroom_mb']} GUEST_ROOT_MIN_GB={floor} "
                f"GUEST_PAUSE={shlex.quote((h.get('pause_file') or '~/.gems-pause').replace('~', '$HOME'))} "
-               f"CUDA_VISIBLE_DEVICES={c['index']}")
+               f"CUDA_VISIBLE_DEVICES={idx}")
         launcher = "guest_run.sh"
         args = f"--mem {cap}M --gpu-mem {gpu_mem:.2f} --disk-need {a.disk_need or 0} -- {cmd}"
     elif form == "remote":
         env = ""
         launcher = "remote_run.sh"
-        args = f"--gpu {c['index']} --cap {cap}M --name {shlex.quote(name)} --log {log} -- {cmd}"
+        args = f"--gpu {idx} --cap {cap}M --name {shlex.quote(name)} --log {log} -- {cmd}"
     else:
         raise Refused(f"{host}: unknown launch_form {form!r}", USAGE)
     return host, launcher, env, args, log, cap
@@ -1017,10 +1064,18 @@ def cmd_run(a, fleet, cfg) -> int:
         claim = _authorize_run(a, fleet, cfg, L, t)
         if not fleet["cards"][a.card].get("compute_ok", True) and not a.vulkan:
             raise Refused(f"{a.card} cannot run compute: {fleet['cards'][a.card].get('blocked_by')}")
+        if a.vulkan and fleet["cards"][a.card].get("caps", {}).get("vulkan") is False:   # Flow eb9d9f0e
+            raise Refused(f"{a.card} has no Vulkan: {fleet['cards'][a.card].get('blocked_by', 'caps.vulkan is false')}")
         peak, grows, cap = _peaks_for_run(a, claim, fleet)
         _recheck_peak(a, fleet, L, t, claim, peak, grows)
-    vram_line = live_vram_check(fleet, a.card, claim.get("peak_vram_mib", 0))
-    host, launcher, env, args, log, cap = build_launch(a, fleet, claim)
+    c = fleet["cards"][a.card]
+    p = probe(fleet, c["host"]) if c.get("caps", {}).get("cuda") and c.get("pci") else None   # one probe for both reads
+    if p is not None and (not p.get("reachable") or not p.get("gpus")):   # dt#803 r1: no snapshot index for a launch
+        raise Refused(f"{a.card}: cannot read nvidia-smi on {c['host']}: its CUDA index is unknown (fleet.json's is a "
+                      f"snapshot, and CUDA renumbers); retry, or claim another card")
+    vram_line = live_vram_check(fleet, a.card, claim.get("peak_vram_mib", 0), p)
+    idx, _ = resolve_index(fleet, a.card, p)
+    host, launcher, env, args, log, cap = build_launch(a, fleet, claim, idx)
     detach = host != local_host() or a.detach
     if a.dry_run:
         where = "locally" if host == local_host() else f"on {host} (installed, checksum-verified)"
