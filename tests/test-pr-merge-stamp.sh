@@ -61,6 +61,7 @@ FAKE
 printf '#!/bin/sh\nexit 0\n' | tee "$t/gate" > "$t/lgs"; chmod +x "$t/gh" "$t/gate" "$t/lgs"   # a poster that works: /bin/true run by bash is exit 126
 export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs" DREAMTEAM_PR_READ_RETRY_S=0
 run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+runq(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; out=$(timeout -k 2 15 bash "$M" "$@" o/r 7 2>&1); rc=$?; }   # a pause that is not clamped stalls: 124, never a hung suite
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
@@ -294,6 +295,9 @@ run; [ "$rc" = 0 ] && merged && [ "$(grep -c '/issues/7/comments' "$t/calls")" =
 COMMENTS_FAIL_AT=1 run; [ "$rc" = 0 ] && merged && grep -q "read again" <<<"$out" && ok "a one-off failure of the first comments read is read again and merges" || bad "retry first [$rc $out]"
 COMMENTS_FAIL_AT=2 run; [ "$rc" = 0 ] && merged && ok "a one-off failure of the read before the merge is read again and merges" || bad "retry second [$rc $out]"
 COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 2 ] && ok "a read that keeps failing is tried twice, then exit 3, no merge" || bad "retry bounded [$rc reads $(cat "$t/creads" 2>/dev/null)]"
+COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 3 ] && ok "a pre-merge read that keeps failing: one retry, exit 3, no merge (#703)" || bad "retry bounded 2nd [$rc reads $(cat "$t/creads" 2>/dev/null) $out]"
+for v in 99999 31 abc -1 007x; do DREAMTEAM_PR_READ_RETRY_S=$v COMMENTS_FAIL_AT=1 runq; [ "$rc" = 0 ] && merged && grep -q "read again in 3 s" <<<"$out" && ok "a pause of [$v], not 0-30 whole seconds, is the 3 s default (#703: never a long stall)" || bad "retry clamp $v [$rc $out]"; done
+DREAMTEAM_PR_READ_RETRY_S=08 COMMENTS_FAIL_AT=1 runq; [ "$rc" = 0 ] && merged && grep -q "read again in 8 s" <<<"$out" && ok "a pause of 08 is 8 s (base 10, not octal)" || bad "retry 08 [$rc $out]"
 # r2 #5: a gate that deletes the stamp (as a comment deleted during a long CI gate would): the second read must see it
 printf '#!/bin/sh\n: > "$T/comments"\nexit 0\n' > "$t/gate-del"; chmod +x "$t/gate-del"
 printf 'sen-stamp: abc1234\n' > "$t/comments"; nopages
