@@ -18,7 +18,7 @@ for f in "$R"/tests/test-heavy-run*.sh; do
   lines=$(grep -E "^(cleanup\(\) \{ .*\}|trap (cleanup|'.*') EXIT)\$" "$f")
   [ "$(grep -c '^trap ' <<<"$lines")" = 1 ] || { bad "$s: want one EXIT trap line at the start of a line, got: ${lines:-none}"; continue; }
   mkdir "$W/$s"
-  { printf '%s\n' 'set -uo pipefail; T=$1; BG=""; BGS=()' "$lines"
+  { printf '%s\n' 'set -uo pipefail; T=$1; W=$1; BG=""; BGS=()' "$lines"   # T or W: the names the suites give their directory
     # body: the command the trap runs, as bash holds it
     printf '%s\n' 'eval "set -- $(trap -p EXIT)"; body=$3' \
       '( trap - EXIT; eval "$body" ) & wait $!' \
