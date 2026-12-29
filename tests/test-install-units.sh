@@ -186,5 +186,36 @@ chmod +x "$T/bin/cp"; tmp="$T/mk/precious" iu install x; rc=$?
 [ "$rc" != 0 ] && [ -e "$T/mk/c1" ] && [ "$(cat "$T/mk/precious" 2>&1)" = precious ] && [ "$(cat "$UD/dreamteam-x.service" 2>&1)" = 'old service' ] \
   && pass "11 tmp set in the environment and a TERM at the first backup: that file is not removed" || fail "11 env tmp: rc $rc precious=[$(cat "$T/mk/precious" 2>&1)]"
 
+# 12. Oracle r4 on #700 (12-29): a TERM during a put-back that a failed reload started (not a signal) still never
+# re-runs it; and an old copy that cannot be moved back is kept, named, never deleted with the staging dir
+reloadfail() { cat > "$T/bin/systemctl" <<EOS
+#!/bin/bash
+echo "systemctl \$*" >> "$T/log"
+case " \$* " in *" daemon-reload "*) exit 1 ;; esac
+exit 0
+EOS
+}
+fresh; mk; olds; reloadfail
+cat > "$T/bin/mv" <<EOS
+#!/bin/bash
+src=\${@: -2:1}
+case "\$src" in */old/*) [ -e "$T/mk/t2" ] || { : > "$T/mk/t2"; kill -TERM "\$PPID"; sleep 1; } ;; esac
+exec /usr/bin/mv "\$@"
+EOS
+chmod +x "$T/bin/mv"; iu install x; rc=$?
+[ "$rc" != 0 ] && [ -e "$T/mk/t2" ] && [ "$(cat "$UD/dreamteam-x.service" 2>&1)" = 'old service' ] && [ "$(cat "$UD/dreamteam-x.timer" 2>&1)" = 'old timer' ] \
+  && pass "12 a TERM during the put-back after a failed reload: both old units stay" || fail "12 reload-fail TERM: rc $rc svc=[$(cat "$UD/dreamteam-x.service" 2>&1)] timer=[$(cat "$UD/dreamteam-x.timer" 2>&1)]"
+fresh; mk; olds; reloadfail; mkdir -p "$T/rt"
+cat > "$T/bin/mv" <<EOS
+#!/bin/bash
+src=\${@: -2:1}
+case "\$src" in */old/*dreamteam-x.service) exit 1 ;; esac
+exec /usr/bin/mv "\$@"
+EOS
+chmod +x "$T/bin/mv"; XDG_RUNTIME_DIR="$T/rt" iu install x; rc=$?
+kept=$(grep -o 'kept at [^ ]*' "$T/out" | head -1 | cut -c9-)
+[ "$rc" != 0 ] && [ -n "$kept" ] && [ "$(cat "$kept" 2>&1)" = 'old service' ] && [ "$(cat "$UD/dreamteam-x.timer" 2>&1)" = 'old timer' ] \
+  && pass "12 an old copy that cannot be moved back is kept and named, not deleted" || fail "12 kept: rc $rc kept=[$kept] out=[$(tr '\n' '|' < "$T/out")]"
+
 echo "---"; echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
