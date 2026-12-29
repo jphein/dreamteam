@@ -1,0 +1,20 @@
+  [1mNot verified:[0m
+  - I haven't re-run the 109 tests or looked at the new screenshots ([38;5;153mat-work-36lanes-*.png[39m).
+  - None of this is on JP's map until #863 merges and the stack is deployed.
+  [38;5;248m⎿  Stop says: ✦ palace → wing:realmwatch → room:sessions → drawer:?  —  exchange 1953, trigger=force[39m
+
+
+[38;5;114m● [39mTeammate [1m[38;5;140m@luna-realmmap-heroes [0mfinished
+  [38;5;248mSquire now shows on the realm-at-work map: a busy hero on JP's Watchtower, seen in a live feed read from my clone. The other two items the lead asked for are done too. The head is c3361a5 on[39m
+[38;5;248m  `feat/at-…[39m
+
+[38;5;231m● [39mLuna's idle notice recaps work I've already logged: Squire on the map, the name shortening, and the 29/30/36-lane test variants, all at [38;5;153mc3361a5[39m.
+
+  It still offers to look into hearth's classifier, which means it was written before she read my 18:04 go-ahead. That go-ahead (dig in now, fix it in a fresh dreamteam copy, failing test first) is in
+  her inbox and starts her next turn.
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;248mOpus 5.5 · effort:high · ctx 55% (219k/1M) · 5h:10% 7d:35% · 🕯 24 procs 🛡 1.2G/20G · 8340MiB free[39m
+  [38;5;211m⏵⏵ bypass permissions on [38;5;248m· [38;5;44m14 background tasks [38;5;248m· ← 6 agents · ↓ to manage[39m

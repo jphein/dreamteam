@@ -666,7 +666,7 @@ Three scripts, REST-only, no polling anywhere:
 | script | question it answers |
 |---|---|
 | `scripts/pr-gate.sh <owner/repo> <pr>` | is this PR *actually* green? |
-| `scripts/pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash\|merge] <owner/repo> <pr>` | gate, then squash-merge (`--method merge`: a merge commit) |
+| `scripts/pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> --gate-rc 0 --suite <cmd>] [--method squash\|merge] <owner/repo> <pr>` | gate, then squash-merge (`--gated-sha` always with the local gate's rc and suite; `--suite none` only for a docs-only PR) (`--method merge`: a merge commit) |
 | `scripts/cascade.sh <owner/repo> <pr>[:<lane>] …` | merge a queue in order, rebasing just in time |
 
 **Why just-in-time.** Every merge invalidates every other open PR that touches a
@@ -731,7 +731,9 @@ none yet (2026-12-25). The candidate is `scripts/lead-stamp` refusing a PR with 
 `--delete-branch` is **opt-in**: a squash merge makes the PR's branch sha a
 non-ancestor of main, so anything citing that sha (a changelog entry, a docs
 manifest) resolves only while the branch ref survives. Deleting it is what
-finally breaks the check, long after the merge that caused it.
+finally breaks the check, long after the merge that caused it. Open PRs based on
+that branch are retargeted to the merged PR's base first (GitHub closes them
+otherwise); if one cannot be, the branch is kept and pr-merge.sh exits 5.
 
 #### Working GitHub during a wave — rules, each measured 2026-09-11
 
@@ -739,6 +741,11 @@ finally breaks the check, long after the merge that caused it.
   edit` are GraphQL and are variously rate-limited or broken outright by the
   projects-classic deprecation. Read issues with `gh api repos/O/R/issues/N`;
   edit a body with `gh api -X PATCH repos/O/R/pulls/N -F body=@file`.
+  **Two named exceptions, and nothing else goes through GraphQL** (Sen, Sat
+  2026-12-26 20:20): the mutation that marks a draft ready for review, and ONE
+  read-only `reviewThreads { isResolved }` query, run before a gate line on a repo
+  that requires every conversation resolved, because REST has no resolution
+  field. Mechanism: none yet (2026-12-26).
 - **`gh api rate_limit` cannot warn you.** It reports only the REST budget and
   read 5000 remaining throughout an outage in which every `gh pr …` call failed:
   GraphQL *secondary* limits are invisible to it.
@@ -783,6 +790,12 @@ on the lead starts every long-lived lane with ONE command, which starts it and r
 scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--model <m>] [--brief "one line"]
 ```
 
+- **Every lane runs on Opus** (JP 2026-12-27, a hard rule; `docs/MODEL-POLICY.md`): `--model` takes a full
+  `claude-opus-*` id, or leave it out for the fleet default. Anything else is refused. Sonnet and Haiku are for the
+  lane's subagents.
+- **Which host:** familiar, serialhub, gpu0/gpu1, katana (2 to 3 lanes, only while JP is at it), exchange. ubox0 carries no
+  lane; the script refuses there without `--host-reason "YYYY-MM-DD: why"`.
+
 - It prints the new pane's id; what happened goes to stderr. It refuses a name whose tmux session already exists.
 - **Both entries before the brief** (Sen 2026-12-10 21:55, the ha lane started at 21:19 without one): a lane needs its
   `lane-registry` record (lane-launch.sh writes it) AND a raven wake entry on its host, `wake: {<agent>: <tmux
@@ -807,8 +820,9 @@ scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--mode
      typed then Enter, and wait until its pid is gone.
   4. `--only` (dry run first) refuses without that file (today's name, or yesterday's across midnight; a regular file of yours, not empty, written in the last 2 h).
      The brief then tells the lane to re-arm from it; check its CronList answer. The boot path needs no file.
-- **Is a lane there?** `scripts/lane-registry.sh alive <name>` (a tmux session of that name WITH a Claude process in
-  it). A mailbox, a socket or a session name alone never answers that. It is an instrument, not a permission.
+- **Is a lane there?** `scripts/lane-registry.sh alive <name>` (an interactive Claude in some tmux pane running the session
+  id its record names, or a tmux session of that name WITH a Claude process in it). A mailbox, a socket, a pane position
+  or a session name alone never answers that. It is an instrument, not a permission.
 - The registry is a convenience for one user id, never an authorization boundary.
 
 ## 🔴 REACHING JP: ALL THREE CHANNELS, EVERY AGENT (JP, 2026-09-06)
@@ -882,7 +896,7 @@ the real ones get ignored.** ⭐ **The test is JP's own wording: does this REALL
 
 🟢 **Since 2026-09-28 the answer is almost always NO** (JP: "I never want to be the bottleneck again … across all projects"; `~/.claude/CLAUDE.md` "JP is never the bottleneck"):
 - Lanes validate, test and **merge their own PRs**: CI green, the project gate, a red perturbation, a secret scan, and an Oracle verdict for license, signing, secrets or CI code.
-- **Checkpoint before the perturbation** (luna 2026-11-11 09:1x: a `git checkout` "restore" after a red run wiped an uncommitted parser, so that red proved nothing): commit or `git stash` your work first, make the perturbation, see red, then restore with `git revert`/`git stash pop`; never `git checkout -- <file>` on uncommitted work.
+- **Checkpoint before the perturbation** (luna 2026-11-11 09:1x: a `git checkout` "restore" after a red run wiped an uncommitted parser, so that red proved nothing): commit or `git stash` your work first, make the perturbation, see red, then restore with `git revert`/`git stash pop`; never `git checkout -- <file>` on uncommitted work. Mechanism: `scripts/perturb.sh <worktree> <file> <sed> -- <test>` refuses a dirty tree and runs the test clean and mutated in a throwaway worktree of the starting commit, so the real file is never written.
 - **Sonnet tier: Opus decides and reviews, Sonnet executes bounded work behind a gate** (JP 2026-11-12 03:5x "yes as you suggest"): an Agent prompt that begins `TIER: sonnet` passes the model guard only with `CLASS:` (review | watcher now; implementation after one week of rework evidence and JP's word), `SPEC: <path>`, `TEST: <command>`, `REVIEWER: <Opus lane or Oracle>` lines and a name starting `sonnet-`; classes in `~/.claude/scripts/sonnet-classes.txt`. Review fan-out = one `sonnet-review-<lens>` per lens, one Opus verifier adjudicates. Still Opus only: the lead, anything in JP's name or to outside people, decisions, security/infra/money changes, first irreversible runs, voice with JP. Haiku only for `MECHANICAL-JOB:` rows in `~/.claude/scripts/mechanical-jobs.txt`.
 - **One report, short; end the turn with one line** (JP 2026-11-12 03:4x, token plan item 4: every teammate report reached the lead twice, as a SendMessage and again as the idle-notification result; Oracle reports ran 1,500 words): send the report ONCE by SendMessage, at most 15 lines in the four-part shape (Changed / Checked / Evidence / Not verified), then end your turn with a single line ("Sent Sen the report."), never the report again. No duplicate "idle" prose, no insight boxes in reports.
 - **Oracle only where the step is irreversible or touches deployed infrastructure** (token plan item 4): a docs-only PR, a rebase with an identical tree, or a scripts-only change merges on CI + the project gate + a red perturbation + the secret scan; the lead spawns or re-uses the Oracle only for deletions, infra, security code and the first run of anything that destroys data.
