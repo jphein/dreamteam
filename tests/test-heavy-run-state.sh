@@ -16,7 +16,7 @@ if [ -z "${PART:-}" ]; then   # the two halves share nothing: side by side, each
   awk '/^heavy-run-state part/ { p += $4; f += $6; n++ } END { printf "heavy-run-state: %d passed, %d failed\n", p, f; exit !(n == 2 && f == 0) }' "$O/1" "$O/2" && [ "$r1$r2" = 00 ]; exit
 fi
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-run-state.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
-trap '[ "$BASHPID" != "$$" ] || { touch "$T/rel" "$T/up"; wait 2>/dev/null; rm -rf -- "$T"; }' EXIT
+trap '[ "$BASHPID" != "$$" ] || { touch "$T/rel" "$T/up" "$T/lrel"; wait 2>/dev/null; rm -rf -- "$T"; }' EXIT
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/bin" "$T/cwd" "$T/logs"; cd "$T/cwd" || exit 1
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/bin/df"
 unset AGENT_MAIL_FROM ASK_WHO CLAUDECODE LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_LANE_CAP HEAVY_RUN_UNIT
@@ -50,6 +50,8 @@ ended() { waitfor "grep -q '^heavy-run: exit' '$T/logs/$1'" 300; }
 n=0
 case_() { n=$((n + 1)); L="$T/lock$n"; export HEAVY_RUN_LOCK="$L"; rm -f "$T/rel" "$T/up"; : > "$SDR_LOG"; : > "$SCT_LOG"; : > "$T/ssh.log"; }   # a lock of its own
 hold() { bash "$S" --who holder --wait 30 "$@" -- bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done' "$T/rel" 2>/dev/null & HP=$!; waitfor "[ -s '$L.holder' ]" || bad "the holder never took the slot"; }
+lanehold() { rm -f "$T/lrel"; flock "$T/heavy-lane.$1.lock" bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done' "$T/lrel" & LP=$!; waitfor "! flock -n '$T/heavy-lane.$1.lock' true"; }   # the lane lock, held until $T/lrel
+inclaim() { waitfor "! flock -n '$L' true" && sleep 0.5; [ ! -e "$L.holder" ] || bad "$1: the run is past the lane lock"; }   # a run holds the slot and waits for its lane's lock
 tickets() { ls "$L.queue" 2>/dev/null | wc -l; }
 queued() { waitfor "[ \$(ls '$L.queue' | wc -l) -ge $1 ]" || bad "ticket $1 never appeared"; }
 
@@ -104,6 +106,16 @@ grep -q 'Description=heavy-run RELAY (runs on far-host; ask its own list) who=lm
 case_; bash "$S" --detach "$T/logs/n" --host "${me%%.*}" --who ln --wait 20 -- true 2>/dev/null; ended n
 grep -q 'RUNNING (slot 1/1' "$SCT_LOG" && ! grep -q RELAY "$SCT_LOG" && ok "1n: --host naming this host: RUNNING here" || bad "1n: $(cat "$SCT_LOG") $(cat "$T/logs/n")"
 
+# 1o. a slot held while another start of the lane holds the lane lock: the unit says it holds the slot; then RUNNING
+case_; lanehold lo; bash "$S" --detach "$T/logs/o" --who lo --wait 30 -- true 2>/dev/null; inclaim 1o
+grep -qF 'Description=heavy-run ADMITTING (holds slot 1/1, not started: lane lock) who=lo class=heavy submitted=' "$SCT_LOG" && ok "1o: waiting for the lane lock with a slot held: ADMITTING, and why" || bad "1o: $(cat "$SCT_LOG")"
+touch "$T/lrel"; ended o; [ "$(sed -n 's/.*heavy-run \([A-Z]*\) .*/\1/p' "$SCT_LOG" | tr '\n' ' ')" = "ADMITTING RUNNING " ] && ok "1q: the lane lock free: RUNNING" || bad "1q: $(cat "$SCT_LOG")"
+wait "$LP" 2>/dev/null
+# 1p. ...and when the slot is let go there (the lane reached its cap meanwhile), it says WAITING again
+case_; lanehold lp; sleep 60 & FP=$!; HEAVY_RUN_LANE_CAP=1 bash "$S" --detach "$T/logs/p1" --who lp --wait 30 -- true 2>/dev/null; inclaim 1p
+echo "who=lp host=x class=heavy pid=$FP start=x" > "$L.2.holder"; touch "$T/lrel"; waitfor "grep -q 'the slot is let go' '$T/logs/p1'"; sleep 0.3
+tail -n 1 "$SCT_LOG" | grep -qF 'Description=heavy-run WAITING (no slot) who=lp ' && ok "1p: the slot let go: WAITING again" || bad "1p: $(cat "$SCT_LOG") $(cat "$T/logs/p1")"
+kill "$FP"; wait "$FP" "$LP" 2>/dev/null; rm -f "$L.2.holder"; ended p1
 fi
 if [ "$PART" = 2 ]; then
 # ---- 2. --job NAME
@@ -166,6 +178,18 @@ wait "$HP" 2>/dev/null
 case_; hold; HEAVY_RUN_POLL=30 sub blk --who w --job j; queued 1; sleep 2.5; sub blkn --who w --job j; queued 2; sleep 0.3; touch "$T/rel"; rc_of blk; r1=$R; rc_of blkn
 [ "$r1 $R" = "73 0" ] && [ "$(ran)" = "blkn " ] && ok "2u: a slot won after the newer one came is given up" || bad "2u: $r1 $R [$(ran)]"
 wait "$HP" 2>/dev/null
+# 2w. the newer one comes while the older holds the slot and waits for the lane lock: the older gives the slot up once it has that lock
+case_; lanehold w; sub ll --who w --job j; inclaim 2w; sub lln --who w --job j; queued 1; sleep 0.3; touch "$T/lrel"; rc_of ll; r1=$R; rc_of lln
+[ "$r1 $R" = "73 0" ] && [ "$(ran)" = "lln " ] && [ ! -e "$L.holder" ] && ok "2w: replaced while it waited for the lane lock: 73, only the newer one runs" || bad "2w: $r1 $R [$(ran)] $(cat "$T/err-ll")"
+wait "$LP" 2>/dev/null
+# 2x. replaced during that wait, then at its lane's cap with its own deadline past: 73 (do not submit again), never 75
+case_; lanehold w; sleep 60 & FP=$!; HEAVY_RUN_LANE_CAP=1 sub dl --who w --job j --wait 3; inclaim 2x; sub dln --who w --job j; queued 1
+echo "who=w host=x class=heavy pid=$FP start=x" > "$L.2.holder"; sleep 3; touch "$T/lrel"; rc_of dl; r1=$R; kill "$FP"; wait "$FP" "$LP" 2>/dev/null; rm -f "$L.2.holder"; rc_of dln
+[ "$r1 $R" = "73 0" ] && [ "$(ran)" = "dln " ] && grep -q superseded "$T/err-dl" && ok "2x: replaced and out of time: 73, not 75" || bad "2x: $r1 $R [$(ran)] $(cat "$T/err-dl")"
+# 2y. a job that ran and itself exited 75 keeps its 75, though a newer one waits
+case_; bash "$S" --who w --job j --wait 5 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done; exit 75' "$T/rel" 2>/dev/null & P_own=$!
+waitfor "[ -s '$L.holder' ]"; sub ownn --who w --job j; queued 1; touch "$T/rel"; rc_of own; r1=$R; rc_of ownn
+[ "$r1 $R" = "75 0" ] && ok "2y: a job's own 75 stays 75" || bad "2y: $r1 $R"
 # 2s. the record of the newest submission is a plain file of ours: a link there is not written through, and the run goes on
 case_; ln -s "$T/elsewhere" "$L.jobs"; bash "$S" --who w --job j --wait 5 -- true 2> "$T/e"; rc=$?
 [ $rc = 0 ] && [ ! -e "$T/elsewhere" ] && grep -q 'cannot record --job j' "$T/e" && ok "2s: a link at the record's place is not followed; the job runs, and it is said" || bad "2s: rc $rc $(cat "$T/e")"
