@@ -87,6 +87,34 @@ case "$MODEL" in
   ;;
 esac
 
+# Right after /compact the payload reads "ctx 0% (0k/1M)" until the first
+# request, though the summary is in place: two lanes were taken for empty on
+# 2026-12-29 (friction 30f23f2). When the transcript's LAST compact_boundary has
+# no real assistant turn after it, say so, with its postTokens when present.
+# The read walks back from the end and stops at the first boundary or real
+# assistant line (one or two lines on a live session), so it stays cheap. A
+# synthetic API-error line (model "<synthetic>") is not a turn.
+compacted_post() {  # prints postTokens, or "-" without one; nothing when not awaiting
+  local tp=$1
+  [ -n "$tp" ] && [ -f "$tp" ] || return 0
+  tac -- "$tp" 2>/dev/null | head -n 4000 | LC_ALL=C awk '
+      { print }
+      index($0, "\"subtype\":\"compact_boundary\"") { exit }
+      index($0, "\"type\":\"assistant\"") && !index($0, "\"model\":\"<synthetic>\"") { exit }' \
+    | jq -Rnr '[inputs | fromjson? | select(type == "object")] as $a
+        | ($a | map(.type == "system" and .subtype == "compact_boundary") | index(true)) as $b
+        | if $b == null then empty
+          elif any($a[0:$b][]; .type == "assistant" and (.message.model // "") != "<synthetic>"
+                                and (.isApiErrorMessage // false) != true) then empty
+          else ($a[$b].compactMetadata.postTokens // "-" | tostring) end' 2>/dev/null
+}
+POST="$(compacted_post "$(jf '.transcript_path')")"
+case "$POST" in
+  "") ;;
+  *[!0-9]*) CTX=" · ctx compacted, awaiting turn" ;;
+  *) CTX=" · ctx compacted, awaiting turn ($(fmt_tok "$POST"))" ;;
+esac
+
 # Rate limits — the other "tokens": plan usage. 5h/7d used_percentage.
 RL=""
 H5="$(jf '.rate_limits.five_hour.used_percentage')"; H5=${H5//[!0-9]/}
