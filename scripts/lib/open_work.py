@@ -524,9 +524,11 @@ CLOSED_MARK = re.compile(r"closed: .+ \d{4}-\d{2}-\d{2}\s*")
 
 
 MARK_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*$")
-FIX_UNDONE = re.compile(r"\b(did ?n[o']t|does ?n[o']t|do ?n[o']t) (fix|work|help)|\bnot (fixed|resolved|working)\b"
-                        r"|\bstill (fail\w*|broken|open|red|happen\w*)\b|\bcame back\b|\bregress(ed|ion)\b|\breopen(ed|s)?\b", re.I)
-# phrases that say a fix did not hold (Oracle r2 on #711: "no longer fails" is a fix, so words alone are not enough)
+FIX_UNDONE = re.compile(r"\b(did ?n[o']t|does ?n[o']t|do ?n[o']t) (fix|work|help|hold)|\bnot (fixed|resolved|working)\b"
+                        r"|\bstill (fail\w*|broken|open|red|block\w*|happen\w*)\b|\b(fail\w*|broken|block\w*) again\b"
+                        r"|\bcame back\b|\bregressed\b|\breopen(ed|s)\b", re.I)
+# phrases that say a fix did not hold (Oracle r2 on #711: "no longer fails" is a fix, so words alone are not enough;
+# r3: not a bare "reopen" or "regression": "reopen with the exact blocked text if it recurs" closes 23 ledger rows)
 
 
 def _mark_date_ok(d):
@@ -550,7 +552,9 @@ def final_mark(fix):
     for i, part in enumerate(parts[1:], 1):
         m = FIXED_MARK.match(part)
         if m:
-            if _mark_date_ok(part[m.end() - 10:m.end()]) and not FIX_UNDONE.search(part[m.end():]):
+            if FIX_UNDONE.search(part[m.end():]):
+                final = False   # a later fixed mark that says it failed reopens (Oracle r3 on #711)
+            elif _mark_date_ok(part[m.end() - 10:m.end()]):
                 final = True
         elif CLOSED_MARK.fullmatch(part):
             if _mark_date_ok(MARK_DATE.search(part).group(1)):
