@@ -96,6 +96,10 @@ tell() {
     if [ "$DRY" = 1 ]; then dry "would mail sen: $1"; return 0; fi
     "$MAIL" send sen "lead-watchdog $(date +%H:%M): $1" >/dev/null 2>&1 || true
 }
+mail_rc() {  # as tell, but returns the mailer's status (the stall mail is retried when it fails)
+    if [ "$DRY" = 1 ]; then dry "would mail sen: $1"; return 0; fi
+    "$MAIL" send sen "lead-watchdog $(date +%H:%M): $1" >/dev/null 2>&1
+}
 # shellcheck source=lib/lead-record.sh
 . "$here/lib/lead-record.sh" || { line fail "cannot read $here/lib/lead-record.sh: nothing done"; exit 0; }
 # shellcheck source=lib/lead-scope.sh
@@ -370,11 +374,14 @@ typed=0
 # queued, followers ended) and this script said ok, because the process table is its instrument. So an alive pane is
 # also measured by its OUTPUT: the age of the lead's transcript ($HOME/.claude/projects/<the recorded cwd, every
 # character that is not a letter or digit as "-">/<the recorded session id>.jsonl, where Claude Code writes it). No new
-# line for LEAD_STALL_MIN minutes (default 45) inside LEAD_STALL_WINDOW (local hours, default 06-22) is a WARN and ONE
+# line for LEAD_STALL_MIN minutes (default 45; under 1 is the default) inside LEAD_STALL_WINDOW (local hours LO-HI,
+# default 06-22; LO > HI wraps past midnight, 22-06 is 22:00-05:59; LO = HI is never) is a WARN and ONE
 # mail per stall (the stalled mtime is kept in $STATE/lead-stall.told; a fresh line forgets it). Nothing is typed and
 # nothing is relaunched: a live process is never disturbed from here. No transcript, a symlink, or outside the window:
-# ok, as before (it fails toward the old verdict).
-STALL_MIN=${LEAD_STALL_MIN:-45}; [[ "$STALL_MIN" =~ ^[0-9]{1,4}$ ]] || STALL_MIN=45
+# ok, as before (it fails toward the old verdict). Known gaps (r1 on #743): the clock is the file's mtime, so a lead that
+# only collects API-error or queue lines counts as active; a transcript that is never found (a wrong derived path)
+# leaves the check silently off; an idle night is mailed at the first tick after the window opens.
+STALL_MIN=${LEAD_STALL_MIN:-45}; [[ "$STALL_MIN" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$STALL_MIN))" -ge 1 ] && STALL_MIN=$((10#$STALL_MIN)) || STALL_MIN=45
 STALL_WIN=${LEAD_STALL_WINDOW:-06-22}; [[ "$STALL_WIN" =~ ^[0-9]{2}-[0-9]{2}$ ]] || STALL_WIN=06-22
 STALLS="$STATE/lead-stall.told"
 stall_note() {  # prints "<minutes> <mtime>" when the alive lead's transcript is stale inside the window, else nothing
@@ -383,7 +390,8 @@ stall_note() {  # prints "<minutes> <mtime>" when the alive lead's transcript is
     [ -f "$tr" ] && [ ! -L "$tr" ] || return 0
     m=$(stat -c %Y -- "$tr" 2>/dev/null) && [[ "$m" =~ ^[0-9]+$ ]] || return 0
     now=$(date +%s); h=$((10#$(date +%H))); lo=$((10#${STALL_WIN%-*})); hi=$((10#${STALL_WIN#*-}))
-    [ "$h" -ge "$lo" ] && [ "$h" -lt "$hi" ] || return 0
+    if [ "$lo" -le "$hi" ]; then [ "$h" -ge "$lo" ] && [ "$h" -lt "$hi" ] || return 0   # lo = hi: an empty window
+    else [ "$h" -ge "$lo" ] || [ "$h" -lt "$hi" ] || return 0; fi                         # lo > hi wraps past midnight
     age=$(( (now - m) / 60 ))
     if [ "$age" -lt "$STALL_MIN" ]; then [ "$DRY" = 1 ] || rm -f "$STALLS"; return 0; fi
     printf '%s %s' "$age" "$m"
@@ -393,12 +401,17 @@ alive_ok() {  # <what makes it alive>: the ok line, or the turn-age warn (and it
     s=$(stall_note)
     [ -n "$s" ] || { line ok "$1"; exit 0; }
     age=${s% *}; m=${s#* }; since=$(date -d "@$m" +%H:%M 2>/dev/null)
-    line warn "$1, but the lead's transcript has had no new line for $age min (since $since): alive but taking no turns; nothing typed"
-    if [ "$DRY" = 1 ]; then tell "lead ${SID:0:8} alive in $PANE but no turn for $age min (transcript since $since); look at the pane"
+    local msg="lead ${SID:0:8} alive in $PANE but no turn for $age min (transcript since $since); look at the pane" note=""
+    # ONE MAIL PER STALL, both ways (teamclaude-oracle-fg r1 on #743): the marker is written FIRST, and taken back when the
+    # mail fails, so a failed mail is tried again next tick; a marker that cannot be written sends no mail at all (never
+    # one per tick), and the line says which.
+    if [ "$DRY" = 1 ]; then mail_rc "$msg"
     elif [ "$(cat "$STALLS" 2>/dev/null)" != "$m" ]; then
-        tell "lead ${SID:0:8} alive in $PANE but no turn for $age min (transcript since $since); look at the pane"
-        printf '%s\n' "$m" > "$STALLS"
+        if { printf '%s\n' "$m" > "$STALLS"; } 2>/dev/null; then
+            mail_rc "$msg" || { rm -f "$STALLS"; note="; the mail failed (tried again next tick)"; }
+        else note="; the stall marker $STALLS cannot be written, so no mail is sent"; fi
     fi
+    line warn "$1, but the lead's transcript has had no new line for $age min (since $since): alive but taking no turns; nothing typed$note"
     exit 0
 }
 

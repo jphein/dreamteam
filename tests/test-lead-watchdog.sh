@@ -844,6 +844,36 @@ out=$(LEAD_STALL_MIN=90 LEAD_WATCHDOG_MAIL="$T/bin/log-mail" LEAD_STALL_WINDOW=0
 grep -q '^CHECK lead-liveness ok · ' <<<"$out" && ok "turn age: LEAD_STALL_MIN=90 → a 60-min-old line is ok" || bad "turn age min: $out"
 out=$(LEAD_STALL_MIN=x LEAD_WATCHDOG_MAIL="$T/bin/log-mail" LEAD_STALL_WINDOW=00-24 run)
 grep -q '^CHECK lead-liveness warn · .*no new line for 6[0-9] min' <<<"$out" && ok "turn age: a bad LEAD_STALL_MIN falls back to 45" || bad "turn age bad min: $out"
+# a window past midnight (lo > hi, e.g. 22-06) wraps (#743 read row, 12-29): one holding this hour warns, one leaving it out
+# is ok. Hours are read here and in the script a moment apart: a run on the stroke of an hour can read two hours.
+H=$((10#$(date +%H))); if [ "$H" -gt 0 ]; then SWIN=$(printf '%02d-00' "$H"); else SWIN=23-01; fi
+rm -f "$T/state/lead-stall.told"; out=$(sw)
+grep -q '^CHECK lead-liveness warn · .*no new line for 6[0-9] min' <<<"$out" && ok "turn age: a window past midnight ($SWIN) holding this hour warns" || bad "turn age wrap $SWIN: $out"
+SWIN=$(printf '%02d-%02d' $(( (H + 1) % 24 )) "$H"); out=$(sw); unset SWIN
+grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ok "turn age: a window past midnight leaving this hour out is ok" || bad "turn age wrap excluded: $out"
+# the upper bound is exclusive (a window ending at this hour leaves it out), and with no window set the default is 06-22
+if [ "$H" -gt 0 ]; then SWIN=$(printf '%02d-%02d' $((H - 1)) "$H"); out=$(sw); unset SWIN
+  grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ok "turn age: a window ending at this hour leaves it out" || bad "turn age upper bound: $out"; fi
+rm -f "$T/state/lead-stall.told"; out=$(LEAD_WATCHDOG_MAIL="$T/bin/log-mail" env -u LEAD_STALL_WINDOW bash "$WD" 2>&1)
+if [ "$H" -ge 6 ] && [ "$H" -lt 22 ]; then want='warn · .*no new line for 6[0-9] min'; else want='ok · pane lwtest:0.0 has a running child'; fi
+grep -q "^CHECK lead-liveness $want" <<<"$out" && ok "turn age: no window set is 06-22 (hour $H)" || bad "turn age default window (hour $H): $out"
+# ONE MAIL PER STALL holds when the mail or the marker fails (teamclaude-oracle-fg r1 on #743, 8193438687, blocks 1 and 2):
+# a failed mail is tried again on the next tick and the stall is not marked told; once the mailer works, one mail goes.
+printf '#!/bin/bash\necho "$*" >> "%s/mail.try"\nexit 1\n' "$T" > "$T/bin/fail-mail"; chmod +x "$T/bin/fail-mail"
+rm -f "$T/state/lead-stall.told" "$T/mail.try"; : > "$T/mail.log"
+for _ in 1 2; do out=$(LEAD_WATCHDOG_MAIL="$T/bin/fail-mail" LEAD_STALL_WINDOW=00-24 run); done
+{ [ "$(wc -l < "$T/mail.try")" = 2 ] && [ ! -e "$T/state/lead-stall.told" ] && grep -q 'the mail failed' <<<"$out"; } \
+  && ok "turn age: a failing mailer is tried on every tick, the stall not marked told, and the line says so" || bad "turn age failing mail: $(wc -l < "$T/mail.try" 2>/dev/null) tries, told=$([ -e "$T/state/lead-stall.told" ] && echo yes || echo no): $out"
+out=$(sw); out=$(sw); [ "$(grep -c 'no turn for' "$T/mail.log")" = 1 ] && ok "…and once the mailer works, one mail goes (and only one)" || bad "turn age mail after failure: $(cat "$T/mail.log")"
+# a marker that cannot be written: no mail at all (never one per tick), and the warn line says why
+rm -f "$T/state/lead-stall.told"; : > "$T/mail.log"; mkdir "$T/state/lead-stall.told"
+for _ in 1 2 3; do out=$(sw); done; rmdir "$T/state/lead-stall.told"
+{ [ ! -s "$T/mail.log" ] && grep -q 'cannot be written' <<<"$out"; } && ok "turn age: an unwritable stall marker sends no mail in 3 ticks, and the line says so" \
+  || bad "turn age unwritable marker: $(wc -l < "$T/mail.log") mails: $out"
+touch -d '60 minutes ago' "$TRF"
+# LEAD_STALL_MIN=0 would warn on every tick: under 1 falls back to 45, so a line a moment old is ok
+touch "$TRF"; out=$(LEAD_STALL_MIN=0 LEAD_WATCHDOG_MAIL="$T/bin/log-mail" LEAD_STALL_WINDOW=00-24 run); touch -d '60 minutes ago' "$TRF"
+grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ok "turn age: LEAD_STALL_MIN=0 falls back to 45 (a fresh line is ok)" || bad "turn age min 0: $out"
 rm -f "$T/state/lead-stall.told"; : > "$T/mail.log"; out=$(LEAD_WATCHDOG_MAIL="$T/bin/log-mail" LEAD_STALL_WINDOW=00-24 bash "$WD" --dry-run 2>&1)
 { grep -q '^DRY would report: CHECK lead-liveness warn · .*no new line for' <<<"$out" && [ ! -e "$T/state/lead-stall.told" ] && [ ! -s "$T/mail.log" ]; } \
   && ok "turn age: a dry run says the warn and writes and mails nothing" || bad "turn age dry: $out"

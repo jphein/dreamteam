@@ -28,6 +28,18 @@ guard. Two survived the PR's suite (the symlink check dropped; the childless-Cla
 plain ok 243/2 (its second failure, "shell pane not relaunched", passes at the head and was not chased); the cwd mapping
 keeping dots 238/7.
 
+**Reads (12-29):** oracle-700r4 MERGE-WITH-ROWS (8193463216: a window past midnight never fired; `LEAD_STALL_MIN=0`
+warned every tick) and teamclaude-oracle-fg r1 MERGE-AFTER-FIXES (8193438687), two blocks reproduced: a failed mail was
+lost for the whole stall (the marker was written whatever the mailer said) and an unwritable marker mailed on every
+tick. Fixed: the marker is written first and taken back when the mail fails (`mail_rc` returns the mailer's status;
+`tell` is unchanged for its other callers); an unwritable marker sends no mail and the warn line says so; LO > HI wraps
+past midnight, LO = HI is never; `LEAD_STALL_MIN` under 1 is 45. Pins, red first: wrap holding / leaving out this
+hour, the upper bound, the 06-22 default, MIN=0, a failing mailer (retried, not marked, said; then one mail once it
+works), an unwritable marker (0 mails in 3 ticks, said). docs/CHECKS.md's lead-liveness row names the warn.
+Known gaps, in the script's header (r1 findings 3, 5, 7): error or queue lines count as activity (the clock is the
+file's mtime); a transcript never found leaves the check silently off; an idle night is mailed at the first tick
+after the window opens.
+
 **Not covered:** the tmux Enter nudge and the three-channel alert the friction row also asks for (left for the lead's
 word: noisier and less reversible); a transcript on a cwd whose derived project dir differs from Claude Code's own rule
 for some character class not exercised here (the suite's cwd is letters, digits, "/" and "-").
