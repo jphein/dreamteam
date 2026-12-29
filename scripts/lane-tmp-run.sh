@@ -18,6 +18,8 @@
 # run directory is checked a third time once made (removed on a refusal). A tmpfs mounted over the base after that
 # check (before the command starts, or while it runs) is not watched. A base holding a control character (a newline a
 # $( ) would drop) refuses (r4).
+# The base is made 0700 (umask 077) and an owned base loses group and other write: ssh-mux trusts no socket root under a
+# group- or other-writable directory (main red 12-20, a 0775 base made under umask 002).
 # heavy-run.sh runs every job through this script.
 #
 # Env: LANE_TMP_BASE (default ~/.cache/hr); LANE_TMP_ALLOW_TMPFS=1 to allow a tmpfs base. LANE and HEAVY_RUN_WHO are
@@ -46,7 +48,13 @@ if ram "$near"; then
   echo "lane-tmp-run: $base is on a tmpfs (RAM), or df cannot tell; pick a disk base (LANE_TMP_BASE) or set LANE_TMP_ALLOW_TMPFS=1; not run" >&2
   exit 78
 fi
-mkdir -p -- "$base" 2>/dev/null || { echo "lane-tmp-run: cannot create $base" >&2; exit 70; }
+# The base is never writable by group or others: ssh-mux's trust check refuses a socket root under such an ancestor,
+# and a base made 0775 under umask 002 sent every job without the mux (main red 12-20). Made under umask 077 (each
+# directory -p makes is 0700); one this user already owns loses only its group and other write bits.
+(umask 077 && mkdir -p -- "$base") 2>/dev/null || { echo "lane-tmp-run: cannot create $base" >&2; exit 70; }
+if [ -O "$base" ]; then
+  m=$(stat -c %a -- "$base" 2>/dev/null) && [ $(( 8#$m & 8#022 )) -ne 0 ] && chmod go-w -- "$base" 2>/dev/null
+fi
 if ram "$canon"; then
   echo "lane-tmp-run: $base is on a tmpfs (RAM), or df cannot tell, found after making it (left: another job may use it); not run" >&2
   exit 78
