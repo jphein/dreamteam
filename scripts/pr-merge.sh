@@ -214,7 +214,7 @@ else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>"$lerr_f") \
     || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)$(lerr)" >&2; exit 3; }
   head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
-  [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
+  [ "$head2" = "$headsha" ] || { rm -f "$lerr_f"; echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
 rm -f "$lerr_f"; unset -f lerr
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
