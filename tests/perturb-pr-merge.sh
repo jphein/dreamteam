@@ -96,9 +96,12 @@ p.write_text(s)
 PY
 
 mk() {
-  rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts" "$WORK/t/tests"
-  cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$WORK/t/scripts/"
+  rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts" "$WORK/t/tests/lib"
+  # the signed stamp (Flow 9358f391): the suites make their throwaway key with tests/lib/sen-stamp-key.sh, and pr-merge.sh
+  # reads scripts/lead-stamp.allowed_signers beside itself when DREAMTEAM_STAMP_SIGNERS is unset
+  cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$ROOT/scripts/lead-stamp.allowed_signers" "$WORK/t/scripts/"
   cp "$ROOT/tests/test-pr-tools.sh" "$ROOT/tests/test-pr-merge-stamp.sh" "$ROOT/tests/test-pr-merge-gate-line.sh" "$WORK/t/tests/"
+  cp "$ROOT/tests/lib/sen-stamp-key.sh" "$WORK/t/tests/lib/"
 }
 suite() { # RC 0 = all passed; 1 = every failing suite failed by its own FAIL lines; anything else = BROKEN (rc 99)
   local o1 o2 o3 r1 r2 r3 ok1 ok2 ok3
