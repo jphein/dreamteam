@@ -6,7 +6,7 @@
 # a 0400 file in a 0700 directory while the job runs and is gone after (4); the exit status is the script's own (5); an
 # interpreter option still applies (bash -e, 6); a script that reads BASH_SOURCE is run as given and the run says so (7);
 # a python job is run as given (python compiles the whole file at start, 8); an edit made before the job starts reaches it
-# (9); a --small job is snapshotted too (10).
+# (9); a --small job is snapshotted too (10); an option word it cannot keep before -c (bash --) runs as given, said (11).
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -99,6 +99,12 @@ mkdir -p j10; printf 'echo "${HEAVY_RUN_SNAPSHOT:-unset}" > j10/snap\n' > j10/jo
 bash "$S" --small --wait 5 -- bash j10/job.sh > j10/log 2>&1; rc=$?
 s10=$(cat j10/snap 2>/dev/null)
 [ "$rc" = 0 ] && [ -n "$s10" ] && [ "$s10" != unset ] && [ "$(basename "$s10")" = job.sh ] && ok "10: a --small job runs its snapshot too" || bad "10: rc $rc, snap '$s10', log: $(tr '\n' ' ' < j10/log | cut -c1-300)"
+
+# 11: an interpreter option word it cannot keep in front of -c (here "--") runs the script as given, and the run says so
+mkdir -p j11; printf 'echo "${HEAVY_RUN_SNAPSHOT:-unset} $1" > j11/out\n' > j11/job.sh
+bash "$S" --wait 5 -- bash -- j11/job.sh arg > j11/log 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(cat j11/out 2>/dev/null)" = "unset arg" ] && grep -q 'not snapshotted' j11/log \
+  && ok "11: bash -- SCRIPT runs as given and the run says it is not snapshotted" || bad "11: rc $rc, out '$(cat j11/out 2>/dev/null)', log: $(tr '\n' ' ' < j11/log | cut -c1-300)"
 
 echo "heavy-run snapshot: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
