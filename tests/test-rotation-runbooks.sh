@@ -239,7 +239,7 @@ offack() { [ -e "$T/state/lead-watchdog.off" ] && printf 'off '; [ -e "$T/state/
 leads_up "$OLD" "$NEW"; (cd "$HERE" && OLD=$OLD NEW=$NEW LPANE=leadx:0.0 LCWD="$T/work" LATE=lead-next bash -c "$(block docs/LEAD-ROTATION.md '## Rolling back')") >"$T/out" 2>&1
 chk "lead rollback, incomplete: the switch stays on, the temporary state is kept" "$(offack)/$(nextdir)" "off ack/kept"
 # step 9 as written; unit_of is replaced, because both sleepers live in this suite's one unit
-nine=$(stepb docs/LEAD-ROTATION.md 9. | sed 's|^\. scripts/lib/rotation\.sh$|&; unit_of() { echo "lead-next-$1.scope"; }|')
+nine=$(stepb "$HERE/docs/LEAD-ROTATION.md" 9. | sed 's|^\. scripts/lib/rotation\.sh$|&; unit_of() { echo "lead-next-$1.scope"; }|')
 for late in lead-next ""; do
   leads_up "$NEW" "$OLD"; (cd "$HERE" && LATE=$late bash -c "$nine") >"$T/out" 2>&1
   if [ -n "$late" ]; then
