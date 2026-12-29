@@ -339,5 +339,71 @@ is "501 r1 #3: any word + 'for <digit>' is no completion ('● Ran for 3 minutes
 is "--busy with PR 502: a frame holding only a sent echo has no input box: none" "$(busyw "$(printf '● out\n%s\n  ctx 50%%' "$(boxed "$SENT")")")" "none"
 is "--busy with PR 502 control: the live box under an echo in its frame is still read: idle" "$(busyw "$(printf '● out\n%s\n  ctx 50%%' "$ECHOABOVE")")" "idle"
 is "501 r1 #3 control: an accented past-tense completion ('✻ Sautéed for 1m 2s') is idle" "$(busyw "$(printf '● out\n✻ Sautéed for 1m 2s\n%s' "$(boxed '❯ ')")")" "idle"
+# JP 12-26 17:14 "why unread?" (realmwatch e059705e): an idle pane whose completion line is gone from the window (Stop-hook
+# output, teammate notices and scheduled-task lines after it) read unknown, and hearth/1 served 8 of familiar's lanes
+# "pane not read". The footer's mode line is on screen in every pane and carries "esc to interrupt" while a turn runs, so
+# the mode line WITHOUT it is a sign of idle that no spinner above the window can hide. Captured from familiar's
+# realmwatch pane 12-26 18:0x (gitleaks: 0 findings).
+IDLE_CAP="$(cat "$ROOT/tests/fixtures/idle-after-turn-pane.txt")"
+is "e059705e: the captured idle pane (no completion in the window, mode line without esc) is idle" "$(busyw "$IDLE_CAP")" "idle"
+is "e059705e control: the same pane with 'esc to interrupt' in its mode line is busy" \
+  "$(busyw "$(printf '%s' "$IDLE_CAP" | sed '/bypass permissions on/s/$/ · esc to interrupt/')")" "busy"
+MODE_IDLE="  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 6 agents · ↓ to manage"
+is "e059705e: a spinner ninth above the frame with an idle mode line under it is idle" "$(busyw "$NINE"$'\n'"$MODE_IDLE")" "idle"
+is "e059705e: plan mode's line without esc is idle too" "$(busyw "$NINE"$'\n'"  ⏸ plan mode on (shift+tab to cycle)")" "idle"
+is "e059705e: a mode line that says 'esc to' anything is no sign of idle" "$(busyw "$NINE"$'\n'"  ⏵⏵ bypass permissions on · esc to cancel")" "unknown"
+is "e059705e: the mode line quoted above the frame is not the footer" \
+  "$(busyw "$(printf '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 6 agents\n%s' "$NINE")")" "unknown"
+WALLFOOT="  ⚠ Usage limit reached · limit resets 8:30pm"$'\n'"    Continuing automatically at 8:30pm · esc to cancel"
+is "e059705e: a walled pane (its wall says esc to cancel) is no idle, even with a quiet mode line (sweep-remote-compact)" \
+  "$(busyw "$NINE"$'\n'"$WALLFOOT"$'\n'"$MODE_IDLE")" "unknown"
+# oracle dt766 r1 #1: the wall above held out only because its text says "esc to cancel". A wall that does not (the
+# current form without its continue line, or the older one) must hold the pane out too, or sweep-remote-compact pokes it.
+is "dt766 r1: a wall without 'esc to' under the frame is no idle either" \
+  "$(busyw "$NINE"$'\n'"  ⚠ Usage limit reached · limit resets 8:30pm"$'\n'"$MODE_IDLE")" "unknown"
+is "dt766 r1: the older wall form without 'esc to' is no idle either" \
+  "$(busyw "$NINE"$'\n'"  Claude usage limit reached. Your limit will reset at 8pm"$'\n'"$MODE_IDLE")" "unknown"
+is "dt766 r1: 'Continuing automatically' alone holds it out" \
+  "$(busyw "$NINE"$'\n'"    Continuing automatically at 8:30pm"$'\n'"$MODE_IDLE")" "unknown"
+# oracle dt766 r2 #1 (live 19:24, plan-62): the wall check ran only on the long-screen path. A completion among the 8
+# lines above the frame, or a short screen, returned idle before the foot was read, so a walled pane still qualified.
+WALL2="  ⚠ Usage limit reached · limit resets 8:30pm"$'\n'"    Continuing automatically at 8:30pm · esc to cancel"
+is "dt766 r2: a completion above the frame with a wall under it is no idle" \
+  "$(busyw "$(printf '● out\n✻ Worked for 3m 2s\n%s\n%s\n%s' "$(boxed '❯ ')" "$WALL2" "$MODE_IDLE")")" "unknown"
+is "dt766 r2: a short screen with a wall under the frame is no idle" \
+  "$(busyw "$(printf '● out\n%s\n  ⚠ Usage limit reached · limit resets 8:30pm\n%s' "$(boxed '❯ ')" "$MODE_IDLE")")" "unknown"
+is "dt766 r2 control: the same completion without the wall is still idle" \
+  "$(busyw "$(printf '● out\n✻ Worked for 3m 2s\n%s\n%s' "$(boxed '❯ ')" "$MODE_IDLE")")" "idle"
+is "dt766 r2 control: a live spinner over a wall with esc to interrupt is still busy" \
+  "$(busyw "$(printf '● out\n✻ Thinking… (2s)\n%s\n  ⚠ Usage limit reached\n  ⏵⏵ bypass permissions on · esc to interrupt' "$(boxed '❯ ')")")" "busy"
+# oracle dt766 r2 #2: a wall that says "usage limit" without "limit reached" (M3 survived without this row)
+is "dt766 r2: a wall saying only 'usage limit' is no idle" \
+  "$(busyw "$NINE"$'\n'"  You have reached your usage limit"$'\n'"$MODE_IDLE")" "unknown"
+# oracle dt766 r2 #3: hearth reads the same wall phrases as the sweep (one definition)
+# (an identity check of the two compiled objects cannot fail: re.compile caches equal patterns, so read the source)
+is "dt766 r2: hearth_collect compiles no wall phrases of its own" \
+  "$(grep -cE '^FOOT_WALL *= *re\.compile' "$ROOT/scripts/hearth/hearth_collect.py")" "0"
+is "dt766 r2: hearth_collect reads pane_plain's FOOT_WALL" \
+  "$(grep -cE '^FOOT_WALL *= *pane_plain\.FOOT_WALL' "$ROOT/scripts/hearth/hearth_collect.py")" "1"
+is "e059705e: the default footer ('? for shortcuts') is not read as idle (unmeasured)" "$(busyw "$NINE"$'\n'"  ? for shortcuts")" "unknown"
+
+
+# --tasks (Sen 12-23 20:0x): a lane waiting on its own background tasks is not stalled. The status line under the frame says
+# "N shells" or "N background tasks"; the serialhub watch's IDLE rule woke the lead twice for a lane holding 3 shells.
+tasksw() { printf '%s' "$1" | python3 -I "$PP" --tasks; }
+TFRAME() { printf '● out\n──── @lane ──\n❯ \n────\n  Opus 5.5 · effort:high · ctx 39%% (155k/1M) · 🕯 2 procs · 24812MiB free\n  ⏵⏵ bypass permissions on%s' "$1"; }
+is "--tasks: '3 shells' in the mode line" "$(tasksw "$(TFRAME ' · 3 shells · ↓ to manage')")" "3 shells"
+is "--tasks: '2 background tasks' in the mode line" "$(tasksw "$(TFRAME ' · 2 background tasks · ↓ to manage')")" "2 background tasks"
+is "--tasks: one shell" "$(tasksw "$(TFRAME ' · 1 shell · ↓ to manage')")" "1 shell"
+is "--tasks: one background task" "$(tasksw "$(TFRAME ' · 1 background task · esc to interrupt')")" "1 background task"
+is "--tasks: no tasks in the mode line is empty" "$(tasksw "$(TFRAME ' · ↓ to manage')")" ""
+is "--tasks: text above the frame ('I started 3 shells') is not the status line" "$(tasksw "$(printf 'I started 3 shells and 2 background tasks\n● out\n──── @lane ──\n❯ \n────\n  Opus 5.5 · ctx 39%%\n  ⏵⏵ bypass permissions on')")" ""
+is "--tasks: with no frame there is no status line" "$(tasksw "$(printf '  ⏵⏵ bypass permissions on · 3 shells · ↓ to manage')")" ""
+is "--tasks: a typed line in the box that says '3 shells' is not it" "$(tasksw "$(printf '──── @lane ──\n❯ run 3 shells now\n────\n  Opus 5.5 · ctx 39%%')")" ""
+is "--tasks: coloured capture (-e shaped) reads the same" "$(tasksw "$(TFRAME " · ${E}[2m3 shells${E}[0m · ↓ to manage")")" "3 shells"
+is "--tasks: one lone rule and no input box is no frame (a status-looking line under it is not read)" "$(tasksw "$(printf 'text\n──────────\n  ⏵⏵ bypass permissions on · 3 shells · ↓ to manage')")" ""
+is "--tasks: the kind is normalised to lower case (a capitalised status word)" "$(tasksw "$(TFRAME ' · 3 Shells · ↓ to manage')")" "3 shells"
+is "--tasks: the other modes are unchanged (state of the same pane)" "$(state "$(TFRAME ' · 3 shells · ↓ to manage')")" "empty"
+printf '%s' "x" | python3 -I "$PP" --nope >/dev/null 2>&1; is "an unknown mode is still a usage error (22)" "$?" "22"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

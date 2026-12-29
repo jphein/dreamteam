@@ -6,6 +6,7 @@
     tmux capture-pane -p -e -t <pane> | pane_plain.py --ghost    the faint suggestion in the input box (or nothing)
     tmux capture-pane -p -e -t <pane> | pane_plain.py --state    typed | queued | ghost | empty | none (one word)
     tmux capture-pane -p -e -t <pane> | pane_plain.py --busy     busy | idle | unknown | none (one word: is a turn running?)
+    tmux capture-pane -p -e -t <pane> | pane_plain.py --tasks    "N shells" | "N background tasks" from the status line (or nothing)
 
 Why (measured 2026-11-21 17:38 on a lane pane): Claude Code shows its predicted next prompt in the input box as a
 PLACEHOLDER, rendered faint (SGR 2, `ESC[2m`). `capture-pane -p` drops the attribute, so the suggestion reads as
@@ -250,6 +251,16 @@ def process(text):
 
 
 INTERRUPT = re.compile(r"esc to interrupt", re.I)
+# The footer's permission-mode line, on screen under the frame in every pane: "⏵⏵ bypass permissions on …",
+# "⏵⏵ accept edits on …", "⏸ plan mode on …". While a turn runs it carries "esc to interrupt" (measured 12-26 on
+# familiar: every busy lane); without any "esc to" it is a sign of idle that no spinner above the window can hide
+# (JP 12-26 "why unread?", realmwatch e059705e). The default footer ("? for shortcuts") was not measured: not a sign.
+MODE_LINE = re.compile(r"^\s*(?:⏵⏵ .*\bon\b|⏸ plan mode on\b)")
+ESC_TO = re.compile(r"\besc to\b", re.I)
+# a usage wall under the frame (hearth_collect's FOOT_WALL phrases): its text need not say "esc to" ("⚠ Usage limit
+# reached · limit resets 8:30pm", or the older "Claude usage limit reached. Your limit will reset at 8pm"), and a walled
+# pane is never idle for sweep-remote-compact (oracle dt766 r1 #1)
+FOOT_WALL = re.compile(r"usage limit|limit reached|Continuing automatically", re.I)
 SPIN_ACTIVE = re.compile(r"^\s*[·✢✳✶✻✽*●]\s+[A-Za-z][A-Za-z'’-]*…(\s*\(.*)?\s*$")
 # a completion is a PAST-TENSE word, then "for <digit>": "✻ Worked for 3m 2s", "✻ Sautéed for 1m" (xreview 501 r1 #3:
 # "● Searching for 3 matches" is transcript text, and reading it as done hid the live spinner above it)
@@ -270,18 +281,48 @@ def busy(text):
     bottom = min((r for r in rules if r > box), default=box)
     if any(INTERRUPT.search(w) for w in wholes[bottom + 1:]):
         return "busy"
+    foot = wholes[bottom + 1:]           # a wall's "esc to cancel" under the frame is no idle either
+    if any(FOOT_WALL.search(w) for w in foot):
+        return "unknown"                 # a walled pane is never idle, on any path below (oracle dt766 r2 #1: a
+                                         # completion above the frame, or a short screen, returned idle first)
+    mode_idle = any(MODE_LINE.match(w) for w in foot) and not any(ESC_TO.search(w) for w in foot)
     seen = 0
     for w in reversed(wholes[:top]):
         if not w.strip():
             continue
         seen += 1
         if seen > 8:                     # a spinner may sit above the window, and nothing in it shows the pane idle
-            return "unknown"             # (xreview 501 r1 #2): never idle without a sign of it
+            return "idle" if mode_idle else "unknown"   # (xreview 501 r1 #2): never idle without a sign; the
+                                                        # mode line without "esc to" is one (e059705e)
         if SPIN_DONE.match(w):
             return "idle"
         if SPIN_ACTIVE.match(w):
             return "busy"
     return "idle"                        # every line above the frame was read: no spinner on screen
+
+
+BG_TASKS = re.compile(r"\b(\d+) (shells?|background (?:tasks?|shells?|agents?))\b", re.I)
+
+
+def tasks(text):
+    """→ "3 shells" | "2 background tasks" | "": the background work the status line under the input frame reports (Sen 12-23 20:0x:
+    a lane waiting on its own shells is not stalled). Only the lines BELOW the last frame count, so conversation text, the typed
+    box and a pane with no frame never match."""
+    raws = text.split("\n")
+    wholes = [split_line_plain(r) for r in raws]
+    box = box_index(wholes)
+    if box is None:
+        box = hint_box(raws, wholes)
+    if box is None:
+        return ""
+    bottom = min((i for i, w in enumerate(wholes) if RULE.match(w) and i > box), default=None)
+    if bottom is None:
+        return ""
+    for w in wholes[bottom + 1:]:
+        m = BG_TASKS.search(w)
+        if m:
+            return f"{m.group(1)} {m.group(2).lower()}"
+    return ""
 
 
 def split_line_plain(raw):
@@ -290,14 +331,16 @@ def split_line_plain(raw):
 
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
-    if mode not in ("", "--typed", "--ghost", "--state", "--busy"):
-        print("usage: pane_plain.py [--typed | --ghost | --state | --busy] < capture-pane -p -e output", file=sys.stderr)
+    if mode not in ("", "--typed", "--ghost", "--state", "--busy", "--tasks"):
+        print("usage: pane_plain.py [--typed | --ghost | --state | --busy | --tasks] < capture-pane -p -e output", file=sys.stderr)
         return 22
     data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
     try:
         lines, typed, ghost, state = process(data)
         if mode == "--busy":
             state = busy(data)
+        elif mode == "--tasks":
+            state = tasks(data)
     except Exception:                                  # show more, never less
         sys.stdout.buffer.write(split_line_plain(data).encode("utf-8", "surrogateescape"))
         return 0
@@ -305,7 +348,7 @@ def main(argv):
         text = typed
     elif mode == "--ghost":
         text = ghost
-    elif mode in ("--state", "--busy"):
+    elif mode in ("--state", "--busy", "--tasks"):
         text = state
     else:
         text = "\n".join(lines)

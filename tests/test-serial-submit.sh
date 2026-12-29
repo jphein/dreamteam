@@ -27,6 +27,8 @@ cat > "$T/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
 while [ "$#" -gt 0 ]; do case $1 in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
 echo "$1" >> "$ST/ssh.hosts"; shift
+# ssh-fail: the next call fails as ssh does on an unknown host key (once)
+if [ -e "$ST/ssh-fail" ]; then rm -f "$ST/ssh-fail"; echo "Host key verification failed." >&2; exit 255; fi
 exec bash -c "$*"
 EOF
 # systemctl --user show [-p P --value] UNIT: ActiveState from the sequence state-UNIT, Environment from env-UNIT
@@ -42,6 +44,7 @@ EOF
 # fake heavy-run: --queue --json reads the sequence "queue"; --detach writes the unit, its log and its env
 cat > "$T/hr.sh" <<'EOF'
 #!/usr/bin/env bash
+echo "$*" >> "$ST/hr-args"
 if [ "$1" = --queue ]; then seqread queue; exit 0; fi
 who="" log=""; while [ "$#" -gt 0 ]; do case $1 in --who) who=$2; shift 2 ;; --detach) log=$2; shift 2 ;; --wait) echo "$2" > "$ST/last-wait"; shift 2 ;; --) shift; break ;; *) shift ;; esac; done
 n=$(cat "$ST/units" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$ST/units"
@@ -192,6 +195,58 @@ run --prev none "$T/jobs/a" "$T/jobs/b"
 reset; job a; job b; job c; chmod 755 "$T/jobs/b"; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"
 run --prev none "$T/jobs/a" "$T/jobs/b" "$T/jobs/c"
 [ "$(rc)" = 4 ] && [ "$(submits)" = 1 ] && grep -q "^CHAIN-STOP h1 at $T/jobs/b" "$T/out" && ok "chain: a refused step stops the chain (exit 4), later dirs untouched" || bad "chain stop rc $(rc) submits $(submits)"
+
+# 13. --class small|long: heavy-run gets the class on the submit and on every queue read (a mutant run is refused in the
+#     default heavy class on a gate host; friction 36e3a0c); the default passes neither; any other class is usage
+reset; job a; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"
+run --prev none --class long "$T/jobs/a"
+[ "$(rc)" = 0 ] && grep -qE -- "--long .*--detach $T/jobs/a/run.log" "$T/st/hr-args" && grep -q -- "^--queue --json --long$" "$T/st/hr-args" \
+  && ! grep -qvE -- '--long' "$T/st/hr-args" && ok "--class long: the submit and every queue read carry --long" || bad "class long rc $(rc) [$(cat "$T/st/hr-args" 2>/dev/null | tr '\n' '|')]"
+reset; job a; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"
+run --prev none --class small "$T/jobs/a"
+[ "$(rc)" = 0 ] && grep -qE -- "--small .*--detach" "$T/st/hr-args" && grep -q -- "^--queue --json --small$" "$T/st/hr-args" \
+  && ok "--class small: the submit and the queue read carry --small" || bad "class small rc $(rc) [$(cat "$T/st/hr-args" 2>/dev/null | tr '\n' '|')]"
+reset; job a; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"
+run --prev none "$T/jobs/a"
+[ "$(rc)" = 0 ] && ! grep -qE -- '--(small|long)' "$T/st/hr-args" && grep -q -- "^--queue --json$" "$T/st/hr-args" \
+  && ok "no --class: heavy-run gets no class flag (the heavy class, as before)" || bad "default class [$(cat "$T/st/hr-args" 2>/dev/null | tr '\n' '|')]"
+reset; job a
+out2=$(bash "$S" --host h1 --lane lane-a --class gpu --prev none "$T/jobs/a" 2>&1); rc2=$?
+[ "$rc2" = 22 ] && [ "$(submits)" = 0 ] && ok "usage: a class outside heavy|small|long is 22" || bad "bad class rc $rc2"
+
+# 14. the host it runs on: no ssh to itself (it fails there on the host key; friction c692f83), the remote half runs here
+reset; job a; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"
+SERIAL_THIS_HOST=h1 run --prev none "$T/jobs/a"
+[ "$(rc)" = 0 ] && [ ! -e "$T/st/ssh.hosts" ] && [ "$(submits)" = 1 ] && grep -q "^STEP-DONE h1 $T/jobs/a 10001-4242 exit 0" "$T/out" \
+  && ok "this host: the step runs with no ssh at all" || bad "local rc $(rc) ssh $(cat "$T/st/ssh.hosts" 2>/dev/null | tr '\n' ' ') [$(out | tail -3)]"
+reset; job a; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"
+SERIAL_THIS_HOST=h1.lan run --prev none "$T/jobs/a"
+[ "$(rc)" = 0 ] && [ ! -e "$T/st/ssh.hosts" ] && ok "this host: a full name matches its short --host" || bad "local fqdn rc $(rc) ssh $(cat "$T/st/ssh.hosts" 2>/dev/null | tr '\n' ' ')"
+reset; job a; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"
+SERIAL_THIS_HOST=h2 run --prev none "$T/jobs/a"
+[ "$(rc)" = 0 ] && grep -qx h1 "$T/st/ssh.hosts" && ok "another host: still ssh (control)" || bad "remote control rc $(rc)"
+reset; job a; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"
+SERIAL_THIS_HOST=h1 SERIAL_SSH=ssh run --prev none "$T/jobs/a"
+[ "$(rc)" = 0 ] && grep -qx h1 "$T/st/ssh.hosts" && ok "this host with SERIAL_SSH set: the seam wins" || bad "seam rc $(rc)"
+
+# 15. a queue read that ssh itself failed names ssh's error, not a bare retry
+reset; job a; q 1 "$free_none_queued"; meter 1 "payload=0 load=0.5"; : > "$T/st/ssh-fail"
+SERIAL_THIS_HOST=h2 run --prev none "$T/jobs/a"
+[ "$(rc)" = 0 ] && grep -q "queue gave no reading (Host key verification failed.); retry" "$T/out" && [ "$(submits)" = 1 ] \
+  && ok "a failed queue read prints ssh's error line, then retries" || bad "ssh error [$(out | grep -m1 'no reading')]"
+
+# 16. a step killed in a wait leaves no child holding the lane's lock (12-27 09:18: an orphaned `sleep 120` of the slot wait
+#     held fd 9 and refused the next step with exit 7 for two minutes)
+reset; job a; job b
+held='{"free_slots":0,"slots":2,"holders":[{"slot":1,"who":"lane-a","since":"'$BEFORE'"},{"slot":2,"who":"lane-a","since":"'$BEFORE'"}],"queue":[]}'
+q 1 "$held"; meter 1 "payload=0 load=0.5"
+SERIAL_POLL_SLOT=30 bash "$S" --host h1 --lane lane-a --meter "$T/meter.sh" --prev none "$T/jobs/a" > "$T/out-a" 2>&1 & pa=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(n queue)" -ge 1 ] && break; sleep 0.3; done; sleep 0.5
+kill "$pa"; wait "$pa" 2>/dev/null
+q 1 "$free_none_queued"; rm -f "$T/st/queue.n"
+run --prev none "$T/jobs/b"
+[ "$(rc)" = 0 ] && ! grep -q "another step holds" "$T/out" && ok "a killed step's sleeping child does not hold the lock (the next step runs)" \
+  || bad "lock left behind: rc $(rc) [$(out | tail -1)]"
 
 echo "serial-submit: $pass passed, $fail failed"
 [ "$fail" = 0 ]
