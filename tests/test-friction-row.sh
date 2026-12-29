@@ -369,6 +369,15 @@ for rs in '' 'a;b' 'a|b' 'it only answered on 10.0.6.107'; do
 done
 bbase; printf '%s\n' '| 2026-11-18 | t9 | zed | open; closed: by design 2026-12-01; reopened: not closed after all 2026-12-02; due: 2026-12-21 lane-b |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
 run --count --by-lane; grep -q '"lane-b"' "$T/out" && ok "--by-lane counts a reopened row as open (its reason's words do not close it)" || bad "bylane reopened: [$(head -c 300 "$T/out")] err=[$(cat "$T/err")]"
+# reader's rows on #709 (12-29): the state is read from the Fix cell only, and --reopen takes any row the ledger counts
+# closed (a shipped row, "fixed", "merged"), as --by-lane reads it
+base; printf '%s\n' '| 2026-12-02 | t | it blocked; closed: by design 2026-11-30 | open 2026-12-01 |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run --count; c0=$(grep -o ' closed=[0-9]*' "$T/out"); run --closed "it blocked" 'really closed'; rc=$?
+[ "$c0" = " closed=0" ] && [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "a 'closed:' text in the What cell does not make the row closed (count 0, --closed takes it)" || bad "what-cell forge: count[$c0] rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+sbase; run --shipped "it blocked a read" abc1234; run --reopen "it blocked a read" 'it came back'; rc=$?
+[ "$rc" = 0 ] && grep -q 'fixed: abc1234 2026-12-01; reopened: it came back 2026-12-01 |' "$T/fx/file" && ok "--reopen takes a shipped row (its problem came back)" || bad "reopen shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+run --shipped "it blocked a read" def5678; run --reopen "it blocked a read" 'and again'; rc=$?
+[ "$rc" = 0 ] && grep -q 'fixed: def5678 2026-12-01; reopened: and again 2026-12-01 |' "$T/fx/file" && ok "--reopen after a reopen and a new fix: taken again" || bad "reopen re-shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
 
 # 17. every write goes through the host's write pacer (scripts/gh-paced.sh); reads do not
 rm -rf "$T/paced"; base; run "the tool" "it blocked a read" "open"; rc=$?
