@@ -75,3 +75,19 @@ An Oracle read of 1d8487f2 gave DO-NOT-MERGE, on three signal-path bugs:
 - Mutants, each red: no signal ignore; no `tmp=` init; disarmed before the reload; no reload in the trap; `reloaded` never set.
 - One survivor, equivalent: dropping the `placed=()` reset. Once restore starts, signals are ignored and restore is called at most once, so the reset is belt and braces.
 - gpu1's real ~/.config/systemd/user: no entry changed since 12-27 08:12 (`ls -la --time-style=full-iso`). The listing md5 is 24c9a021… before and after these runs; the earlier a07912a3… used a different listing form.
+
+## 12-29: the fourth read (drain-gpu1)
+
+An Oracle read of 859bbc65 gave MERGE-WITH-ROWS. It confirmed all three round-3 bugs fixed (each fix removed gives 43/1 on its own test) and found two rows:
+- **Test gap:** removing only one of the two signal ignores still passed. A second signal during a put-back that a failed step started, rather than a signal, was never tested.
+- **Backup can be lost** (older than round 4): restore did not check whether moving the old copy back worked. If that move failed (a full disk, say), the EXIT trap deleted the staging dir, which held the only old copy.
+
+**Fix:**
+- A new test sends a TERM during the put-back that follows a failed daemon-reload.
+- When an old copy cannot be moved back, restore says so, naming where the copy is kept, and the staging dir is not removed (`keep=1`). The EXIT trap removes it with `${stage:?}` otherwise.
+
+**Checks:**
+- Suite 44 → 46 rows: 46/0 at the head; 45/1 on 859bbc65 (the copy deleted, nothing named).
+- Mutants, each red: restore's own ignore removed; keep never set; the EXIT trap ignoring keep; the move's result unchecked; no `tmp=` init; `reloaded` never set.
+- One survivor: removing the handler's own ignore. restore ignores signals on its first line, so that leaves only the handler's single echo uncovered. Both ignores are kept as defence in depth.
+- gpu1's real ~/.config/systemd/user listing: md5 24c9a021… before and after.

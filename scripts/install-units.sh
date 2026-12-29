@@ -81,7 +81,8 @@ case "$verb" in
       bases+=("$b")
     done
     stage=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/install-units.XXXXXX") || { echo "install-units: no staging dir" >&2; exit 1; }
-    trap 'rm -rf "$stage"' EXIT
+    keep=0   # 1 once an old copy could not be moved back: the staging dir then holds the only copy and is not removed
+    trap '[ "$keep" = 1 ] || rm -rf -- "${stage:?}"' EXIT
     for b in "${bases[@]}"; do
       for ext in service timer; do
         f="$ROOT/systemd/$b.$ext"
@@ -122,7 +123,11 @@ case "$verb" in
       [ -z "$tmp" ] || rm -f -- "${tmp:?}"   # a temp file a signal caught before its move
       tmp=""
       for t in "${placed[@]}"; do
-        if [ -e "$stage/old/$t" ] || [ -L "$stage/old/$t" ]; then mv -fT -- "$stage/old/$t" "${UD:?}/$t"; else rm -f -- "${UD:?}/$t"; fi
+        if [ -e "$stage/old/$t" ] || [ -L "$stage/old/$t" ]; then
+          if ! mv -fT -- "$stage/old/$t" "${UD:?}/$t"; then   # Oracle r4 on #700: never delete the only old copy
+            keep=1; echo "install-units: could not put back $UD/$t: its old copy is kept at $stage/old/$t" >&2; continue
+          fi
+        else rm -f -- "${UD:?}/$t"; fi
         echo "restored $UD/$t" >&2
       done
       placed=()
