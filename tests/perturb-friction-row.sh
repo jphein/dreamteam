@@ -100,6 +100,7 @@ m "reason: without --dated"         '[ "$DRSET" -eq 0 ] || [ "$MODE" = dated ] |
 m "reason: count misses the mark"   "[A-Za-z][A-Za-z0-9._-]*( \\([^;|()]+\\))?(; | \\|\$)'" "[A-Za-z][A-Za-z0-9._-]*(; | \\|\$)'"
 m "reason: the owner unread"        '[A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(;|$)/) {' '[A-Za-z][A-Za-z0-9._-]*(;|$)/) {'
 m "reason: a reasoned mark kept on a re-date" '[A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?$/) { if (put) continue' '[A-Za-z][A-Za-z0-9._-]*$/) { if (put) continue'
+m "reason: not scanned"             'scrub_check "$W/reason" "the --reason"' ':'
 m "count: closed not counted"       'grep -qE "$CLOSED" && closed=' 'false && closed='
 m "count: the new fields first"     'echo "shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows dated=$dated closed=$closed"' 'echo "dated=$dated closed=$closed shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows"'
 m "by commit: a marked row is lost" '$0 == a || index($0, p) == 1' '$0 == a'
