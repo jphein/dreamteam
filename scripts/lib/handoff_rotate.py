@@ -583,7 +583,34 @@ def measure():
     return 0
 
 
+def own():
+    """compact-guard.sh's line 5 (dt#849 Oracle r1 F1, ORD-W3-1308): '<mtime> <path>' NUL-terminated for each HANDOFF listed
+    for the ONE lane whose registry record holds the payload's session id, that is a regular file (lstat: a symlink is not
+    named). Nothing for any other session, an unusable config or registry. Always 0; read-only."""
+    try:
+        payload = json.loads(sys.stdin.read(1 << 20) or "{}")
+        sid = payload.get("session_id") if isinstance(payload, dict) else None
+        if not isinstance(sid, str) or not RX_SID.fullmatch(sid):
+            return 0
+        _enabled, _lines, _kb, lanes = section()
+        if not lanes:
+            return 0
+        lane, _why = lane_for_session(sid)
+        for p in lanes.get(lane, []) if lane else []:
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                sys.stdout.write(f"{st.st_mtime:.6f} {p}\0")
+    except Exception:
+        pass
+    return 0
+
+
 def main(argv):
+    if argv == ["own"]:
+        return own()
     if argv == ["hook"]:
         try:
             hook()
@@ -592,7 +619,7 @@ def main(argv):
         return 0
     if argv == ["measure"]:
         return measure()
-    print("usage: handoff_rotate.py hook | measure", file=sys.stderr)
+    print("usage: handoff_rotate.py hook | measure | own", file=sys.stderr)
     return 22
 
 

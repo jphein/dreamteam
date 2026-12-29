@@ -11,7 +11,10 @@ compact_boundary went from 272554 to 17677 tokens). Two lanes were taken for emp
   (`"model":"<synthetic>"`, `isApiErrorMessage`) is not a turn. Lines are parsed as JSON (`fromjson?`), so boundary text escaped
   inside a message is not a boundary and a half-written last line is skipped.
 - `scripts/compact-guard.sh` (`checklist`): line 5, "In your first turn, before any other step, read the newest HANDOFF (below) and
-  state your next step from it.", with the newest HANDOFF*.md in a fenced block (the snapshot when there is none). The search
+  state your next step from it.", naming the session's OWN lane's newest HANDOFF only: from its `DREAMTEAM_LANE_SCRATCH` dirs, else
+  the files `.handoffRotation.lanes` lists for the lane whose registry record holds the payload's session id
+  (`scripts/lib/handoff_rotate.py own`), else the snapshot. Never the project's shared scratch: its newest HANDOFF can be another
+  lane's (Oracle r1 F1, comment 8199812824; ORD-W3-1300, ORD-W3-1308). Line 4 still lists the newest HANDOFFs of all the dirs. The search
   covers `<top>/scratch` and each absolute existing dir in `DREAMTEAM_LANE_SCRATCH` (':'-separated); `find -H` follows a scratch
   dir that is a symlink (a lane host's NFS scratch); rotation archives (`*-archive-*`, written at PreCompact) are left out; each
   path is named once. SessionStart says "do these five".
@@ -28,7 +31,12 @@ compact_boundary went from 272554 to 17677 tokens). Two lanes were taken for emp
   project's scratch names each file once; relative, missing and empty entries skipped; a symlinked scratch is searched; no
   HANDOFF anywhere names the snapshot; the PostCompact message carries line 5 too.
 
+- r1 rows (F1): lane B's newer HANDOFF in the shared scratch is never lane A's line 5; no lane known names the snapshot; the
+  registry record and its listed HANDOFFs (a missing one skipped); a session on no record gets the snapshot; the lane scratch before
+  the registry; PostCompact too. `tests/test-handoff-rotate.sh` is unchanged and green (143) with the new `own` verb.
+
 **Red first:** at 30f23f29's scripts, test-statusline 6 of 36 FAIL, test-compaction-stamp 18 of 111 FAIL; green 36/36 and 111/111.
+r1: at ec34f63f's scripts, test-compaction-stamp 8 of 118 FAIL (16472da3); green 118/118.
 
 **Mutants** (`tests` by hand on familiar, a fresh copy per mutant): synthetic counted as a turn; awk stops at a synthetic line;
 postTokens ignored; awaiting never shown; boundary matched by text; a half line fatal; turns never counted (awk stop and jq check
