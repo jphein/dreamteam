@@ -196,6 +196,10 @@ case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
 # why gh refused, for the refusal line: its first stderr line, control characters turned to spaces, at most 200 chars (friction
 # L844, Flow c55f3ece: a rate limit, a 404 and a bad token all read "cannot read the file list"). Still fail closed.
+# Both temp files (this one and the merge answer's below) go on every exit, a refusal included: the head-moved
+# refusal after the big-PR file list once exited with this one still on disk, one per run (Flow 93fd8b97).
+lerr_f=""; merr_f=""
+trap '[ -z "$lerr_f" ] || rm -f -- "$lerr_f"; [ -z "$merr_f" ] || rm -f -- "$merr_f"' EXIT
 lerr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the file list read (fails closed)" >&2; exit 3; }
 lerr() { local w; w=$(head -n 1 "$lerr_f" 2>/dev/null | tr -c '[:print:]' ' ' | cut -c1-200 | sed 's/ *$//'); rm -f "$lerr_f"; [ -n "${w// /}" ] && printf ': %s' "$w"; return 0; }
 if [ "$nchanged" -le 300 ]; then

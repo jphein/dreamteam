@@ -81,6 +81,9 @@ M = {
  "M57 an output style counts as a document": (G, '|commands|output-styles)/', '|commands)/'),
  "M58 a rename's old name not judged":     (G, ', (.previous_filename // empty | \\"gone \\" + @json)) else', ') else'),
  "M59 any directory name above docs/":     (G, '|^([A-Za-z0-9._ -]+/)*docs/', '|^(.*/)?docs/'),
+ # Flow 93fd8b97: the temp files go on every exit
+ "M60 the temp-file trap dropped":         (G, 'trap \'[ -z "$lerr_f" ] || rm -f -- "$lerr_f"; [ -z "$merr_f" ] || rm -f -- "$merr_f"\' EXIT\n', ''),
+ "M61 the trap keeps the file list's file": (G, 'trap \'[ -z "$lerr_f" ] || rm -f -- "$lerr_f"; ', 'trap \''),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
