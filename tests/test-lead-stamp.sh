@@ -32,7 +32,9 @@ cat > "$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # stub: gh api [-X POST] <path> [-F body=@file]
 [ "$1" = api ] || exit 9; shift
-if [ "$1" = -X ]; then shift 2; f="${3#body=@}"; cp -- "$f" "$FAKE_GH/posted.md"; if [ -f "$FAKE_GH/postresp" ]; then cat "$FAKE_GH/postresp"; else echo '{"id": 9000000001}'; fi; exit 0; fi
+if [ "$1" = -X ]; then shift 2; f="${3#body=@}"
+  [ -f "$FAKE_GH/postsleep" ] && { cp -- "$f" "$FAKE_GH/inflight"; f="$FAKE_GH/inflight"; : > "$FAKE_GH/poststarted"; sleep 8; }   # gh has read the body; the POST is still in flight at the time limit
+  cp -- "$f" "$FAKE_GH/posted.md"; if [ -f "$FAKE_GH/postresp" ]; then cat "$FAKE_GH/postresp"; else echo '{"id": 9000000001}'; fi; exit 0; fi
 case "$1" in
   # pr.next.json / rounds.next: what the SECOND read sees (a head or a round that moved while the signer worked)
   repos/o/r/pulls/7) cat "$FAKE_GH/pr.json"; if [ -f "$FAKE_GH/pr.next.json" ]; then mv "$FAKE_GH/pr.next.json" "$FAKE_GH/pr.json"; fi ;;
@@ -580,6 +582,17 @@ printf '#!/usr/bin/env bash\necho "pacer: no token" >&2; exit 75\n' > "$T/refusi
 reset; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
 rc=$(run_ls_at "$T/refusing/lead-stamp" o/r#7 --mail lane@hostb); ok "a pacer that does not take its token: exit 5, nothing posted (rc $rc)" \
   '[ "$rc" = 5 ] && [ ! -e "$T/gh/posted.md" ]'
+
+# the time limit stops the whole pacer, gh included: a POST in flight cannot land after the signer has given up
+mkdir -p "$T/short"; ln -s "$ROOT/scripts/gh-paced.sh" "$T/short/gh-paced.sh"
+sed -E 's/^WRITE_TIMEOUT = .*/WRITE_TIMEOUT = 4/; s/timeout=1800 if write/timeout=4 if write/' "$LS" > "$T/short/lead-stamp"
+reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+: > "$T/gh/postsleep"; rm -f -- "$T/gh/poststarted"
+rc=$(run_ls_at "$T/short/lead-stamp" o/r#7 --mail lane@hostb); sleep 9; rm -f -- "$T/gh/postsleep"
+ok "a POST in flight at the time limit is stopped, not left to post later (rc $rc)" \
+  '[ "$rc" = 5 ] && [ -e "$T/gh/poststarted" ] && [ ! -e "$T/gh/posted.md" ]'
+ok "the refusal says the comment may be there and to look first" 'grep -q "may have been posted: look at the PR" "$T/err"'
+ok "the pacer's capture files are gone after the stop" '[ -d "$T/paced" ] && [ -z "$(ls -A "$T/paced" | grep -E "^\.(out|err)\.")" ]'
 
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
