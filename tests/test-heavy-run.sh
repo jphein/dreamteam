@@ -1499,6 +1499,11 @@ out=$(HEAVY_RUN_LOCK="$L23" bash "$S" --queue 2>&1)
 lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-a --reason "another" 2> "$T/e23n2"; rc=$?
 [ $rc -eq 75 ] && grep -q 'who=q-c ' "$L23.next" && grep -q 'q-c' "$T/e23n2" \
   && ok "23 a second mark while the first waits: 75, names the first, the mark unchanged" || bad "23 second mark: rc $rc $(cat "$T/e23n2")"
+# 23cc. the lead marks from inside a Claude Code session: a mark is never capped (the capped re-run carries no --next, so
+# it printed the usage text and marked nothing, as --queue did: friction 214a367)
+lead23 env CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 HEAVY_RUN_LOCK="$L23" bash "$S" --next q-a --reason "another" 2> "$T/e23cc"; rc=$?
+[ $rc -eq 75 ] && grep -q 'q-c' "$T/e23cc" && ! grep -q 'limited to' "$T/e23cc" && ! grep -q '^usage:' "$T/e23cc" \
+  && ok "23cc --next inside a session: never capped, reaches the mark (75, names the first)" || bad "23cc --next in a session: rc $rc $(head -c 300 "$T/e23cc")"
 [ "$(wc -l < "$L23.next.log" 2>/dev/null)" = 1 ] && grep -qE '^at=20[^ ]+ by=[^ ]+ host=[^ ]+ class=heavy ticket=[0-9]{20}\.[0-9]+\.[0-9]+ who=q-c reason=deploy gate$' "$L23.next.log" \
   && ok "23 the mark is one log line: at, by, host, class, ticket, who, reason" || bad "23 log: $(cat "$L23.next.log" 2>&1)"
 waitfor "grep -q 'next: q-c (deploy gate)' '$T/e23-q-a'" && ok "23 a waiter's still-waiting line shows the mark" || bad "23 waiter line: $(cat "$T/e23-q-a")"
