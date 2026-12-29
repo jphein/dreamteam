@@ -1402,6 +1402,12 @@ FP23=lanes:0.0 lead23 env HEAVY_RUN_SSH="$T/lead23/ssh" bash "$S" --next f-a --r
 lead23 env HEAVY_RUN_SSH="$T/lead23/ssh" bash "$S" --next f-a --reason "far gate" --host gate-x --small 2>/dev/null; rc=$?
 [ $rc -eq 0 ] && grep -q -- ' gate-x bash .* --next f-a --reason far\\ gate --lead-checked [^ ]* --small$' "$T/ssh23.log" 2>/dev/null \
   && ok "23h the lead's --next --host: one ssh to the host, its copy told --next, the reason, --lead-checked and the class" || bad "23h forward: rc $rc $(cat "$T/ssh23.log" 2>/dev/null)"
+# 23h2. the same forward from a host that is itself a gate host (gpu1, 12-28: rc 22): a mark runs nothing here, so the
+# rule that --small never runs on a gate host does not refuse it
+rm -f "$T/ssh23.log"
+lead23 env HEAVY_RUN_SSH="$T/lead23/ssh" HEAVY_RUN_HOSTS="$(hostname -s) gate-x" HEAVY_RUN_LANE_HOSTS="" bash "$S" --next f-a --reason "far gate" --host gate-x --small 2> "$T/e23h2"; rc=$?
+[ $rc -eq 0 ] && grep -q -- ' gate-x bash .* --next f-a --reason far\\ gate --lead-checked [^ ]* --small$' "$T/ssh23.log" 2>/dev/null \
+  && ok "23h2 --next --host --small from a gate host: forwarded, not refused" || bad "23h2 forward from a gate host: rc $rc $(cat "$T/e23h2" "$T/ssh23.log" 2>/dev/null)"
 L23f="$T/lock23f"; Q23="$L23f.queue"
 HEAVY_RUN_LOCK="$L23f" bash "$S" --wait 60 --who h23f -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23f" 2>/dev/null & BG=$!
 waitfor "[ -s '$L23f.holder' ]" || bad "23h: holder never appeared"
@@ -1413,6 +1419,23 @@ env -u TMUX_PANE SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22" HEAVY_RUN_LOCK="$
 [ $rc -eq 0 ] && grep -q ' by=lead@lh ' "$L23f.next" 2>/dev/null && grep -q ' by=lead@lh host=.* who=f-a reason=far gate$' "$L23f.next.log" 2>/dev/null \
   && ok "23h the far copy over ssh writes the mark, by the lead's host" || bad "23h far mark: rc $rc $(cat "$L23f.next" "$L23f.next.log" 2>&1)"
 touch "$T/rel23f"; wait $BG; BG=""; wait "${P23[@]}" 2>/dev/null
+# 23p. the mark promotes its ticket past an older waiter that does not take the slot (a live ticket that never looks: here
+# a planted one on a sleeping pid). The marked waiter's own ticket is gone once it holds the slot, so the check after the
+# take must not read "no live mark, one waiter ahead" and give the slot back (gpu1 12-28: "23 order: q-a q-b q-c").
+L23p="$T/lock23p"; Q23="$L23p.queue"; O23p="$T/order23p"; rm -f "$O23p"
+HEAVY_RUN_LOCK="$L23p" bash "$S" --wait 60 --who h23p -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23p" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23p.holder' ]" || bad "23p: holder never appeared"
+sleep 120 & SP23=$!
+waitfor "[ -r /proc/$SP23/stat ]"
+mkdir -p "$Q23"; printf 'who=stuck class=heavy since=2026-12-28T00:00:00-0800\n' > "$Q23/00000000000000000001.$SP23.$(pst $SP23)"
+HEAVY_RUN_LOCK="$L23p" bash "$S" --wait 25 --who p-c -- sh -c 'echo p-c >> "$0"' "$O23p" 2> "$T/e23p" & P23=($!)
+waitfor "q23 p-c" || bad "23p: p-c never queued"
+lead23 env HEAVY_RUN_LOCK="$L23p" bash "$S" --next p-c --reason "past a stuck one" >/dev/null 2>&1 || bad "23p: the mark was not made"
+touch "$T/rel23p"; wait $BG; BG=""
+wait "${P23[@]}"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$O23p" 2>/dev/null)" = "p-c" ] && ok "23p the marked ticket runs past an older waiter that never takes the slot" \
+  || bad "23p marked ticket held: rc $rc $(tr '\n' ' ' < "$T/e23p")"
+kill $SP23 2>/dev/null; wait $SP23 2>/dev/null; rm -f "$Q23"/00000000000000000001.*
 # 23r. the one-mark check, the log line and the mark are one step under LOCK.next.lock (Oracle R2): while another holds
 # that lock, --next writes nothing; once it is let go, the mark lands. A reason holding " by=x at=y reason=z" shifts
 # neither the who nor the reason that --queue shows (N1).
