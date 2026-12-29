@@ -524,8 +524,9 @@ CLOSED_MARK = re.compile(r"closed: .+ \d{4}-\d{2}-\d{2}\s*")
 
 
 MARK_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*$")
-STILL_OPEN = re.compile(r"\W*STILL OPEN\b")
-FIX_UNDONE = re.compile(r"\b(not|never|still|again|fail\w*|broken|regress\w*|reopen\w*|came back)\b", re.I)   # words after a fixed mark that undo it
+FIX_UNDONE = re.compile(r"\b(did ?n[o']t|does ?n[o']t|do ?n[o']t) (fix|work|help)|\bnot (fixed|resolved|working)\b"
+                        r"|\bstill (fail\w*|broken|open|red|happen\w*)\b|\bcame back\b|\bregress(ed|ion)\b|\breopen(ed|s)?\b", re.I)
+# phrases that say a fix did not hold (Oracle r2 on #711: "no longer fails" is a fix, so words alone are not enough)
 
 
 def _mark_date_ok(d):
@@ -540,14 +541,13 @@ def _mark_date_ok(d):
 def final_mark(fix):
     """True when the cell carries a closed or fixed mark with no reopened mark after it (the last one wins). The mark is
     the ruling: what the cell said before it, and the words of a closed reason, do not reopen the row. Not a mark
-    (Oracle rows on #711, 12-29, each a hand edit friction-row.sh never writes): one inside a quote that the cell
-    opened before it; one dated later than tomorrow; a fixed mark whose own part goes on to name unfinished work. A
-    later part that begins STILL OPEN (the ledger's re-verification line) reopens the row, as reopened: does."""
+    (Oracle rows on #711, 12-29, each a hand edit friction-row.sh never writes): one dated later than tomorrow; a
+    fixed mark whose own part goes on to say the fix did not hold. A later part that says the fix did not hold
+    (FIX_UNDONE, which takes the ledger's STILL OPEN re-verification line too) reopens the row, as reopened: does. Quotes are not judged: the
+    ledger quotes freely before real marks (r2: line 282 has 7)."""
     final = False
     parts = fix.split("; ")
     for i, part in enumerate(parts[1:], 1):
-        if "; ".join(parts[:i]).count('"') % 2:   # inside a quote the cell opened before this part
-            continue
         m = FIXED_MARK.match(part)
         if m:
             if _mark_date_ok(part[m.end() - 10:m.end()]) and not FIX_UNDONE.search(part[m.end():]):
@@ -555,7 +555,7 @@ def final_mark(fix):
         elif CLOSED_MARK.fullmatch(part):
             if _mark_date_ok(MARK_DATE.search(part).group(1)):
                 final = True
-        elif part.startswith("reopened: ") or STILL_OPEN.match(part):
+        elif part.startswith("reopened: ") or FIX_UNDONE.search(part):
             final = False
     return final
 
