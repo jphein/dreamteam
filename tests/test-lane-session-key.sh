@@ -19,6 +19,10 @@ RS="lsk$$"
 TX=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/lsk.XXXXXX") || { rm -rf "${T:?}"; exit 1; }
 rtm() { env -u TMUX -u ANTHROPIC_API_KEY TMUX_TMPDIR="$TX" tmux -L "$RS" -f /dev/null "$@"; }
 trap 'rtm kill-server >/dev/null 2>&1; rm -rf "${T:?}" "${TX:?}"' EXIT
+# launch() asks raven whether the lane is a raven agent (#758); this suite is about the key, not that lookup, so the
+# host's raven never answers here: with it on PATH, "alpha is no raven agent" landed on stderr (758 gate, gpu0).
+# A missing LANE_RAVEN keeps the export and says nothing; test-lane-registry covers the lookup itself.
+export LANE_RAVEN="$T/no-raven"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }

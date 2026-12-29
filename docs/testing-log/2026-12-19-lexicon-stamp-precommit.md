@@ -72,3 +72,15 @@ given a root.
     literal paths: no glob or `~` expansion, and a path holding a space cannot be named (section 12, and the header);
   - mutants, all caught: the worktree check dropped (5 failed), the unquoted loop back (1), roots not a scope (3), the
     start dir not a scope (1), the scope prefix without its trailing slash (1: a sibling `lane-main` beside `lane`).
+
+## 2026-12-29: main merged in (drain-gpu1, finish register)
+
+- Main merged at d365797e. One textual conflict, in `tests/test-pr-merge-stamp.sh`:
+  - the fake-tool setup now keeps main's local-gate-status poster (`$t/lgs`) and this PR's `${REPO-o/r}` in `run()`;
+  - at the end, this PR's lexicon rows come first, then main's `--gated-sha` rows (Flow 343a0ea8).
+  - Result: pr-merge-stamp all ok.
+- Section 9 went red on the merge: main has four new suites that reach `launch()` without the export:
+  `perturb-lane-model.sh`, `test-lane-launch-diff-panel.sh`, `test-model-default-check.sh` and `test-perturb-lane-timeout.sh`.
+  Each now carries the export line. test-lane-lexicon-hook went from 42/1 to 43/0.
+- The hooks dir of gpu1's one real lexicon clone (`~/Projects/lexicon.realm.watch`: 14 entries, no link) was read before
+  and after the lane suites ran outside `tests/run.sh`, and it was unchanged.

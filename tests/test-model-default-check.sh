@@ -3,6 +3,7 @@
 # home per host, a fake ssh (DREAMTEAM_MODEL_DEFAULT_SSH) that runs the probe with that host's fixture as HOME, a
 # private checks dir, no network. The fixture tree is hashed around every run: the check only reads.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 S="${MODELDEFAULT_SCRIPT:-$ROOT/scripts/model-default-check.sh}"
 TMP="$(mktemp -d)"; trap 'chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
@@ -116,6 +117,7 @@ reset; out=$(run DREAMTEAM_MODEL_DEFAULT_HOSTS=" ")
 
 # 10 the constant and its source; the default ssh command
 grep -qx 'EXPECTED_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"' "$S" && ok "one constant, claude-opus-5-5, citing MODEL-POLICY.md" || bad "constant"
+grep -qx 'LANE_DEFAULT_MODEL="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"' "$ROOT/scripts/lib/lane-launch-lib.sh" && ok "the lane launch passes the same default" || bad "LANE_DEFAULT_MODEL differs"
 grep -q '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" && grep -A4 '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" | grep -q '`claude-opus-5-5`' \
   && ok "MODEL-POLICY.md names claude-opus-5-5 as the fleet default" || bad "policy source"
 grep -q 'ssh -o BatchMode=yes -o ConnectTimeout=5' "$S" && ok "the default ssh is BatchMode with a short ConnectTimeout" || bad "ssh default"

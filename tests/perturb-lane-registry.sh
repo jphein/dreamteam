@@ -10,11 +10,21 @@ export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lanes.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
-red=0; notred=0; na=0
+red=0; notred=0; na=0; to=0
 copy() { rm -rf "$T/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$R/systemd" "$R/docs" "$R/hooks" "$R/skills" "$R/config.json" "$T/root/" || exit 2; }
-# the suites a mutation must turn red: the registry suite, and the --only reasons (Flow f6601a3e)
-suites() { timeout 300 bash "$T/root/tests/test-lane-registry.sh" >/dev/null 2>&1 &&
-           timeout 120 bash "$T/root/tests/test-lane-relaunch-parked-unregistered.sh" >/dev/null 2>&1; }
+# the suites a mutation must turn red: the registry suite, and the --only reasons (Flow f6601a3e). PR 758 r2 row: each
+# suite's timeout is three times the control's own time for it, never under its floor (300 s and 120 s, or
+# PERTURB_SUITE_MIN_S for both), since at load ~60 the registry suite alone took 407 s. A suite that times out is no
+# verdict: st=2 (TIMED OUT), counted apart, and the harness fails. st: 0 green, 1 red, 2 timed out.
+T1=${PERTURB_CONTROL_MAX_S:-3600}; T2=$T1
+one() { timeout -k 5 "$1" bash "$T/root/tests/$2" >/dev/null 2>&1; }
+suites() {
+  local rc
+  one "$T1" test-lane-registry.sh; rc=$?
+  case $rc in 0) ;; 124|137) st=2; return ;; *) st=1; return ;; esac
+  one "$T2" test-lane-relaunch-parked-unregistered.sh; rc=$?
+  case $rc in 0) st=0 ;; 124|137) st=2 ;; *) st=1 ;; esac
+}
 m() {   # m <label> <file under the root> <old> <new>      (ONLY=<regex> runs just the labels that match)
   [ -z "${ONLY:-}" ] || [[ "$1" =~ $ONLY ]] || return 0
   copy
@@ -25,10 +35,20 @@ if t.count(o) != 1: sys.exit(3)
 open(p, "w", encoding="utf-8").write(t.replace(o, os.environ["NEW"]))
 P
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
-  if suites; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
+  suites
+  case $st in
+    0) echo "$1: STILL GREEN"; notred=$((notred+1)) ;;
+    2) echo "$1: TIMED OUT (no verdict; the limits are ${T1} s and ${T2} s)"; to=$((to+1)) ;;
+    *) echo "$1: red"; red=$((red+1)) ;;
+  esac
 }
-copy; suites || { echo "control: the suites are RED on the unmutated copy"; exit 2; }
-echo "control: the suites are green on the unmutated copy"
+copy
+s0=$SECONDS; one "$T1" test-lane-registry.sh; c1=$?; d1=$((SECONDS - s0))
+s0=$SECONDS; one "$T2" test-lane-relaunch-parked-unregistered.sh; c2=$?; d2=$((SECONDS - s0))
+[ "$c1" -eq 0 ] && [ "$c2" -eq 0 ] || { echo "control: the suites are RED on the unmutated copy (rc $c1 and $c2)"; exit 2; }
+T1=$((3 * d1)); [ "$T1" -ge "${PERTURB_SUITE_MIN_S:-300}" ] || T1=${PERTURB_SUITE_MIN_S:-300}
+T2=$((3 * d2)); [ "$T2" -ge "${PERTURB_SUITE_MIN_S:-120}" ] || T2=${PERTURB_SUITE_MIN_S:-120}
+echo "control: the suites are green on the unmutated copy (${d1} s and ${d2} s; each mutant gets ${T1} s and ${T2} s)"
 G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py; P=scripts/lib/runlog_append.py
 # the registry
 m "the exe is never read (any pid is a Claude)"  $G '  x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1' '  x=/a/claude'
@@ -88,9 +108,10 @@ m "hook: an unreadable command line is interactive" $G '  [ -r "$f" ] || { echo 
 m "hook: no Claude above the hook is interactive" $G '  [ "$n" -ge 1 ] || { echo unknown; return; }' '  [ "$n" -ge 1 ] || { echo interactive; return; }'
 m "hook: a session in another pane always writes" $G '      if [ -n "$R_pane" ] && [ "$R_pane" != "$pane" ] && pane_live "$R_pane"; then' '      if false; then'
 m "hook: a lane that moved panes is never taken" $G '      if [ -n "$R_pane" ] && [ "$R_pane" != "$pane" ] && pane_live "$R_pane"; then' '      if [ -n "$R_pane" ] && [ "$R_pane" != "$pane" ]; then'
-m "hook: the recorded pane is asked by a prefix name" $G 'display -p -t "=$1" '"'"'#{pane_pid}'"'"'' 'display -p -t "$1" '"'"'#{pane_pid}'"'"''
-m "hook: a shell keeps the recorded pane"         $G '  under "$pp" interactive' '  return 0'
-m "hook: a headless run keeps the recorded pane" $G '  under "$pp" interactive' '  under "$pp"'
+m "hook: the recorded pane is asked by a prefix name" $G 'display -p -t "=$1" '"'"'#{session_name}' 'display -p -t "$1" '"'"'#{session_name}'
+m "hook: a shell keeps the recorded pane"         $G '  under "${BASH_REMATCH[2]}" interactive' '  return 0'
+m "hook: a headless run keeps the recorded pane" $G '  under "${BASH_REMATCH[2]}" interactive' '  under "${BASH_REMATCH[2]}"'
+m "hook: the pane tmux answers is not the one asked" $G ' && [ "${BASH_REMATCH[1]}" = "$1" ] || return 1' ' || return 1'
 m "hook: a resume without a transcript takes the payload" $G '    0) [ "$4" = startup ] || {' '    0) true || {'
 m "hook: a new session's payload cwd is taken unchecked" $G '       [ -n "$2" ] && [ "$3" = "$PROJECTS/$key/$1.jsonl" ] || {' '       [ -n "$2" ] || {'
 m "hook: a new session is never recorded"        $G '       SD_CWD=$2 ;;' '       SD_WHY="x"; return 1 ;;'
@@ -99,7 +120,23 @@ m "hook: runs outside tmux"                      $G '      [ -n "${TMUX_PANE:-}"
 m "hook: the session id is not checked"          $G '      [[ "$sid" =~ $RX_SID ]] || exit 0' '      :'
 m "hook: the model is not taken"                 $G 'R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid; [ -z "$model" ] || R_model=$model' 'R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid'
 # alive and the check
-m "alive: a session name is enough"              $G '  under "$pids"' '  return 0'
+m "alive: a session name is enough"              $G '  [ -n "${pids// /}" ] || return 1
+  under "$pids"' '  [ -n "${pids// /}" ] || return 1
+  return 0'
+# alive by the record's session id (round 1 on PR 695)
+m "alive: any interactive Claude in a pane is the lane" $G '    [ "$#" -lt 3 ] || { sid_of "$p" && [ "$SID_OF" = "$3" ]; } || continue' '    :'
+m "alive: any session id counts"                 $G '{ sid_of "$p" && [ "$SID_OF" = "$3" ]; }' '{ sid_of "$p"; }'
+m "alive: procStart is not compared"             $G '  [ "${fld[19]:-}" = "$pst" ] || return 1' '  :'
+m "alive: a symlinked sessions file is read"     $G '  SID_OF=""
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1' '  SID_OF=""
+  [ -f "$f" ] || return 1'
+m "alive: a sessions file is read line by line"  $G 'timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/session_meta.py" "$1" 2>/dev/null)' 'timeout --kill-after=1 3 python3 -I -c "import json,sys; d=json.loads(sys.stdin.readline()); print(d[\"pid\"],d[\"sessionId\"],d[\"cwd\"],d[\"procStart\"])" 2>/dev/null)'
+m "alive: a headless run counts by its sessions file" $G '    under "$pids" interactive "$R_sid" && return 0' '    under "$pids" "" "$R_sid" && return 0'
+m "alive: another host's record is answered"     $G ' && [ "$R_host" = "$HOST" ]; then     # another host' '; then     # another host'
+m "alive: a refused record answers"              $G '  if [ "$LR_TRUSTED" = 1 ] && read_record "$1" 2>/dev/null && [' '  if [ "$LR_TRUSTED" = 1 ] && { read_record "$1" 2>/dev/null; true; } && ['
+m "alive: the trust flag is not looked at"       $G '  if [ "$LR_TRUSTED" = 1 ] && read_record' '  if read_record'
+m "alive: an untrusted dir is read"              $G '  alive) ! trust_dir 2>/dev/null || LR_TRUSTED=1 ;;' '  alive) LR_TRUSTED=1 ;;'
+m "alive: the trust flag comes from the environment" $G 'LR_TRUSTED=0                     # set to 1' ': "${LR_TRUSTED:=0}"                     # set to 1'
 m "alive: any claude on the host counts"         $G 'if (c in root) { print pid[i]; break } c = par[c] }' 'print pid[i]; break }'
 m "alive: a name that starts with claude counts" $G '[[ "$x" =~ ^/.*/claude$ ]]' '[[ "$x" =~ ^/.*/claude ]]'
 m "check: parked lanes count as down"            $G '      if is_parked "$n"; then parked=$((parked + 1)); continue; fi' ':'
@@ -133,7 +170,7 @@ m "relaunch: a brief of two lines is typed"      $L 'case "$BRIEF" in *$'"'"'\n'
 m "the hook is wired to every event"             hooks/hooks.json '"matcher": "startup|resume",' '"matcher": "startup|resume|clear",'
 # round 1 of the review (PR 337)
 TP=scripts/lib/trusted_path.py; U=systemd/dreamteam-lane-relaunch.service
-m "trust: readers do not ask about the dir"      $G '  *) trust_dir || exit 1 ;;' '  *) : ;;'
+m "trust: readers do not ask about the dir"      $G '  *) trust_dir || exit 1; LR_TRUSTED=1 ;;' '  *) LR_TRUSTED=1 ;;'
 # not a mutant: "record does not ask about the dir at its start" is EQUIVALENT (write_record asks again before it
 # writes, and that second question is what the writable-ancestor and symlink tests reach); dropped, named on the PR
 m "trust: the relaunch does not ask"             $L 'why=$(bash "$REG" trust 2>&1) || fail "${why#lane-registry: }"' 'mkdir -p -- "$DIR"'
@@ -212,7 +249,9 @@ m "crons: boot reads the --only setting"       $L '[ -z "$ONLY" ] || [[ "$REARM_
 m "crons: an empty dump is enough"             $L '[ -O "$f" ] && [ -s "$f" ] || continue' '[ -O "$f" ] || continue'
 m "crons: a symlinked dump is read"            $L '[ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ]' '[ -f "$f" ] && [ -O "$f" ]'
 m "crons: the brief does not re-arm"           $L '    BRIEF="$BRIEF0 Re-arm your session crons from $dump now, then CronList to confirm."' '    :'
-m "crons: the boot path needs a dump too"      $L '  if [ -n "$ONLY" ]; then' '  if true; then'
+m "crons: the boot path needs a dump too"      $L '  if [ -n "$ONLY" ]; then
+    if ! dump=$(rearm_dump' '  if true; then
+    if ! dump=$(rearm_dump'
 m "crons: the max age is not checked"          $L '[ -z "$ONLY" ] || [[ "$REARM_MAX_S" =~ ^[0-9]+$ ]] ||' 'true ||'
 m "pane: tmux is not asked for the pane id"      $LB "new-session -d -P -F '#{pane_id}' -s" "new-session -d -s"
 m "brief: an unknown screen reads as taken"      $LB '  [ "$r" = 0 ] || return 3                              # no input box to read' '  :                              # no input box to read'
@@ -259,4 +298,16 @@ m "as-if-down: an unknown --only is no lane at all" $L 'if [ "$n" -eq 0 ] && [ -
 m "the boot unit is not wanted at boot"          systemd/dreamteam-lane-relaunch.service 'WantedBy=default.target' 'WantedBy=timers.target'
 # a tab in a cwd would split a `list` line, which srv-wt-stale reads as six tab-separated fields (xreview #602 r6)
 m "a tab is a cwd character"                     $G "RX_CWD='^/[A-Za-z0-9_./ +@-]*\$'" "RX_CWD='^/[A-Za-z0-9_./ "$'\t'"+@-]*\$'"
-echo "perturb-lane-registry: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
+# friction 207c3ea: AGENT_MAIL_FROM only for a name raven does not refuse (ONLY='^mail-from' runs these); #758 r1: only
+# raven where --json's own "<name> is not a raven agent" answer drops it, never a bare exit 22
+m "mail-from: an unknown name is still exported"  $LB '    mf=""' '    :'
+m "mail-from: raven is never asked"               $LB '  if command -v "$r" >/dev/null 2>&1; then wout=$(timeout -k 2 10 "$r" where --json "$1" 2>/dev/null 9>&-) || wrc=$?; fi' '  :'
+m "mail-from: raven is asked without --json"      $LB 'where --json "$1" 2>/dev/null' 'where "$1" 2>/dev/null'
+m "mail-from: any exit 22 drops the name"         $LB '  if [ "$wrc" = 22 ] && [[ $wout' '  if [ "$wrc" = 22 ] || [[ $wout'
+m "mail-from: an envelope naming any agent drops" $LB '"\"error\":\"$1 is not a raven agent\""' '"\"error\":\""*" is not a raven agent\""'
+m "mail-from: the drop is not said"               $LB '    echo "lane-launch-lib: lane $1 is no raven agent: AGENT_MAIL_FROM left unset (send with raven --as <a registered agent>)" >&2' '    :'
+m "mail-from: a kept exit 22 is not said"         $LB '    echo "lane-launch-lib: raven where $1 failed (exit $wrc:' '    : "lane-launch-lib: raven where $1 failed (exit $wrc:'
+m "mail-from: exit 78 (a config failure) unsaid"  $LB ' || [ "$wrc" = 78 ]; then' ' || false; then'
+m "mail-from: a kept exit 22 hides raven's cause" $LB '$(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)' '?'
+m "mail-from: the name is never exported"         $LB "local cmd=\"bash -lc '. \$ENVF; \${mf}claude" "local cmd=\"bash -lc '. \$ENVF; claude"
+echo "perturb-lane-registry: $red red, $notred still green, $to timed out, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ] && [ "$to" -eq 0 ]

@@ -37,6 +37,32 @@ ready() {   # the input box is on the screen: only a box state the parser recogn
   case "$st" in typed|queued|ghost|empty) return 0;; *) return 1;; esac
 }
 
+# The fleet default: what launch() passes as --model for a lane that names no model. Never left out (review r1 on PR 827):
+# without --model, ANTHROPIC_MODEL from the env file or from the settings sidecar's env, or the sidecar's own model, decides,
+# and `cc sonnet` on a host would start its lanes on Sonnet. --model outranks all three (measured on Claude Code 2.1.358
+# against a local stub API). The same id as EXPECTED_DEFAULT in model-default-check.sh; that one's suite pins the two.
+LANE_DEFAULT_MODEL="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"
+# lane_model_ok <model>: may a LANE run on it? 0 for none (launch() then passes LANE_DEFAULT_MODEL) and for a
+# claude-opus-* id, with a [1m]-style suffix or without; 1 for anything else, the CLI's short names (opus, sonnet)
+# included: what they mean changes with the CLI. JP 2026-12-27 18:30, a hard rule (Flow b6616c9d): "lanes themselves have
+# to be opus". The one test; lane-launch.sh, lane-relaunch.sh and lane-model-check.sh all ask it.
+lane_model_ok() { [ -z "$1" ] || [[ "$1" =~ ^claude-opus-[A-Za-z0-9._-]+(\[[A-Za-z0-9]+\])?$ ]]; }
+LANE_MODEL_RULE="every lane runs on Opus (docs/MODEL-POLICY.md): Sonnet and Haiku are for a lane's subagents"
+
+# lane_host_ok <host> <reason>: may a lane start on this host? Every host but ubox0, the production VM host (JP 2026-12-27
+# 18:36; docs/MODEL-POLICY.md "Lane hosts"). ubox0 (its full name too) needs a dated reason, "YYYY-MM-DD: why": a real date,
+# not in the future and at most 7 days old, so a reason kept in a script or a shell history runs out, and a word in the why.
+# A boot relaunch gives none, so it starts nothing there. A host given as an address is not recognised.
+lane_host_is_ubox0() { [ "${1%%.*}" = ubox0 ]; }
+lane_host_ok() {
+  lane_host_is_ubox0 "$1" || return 0
+  [[ "$2" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}):\ *(.*)$ ]] && [[ "$2" != *[[:cntrl:]]* ]] || return 1
+  local d=${BASH_REMATCH[1]} why=${BASH_REMATCH[2]}
+  [[ "$why" =~ [[:alpha:]]{3} ]] || return 1
+  [ "$(date -d "$d" +%F 2>/dev/null)" = "$d" ] && [[ ! "$d" > "$(date +%F)" ]] && [[ ! "$d" < "$(date -d "$(date +%F) -7 days" +%F)" ]]
+}
+LANE_HOST_RULE='ubox0 carries no lane (docs/MODEL-POLICY.md "Lane hosts") without --host-reason "YYYY-MM-DD: why" (a date of the last 7 days, and a word or more)'
+
 # resumable <cwd> <sid>: may this session id be resumed in this directory?
 #   0 yes: its transcript is a plain file under the project dir Claude Code derives from <cwd> (every character
 #     that is not a letter or a digit becomes -), AND the transcript's own first recorded cwd equals <cwd> byte for
@@ -198,16 +224,81 @@ _lane_session_key() {   # the body; only lane_session_key calls it, with xtrace 
   return 1
 }
 
-# launch <name> <cwd> <sid or ""> <model or "">: a detached tmux session of that name in that directory running
+# launch <name> <cwd> <sid or ""> <model or "" for LANE_DEFAULT_MODEL>: a detached tmux session of that name in that directory running
 # Claude Code (resuming <sid> when one is given, with --settings <its sidecar> when lane_settings names one), and
 # the env file's placeholder key in the session env (lane_session_key); prints the new pane's id (%N).
 # Exit: tmux's, or 3 when the sidecar is refused (nothing is started).
+# lane_diff_panel_closed (Flow a842ef11, friction ed3aff4 and 9e5802c, Sen 2026-12-27 10:1x): the host's store of Claude
+# Code's builtin diff plugin says {"open": false} before a lane starts. The plugin opens its side panel by itself on a
+# session's first edit when that stored preference is not false, the session is fullscreen and the pane is 144+ columns
+# (openOnFirstEdit in its register.ts, 2.1.358); while it was open a lane pane read every key and dropped it (gpu0, gpu1,
+# exchange, 12-27: orders sat 1-5 h at the prompt). One file per host, never synced, shared by every session there.
+# A missing store is created (0600); other keys are kept; open false is left untouched; a symlink, a file that is not
+# a regular file of ours or a malformed one is never written (one stderr note). Always 0: never the launch's result.
+lane_diff_panel_closed() {
+  local f="${DREAMTEAM_DIFF_STORE:-$HOME/.claude/plugins/store/cc-plugin-diff_builtin-3903e77c01b1.json}"
+  timeout --kill-after=1 "${LANE_DIFF_STORE_SECS:-5}" python3 -I - "$f" <<'PY' \
+    || echo "lane-launch-lib: diff panel store $f: not set to open false (the helper failed or timed out)" >&2
+import json, os, stat, sys, tempfile
+f = sys.argv[1]
+def note(why):
+    print("lane-launch-lib: diff panel store %s: %s: left as it is" % (f, why), file=sys.stderr)
+    sys.exit(0)
+d = os.path.dirname(f)
+os.makedirs(d, mode=0o700, exist_ok=True)
+data = {}
+try:
+    st = os.lstat(f)
+except FileNotFoundError:
+    st = None
+if st is not None:
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():   # lstat: a symlink is never regular, never followed
+        note("not a regular file of ours")
+    try:
+        with open(f, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        note("not readable as JSON")
+    if not isinstance(data, dict):
+        note("not a JSON object")
+    if data.get("open") is False:
+        sys.exit(0)
+data["open"] = False
+fd, tmp = tempfile.mkstemp(dir=d, prefix=".diff-store.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, f)
+except BaseException:
+    os.unlink(tmp)
+    raise
+PY
+  return 0
+}
+
 launch() {
   local s; s=$(lane_settings "$1") || return 3
   # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
   # 2273 of sen.md's mails read from=agent, and a lane's reply could not be told from any other's). The lane name is the
   # tmux session name and already matches RX_NAME (letters, digits . _ -), so it is safe inside the single quotes.
-  local cmd="bash -lc '. $ENVF; export AGENT_MAIL_FROM=$1; claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
+  # Only for a name raven does not refuse (friction 207c3ea): raven rejects a sender that is no raven agent, so a worker
+  # lane (<lane>-w1) given its own name could not send at all. `raven where --json` reads the local registry (no
+  # network). Only its own answer for THIS name drops the export: exit 22 with the envelope
+  # {"code":22,"error":"<name> is not a raven agent","ok":false} on stdout. raven exits 22 too when its config.yaml or
+  # registry fails to load (#758 r1: a config key a newer raven wrote, read by an older binary's strict decoder), with
+  # nothing on stdout: that 22, any other 22, no raven (LANE_RAVEN, default raven, not found) and any other failure keep
+  # the name, so a registered lane never falls back to from=agent; a kept 22 says raven's first stderr line. So does exit
+  # 78, which raven is giving a config or registry that fails to load (with a JSON error naming the config).
+  local mf="export AGENT_MAIL_FROM=$1; " r=${LANE_RAVEN:-raven} wrc=0 wout=""
+  if command -v "$r" >/dev/null 2>&1; then wout=$(timeout -k 2 10 "$r" where --json "$1" 2>/dev/null 9>&-) || wrc=$?; fi
+  if [ "$wrc" = 22 ] && [[ $wout == "{"*"\"error\":\"$1 is not a raven agent\""*"}" ]]; then
+    mf=""
+    echo "lane-launch-lib: lane $1 is no raven agent: AGENT_MAIL_FROM left unset (send with raven --as <a registered agent>)" >&2
+  elif [ "$wrc" = 22 ] || [ "$wrc" = 78 ]; then
+    echo "lane-launch-lib: raven where $1 failed (exit $wrc: $(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)): AGENT_MAIL_FROM=$1 kept" >&2
+  fi
+  lane_diff_panel_closed 9>&- || :   # the diff panel never opens by itself in this lane (a842ef11); never the result
+  local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions --model \"${4:-$LANE_DEFAULT_MODEL}\"${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")

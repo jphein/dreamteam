@@ -25,12 +25,12 @@ chmod +x "$T/bin/claude"
 printf 'export PATH="%s:$PATH"\n' "$T/bin" > "$T/env.sh"
 E=(env -u TMUX -u TMUX_PANE "DREAMTEAM_TMUX_SOCKET=$SOCK" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECKS_DIR=$T/checks" "LEAD_LAUNCH_ENV=$T/env.sh" "LANE_RELAUNCH_SCOPE=${SCOPE:-off}" "LANE_RELAUNCH_READY_S=20" "LANE_RELAUNCH_BRIEF=probe brief: read your handoff")
-"${E[@]}" bash "$R/scripts/lane-registry.sh" record probe-lane --cwd "$T/work" --sid "$SID" --model probe-model > /dev/null
+"${E[@]}" bash "$R/scripts/lane-registry.sh" record probe-lane --cwd "$T/work" --sid "$SID" --model claude-opus-probe > /dev/null
 "${E[@]}" bash "$R/scripts/lane-registry.sh" alive probe-lane; want "alive before the relaunch" "$?" 1
 out=$("${E[@]}" bash "$R/scripts/lane-relaunch.sh"); want "relaunch exit code" "$?" 0
 want "relaunch line" "$out" "lane probe-lane: relaunched (resume 12345678), brief submitted"
 sleep 1
-want "argv" "$(cat "$T/claude.argv" 2>&1)" "--resume $SID --permission-mode bypassPermissions --model probe-model"
+want "argv" "$(cat "$T/claude.argv" 2>&1)" "--resume $SID --permission-mode bypassPermissions --model claude-opus-probe"
 want "cwd" "$(cat "$T/claude.cwd" 2>&1)" "$T/work"
 want "the line the stand-in was given" "$(cat "$T/claude.lines" 2>&1)" "probe brief: read your handoff"
 "${E[@]}" bash "$R/scripts/lane-registry.sh" alive probe-lane; want "alive after" "$?" 0
@@ -46,7 +46,7 @@ mkdir -p "$T/work2"
 pane=$("${E[@]}" bash "$R/scripts/lane-launch.sh" probe-two --cwd "$T/work2" --brief "second brief" 2> "$T/launch.err"); want "lane-launch exit code" "$?" 0
 want "lane-launch prints a pane id" "$([[ "$pane" =~ ^%[0-9]+$ ]] && echo yes)" yes
 sleep 1
-want "the new lane's argv (no --resume)" "$(cat "$T/claude.argv" 2>&1)" "--permission-mode bypassPermissions"
+want "the new lane's argv (no --resume)" "$(cat "$T/claude.argv" 2>&1)" "--permission-mode bypassPermissions --model $(sed -n 's/^LANE_DEFAULT_MODEL="\([^"]*\)".*/\1/p' "$R/scripts/lib/lane-launch-lib.sh")"
 want "the new lane's cwd" "$(cat "$T/claude.cwd" 2>&1)" "$T/work2"
 want "the line the second stand-in was given" "$(tail -n 1 "$T/claude.lines" 2>&1)" "second brief"
 want "the record's pane is where tmux says that pane is" "$("${E[@]}" bash "$R/scripts/lane-registry.sh" get probe-two | sed -n 's/^pane=//p')" "$(tmux -L "$SOCK" display -p -t "$pane" '#{session_name}:#{window_index}.#{pane_index}')"
