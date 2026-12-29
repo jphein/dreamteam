@@ -17,10 +17,14 @@ Mail words never leave the host (Sen 12-26 18:3x: "sender and time only, no rave
 redaction is not a login"): raven_last is {at, from}; the mailbox line's text is not read into the output.
 
 Redaction (contract "Redaction"): every pane line goes through gitleaks 8.30.1's rules
-(`gitleaks stdin`), each finding's secret replaced by [redacted]. When the pass cannot run or its report cannot be
-read, no line is judged: every line is dropped and `redaction_error` says why.
+(`gitleaks stdin`), each finding's secret replaced by [redacted]. When the pass cannot run, its report is empty or cannot
+be read, or a finding's secret is not on its stated lines, no line is judged: every line is dropped and `redaction_error`
+says why.
 
 Usage: hearth_collect.py [--host NAME] [--no-lanes] [--map SESSION=ID:MAILBOX ...]
+Which gitleaks (Flow 4e34f033): gitleaks_cmd(), shared with tests/test-hearth-feed.sh. mise on PATH, else ~/.local/bin/mise
+(each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on PATH whose `version` prints 8.30.1; else no pass
+runs and `redaction_error` names why (a source build that prints no version is not taken for 8.30.1).
 Seams for the tests (never set in production): HEARTH_TMUX, HEARTH_SYSTEMCTL, HEARTH_GITLEAKS (a command line),
 HEARTH_MAILDIR, HEARTH_CACHE (heavy-run lock dir), HEARTH_PROC, HEARTH_RAVEN (a command line).
 """
@@ -28,6 +32,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -61,6 +66,37 @@ def run(cmd, timeout=4, data=None):
 
 def tool(env, default):
     return shlex.split(os.environ.get(env, default))
+
+
+GITLEAKS_VERSION = "8.30.1"
+
+
+def gitleaks_cmd(home=None, path=None):
+    """-> (argv, None) for gitleaks 8.30.1, or (None, why). The ONE resolver: the collector and its test both use it.
+    HEARTH_GITLEAKS (a seam), else mise on `path`, else <home>/.local/bin/mise, each as `mise exec gitleaks@8.30.1 --
+    gitleaks`; else a gitleaks on `path` whose `version` prints 8.30.1 (a leading v allowed)."""
+    if os.environ.get("HEARTH_GITLEAKS"):
+        return shlex.split(os.environ["HEARTH_GITLEAKS"]), None
+    home = os.path.expanduser("~") if home is None else home
+    path = os.environ.get("PATH", "") if path is None else path
+    pin = ["exec", f"gitleaks@{GITLEAKS_VERSION}", "--", "gitleaks"]
+    mise = shutil.which("mise", path=path)
+    if mise:
+        return [mise] + pin, None
+    local = os.path.join(home, ".local/bin/mise")
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return [local] + pin, None
+    gl = shutil.which("gitleaks", path=path)
+    if not gl:
+        return None, f"no mise on PATH or at {local}, and no gitleaks on PATH"
+    try:
+        rc, out, _ = run([gl, "version"], timeout=4)
+        said = out.strip().splitlines()[0].strip() if out.strip() else ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"no mise on PATH or at {local}; {gl} version failed ({type(e).__name__})"
+    if rc == 0 and said.lstrip("v") == GITLEAKS_VERSION:
+        return [gl], None
+    return None, f"no mise on PATH or at {local}; {gl} version says '{said[:60]}', not {GITLEAKS_VERSION}"
 
 
 def iso(ts: str):
@@ -152,24 +188,33 @@ def redact(texts):
     if not texts:
         return [], 0, None
     clean = [t.replace("\n", " ") for t in texts]
-    cmd = tool("HEARTH_GITLEAKS", os.path.expanduser("~/.local/bin/mise") + " exec gitleaks@8.30.1 -- gitleaks") + [
+    gl, why = gitleaks_cmd()
+    if gl is None:
+        return [None] * len(texts), 0, f"redaction pass failed (no gitleaks {GITLEAKS_VERSION}: {why}); lines dropped"
+    cmd = gl + [
         "stdin", "--no-banner", "--log-level", "error", "--report-format", "json", "--report-path", "/dev/stdout",
         "--exit-code", "0"]
     try:
         rc, out, err = run(cmd, timeout=20, data=("\n".join(clean) + "\n").encode("utf-8", "surrogateescape"))
         if rc != 0:
             raise RuntimeError(f"gitleaks exit {rc}")
-        findings = json.loads(out) if out.strip() else []
+        if not out.strip():     # gitleaks prints "[]" for no findings: no output is a pass that did not report
+            raise ValueError("empty report")
+        findings = json.loads(out)
         if not isinstance(findings, list):
             raise ValueError("report is not a list")
     except Exception as e:
         return [None] * len(texts), 0, f"redaction pass failed ({type(e).__name__}: {str(e)[:120]}); lines dropped"
     n = 0
+    read = list(clean)     # each finding is judged against the lines as read, not as an earlier finding redacted them
     for f in findings:
         secrets = {s for s in (f.get("Secret"), f.get("Match")) if isinstance(s, str) and s}
         start, end = int(f.get("StartLine", 0)), int(f.get("EndLine", f.get("StartLine", 0)))
         if not secrets or start < 1:
             return [None] * len(texts), 0, "redaction report without a line or secret; lines dropped"
+        # gitleaks numbers stdin lines from 1 as joined above; a secret not there cannot be redacted where it is
+        if not any(s in read[i] for i in range(start - 1, min(end, len(read))) for s in secrets):
+            return [None] * len(texts), 0, "redaction finding not on its stated line; lines dropped"
         for i in range(start - 1, min(end, len(clean))):
             for s in sorted(secrets, key=len, reverse=True):
                 if s in clean[i]:
