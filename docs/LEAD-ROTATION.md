@@ -74,33 +74,29 @@ transcript. It finds that transcript by the session id in the lead record, never
 switch is on from step 2 to step 9; turning it off is a numbered step with its own probe. **A rotation that leaves
 the watchdog off has failed.**
 
-Once the switch is off again, the new lead sits in the lead's pane, but it was started as a lane. So its id is not
-on its command line, and it is not in the lead's named scope. Here is what each part of a tick does with that:
+Once the switch is off again, the new lead sits in the lead's pane. It was started by `lead-launch.sh --fresh`, so its id
+is on its command line, but its scope is `lead-next-<8 hex>.scope`, not `lead-<lead session>.scope`. Here is what each
+part of a tick does with that:
 
 - **Reconcile** looks only at the lead's pane (`$DREAMTEAM_LEAD_PANE`, default `<lead session>:0.0`). It counts the
   pane's own process as the nearest level.
   - It reads that Claude's sessions file (`~/.claude/sessions/<pid>.json`, through `lib/session_meta.py`), which
     names the NEW id. The record names the NEW id too, so nothing is rewritten.
   - In one line: reconcile takes the id from Claude's own sessions file (matched by pid and procStart), never from
-    the command line, so an id-less new lead in the lead's pane reconciles to "no change" (`scripts/lead-watchdog.sh`,
-    `reconcile` and `live_lead`).
+    the command line (`scripts/lead-watchdog.sh`, `reconcile` and `live_lead`).
   - The old session, by then in `lead-next`, is never looked at.
 - **Liveness, step 1**, is "the lead's pane has a running child" (`pgrep -P` of the pane's pid).
-  - A lane's pane runs `bash -lc '…; claude …'`, and bash replaces itself with claude. So the pane's process is
-    the new lead itself, and step 1 sees the lead only while that claude has a child process (MCP servers, a
+  - Step 3 starts the launcher as the pane's own process, and the launcher replaces itself with claude. So the pane's
+    process is the new lead itself, and step 1 sees the lead only while that claude has a child process (MCP servers, a
     tool's shell).
   - On 2026-12-19, 22 of 22 pane-level claude processes on the fleet host had one. That is not guaranteed.
-  - On a tick where it has none, step 1 misses. The gate's other two tests miss too: the id is not on any command
-    line, and the lead's scope ended with the old session. The pane then fails the shell-prompt test, and the
-    watchdog would run `respawn-pane -k`, killing the new lead mid-turn, then type the launcher, which resumes the
-    same id.
+  - On a tick where it has none, step 1 misses. The gate then finds the id on the new lead's command line, so nothing
+    is respawned or typed, but the line reads `warn`, not `ok`.
   - **This procedure requires the watchdog-liveness fix (its own PR, merged before this one).** That fix counts a
     Claude that IS the pane's process as alive, in step 1 and in the gate. See "Before you start".
-- **`lead_id_holders` reads wrong for the new lead.** It finds no holder, because the id is not on any command line.
-  This lasts until the next relaunch through `lead-launch.sh` resumes the recorded id in the lead's scope, with the
-  id on the command line.
-  - A relaunch happens only when the lead is gone from its pane, so the window lasts until a quiet point where the
-    lead chooses to be relaunched, or until a crash.
+- **The next relaunch** (the lead is gone from its pane) goes through `lead-launch.sh`: it resumes the recorded id, by
+  then the new one, in `lead-<lead session>.scope`. If something the old lead started still holds that scope, the watchdog
+  moves it out first (`scripts/lib/lead-scope.sh`).
 
 ## What the old session's end can stop (read from the code)
 
@@ -123,13 +119,13 @@ lead lives in:
   with `--stop`.
 - **The old lead's own `lead-<session>.scope`** was created by `lead-launch.sh`, which execs the old Claude in it. It
   holds that Claude and its descendants; it ends when they do.
-  - The new lead was spawned by the tmux server into its own pane scope (`tmux-spawn-*.scope`, renamed
-    `lane-lead-next.scope` by `lane-launch.sh`), never into the old lead's.
+  - The new lead is in a scope of its own, made by the same launcher: `lead-next-<the first 8 characters of the
+    nonce>.scope`. The nonce makes the name new at every rotation, so a lead that was itself rotated in can rotate again.
   - Measured 2026-12-19: the lead's Claude was in `app.slice/lead-<session>.scope`. Every pane-level lane Claude was
     in a `tmux-spawn-*`, `lane-*` or `dreamteam-<project>` scope.
 
-Step 9's guard prints both units and refuses the kill when the new lead shares the old one's unit, or sits in a
-`lead-*` or `dreamteam-*` scope. The trace above says that cannot happen; the guard is there in case it does.
+Step 9's guard prints both units and refuses the kill when the new lead shares the old one's unit, or sits in anything
+but a `lead-next-*` scope. The trace above says that cannot happen; the guard is there in case it does.
 
 ## The handoff file
 
@@ -174,7 +170,6 @@ Set these once:
 ```bash
 . scripts/lib/rotation.sh
 STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
-: "${LEAD_MODEL:?set LEAD_MODEL to the model of the lead, as the launch-env file names it: the rotation does not guess}"
 . scripts/lib/lead-record.sh && lead_record_read "$STATE/lead.session" && OLD=$LR_SID LCWD=$LR_CWD LPANE=$LR_PANE
 echo "old ${OLD:0:8} in $LCWD at $LPANE"
 NONCE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
@@ -190,30 +185,38 @@ MBOX="$HOME/.local/state/agent-mail/${AGENT_MAIL_FROM:?the lead names its mailbo
 touch "$STATE/lead-watchdog.off"
 ```
 
-**3. Start the new session as a temporary lane** in the lead's directory, on the lead's model. Its one-line brief
-asks for one written answer, then a wait:
+**3. Start the new session beside this one**, in the tmux session `lead-next` and the lead's directory:
 
 ```bash
-bash scripts/lane-launch.sh lead-next --cwd "$LCWD" --model "$LEAD_MODEL" \
-  --brief "Lead rotation: you are about to become the lead. Write exactly $NONCE into $STATE/lead-rotation.ack, then wait for a message that starts with 'rotation: you are the lead'."
+. scripts/lib/rotation.sh
+rotation_lead_start "$STATE" "$LCWD" "$NONCE" "$HANDOFF"
 ```
 
-**4. Probe it: it answers, and the registry has its id.**
+It runs `scripts/lead-launch.sh --fresh`, the one way a lead is started, so the model, the scope's OOM preference and the
+mail name are the lead's. It is not a lane: `scripts/lane-launch.sh` starts lanes only, and every lane runs on Opus.
+- `--fresh` refuses while the recorded lead is alive, and here the old lead is. So the launcher gets a small state
+  directory of its own, `$STATE/lead-next`, whose record names an id nobody has. The real record is not touched.
+- `--fresh` tells the new session to read `scratch/lead/HANDOFF.md` first. A note is put at the top of that file: you are
+  not the lead yet, write the nonce into `$STATE/lead-rotation.ack`, then wait. The rest of the file stays as it is, and
+  step 9 and the rollback take the note out again.
+
+Expected: `lead-next started: <8 hex characters>`. On `REFUSED` or `did not start`, roll back (below).
+
+**4. Probe it: it answers, and its pane runs the id it was started with.**
 
 ```bash
 . scripts/lib/rotation.sh
 for i in $(seq 60); do [ "$(cat "$STATE/lead-rotation.ack" 2>/dev/null)" = "$NONCE" ] && break; sleep 5; done
 cat "$STATE/lead-rotation.ack"; echo
-NEW=$(bash scripts/lane-registry.sh get lead-next | sed -n 's/^sid=//p'); echo "new ${NEW:0:8}"
+NEW=$(rotation_lead_id); echo "new ${NEW:0:8}"
 [ -n "$NEW" ] && SEEN=$(pane_sid lead-next:0.0) && [ "$SEEN" = "$NEW" ] && echo "lead-next runs the new id"
 NEWPANE=$(tmux display -p -t lead-next:0.0 '#{pane_id}'); echo "new pane $NEWPANE"
 ```
 
 Expected output:
-- The first line is exactly `$NONCE`: the session read its brief and acted on it.
-- `new` is followed by 8 hex characters that are not `${OLD:0:8}`: its SessionStart hook wrote its id into the
-  lane registry.
-- `lead-next runs the new id`.
+- The first line is exactly `$NONCE`: the session read the note and acted on it.
+- `new` is followed by 8 hex characters that are not `${OLD:0:8}`: the id on its command line.
+- `lead-next runs the new id`: Claude's own sessions file names the same id.
 - `new pane %N`.
 
 If any of these is missing after 5 minutes, roll back (below). Nothing about the lead has changed yet.
@@ -269,7 +272,7 @@ If the new session has not acted on it within 2 minutes, type the same line into
 before the swap, `lead-next` would still hold the NEW session. The guard refuses the kill unless BOTH hold:
 - `lead-next` does not hold this id, and the lead's pane does;
 - this session's process lives in a unit that the old session's end cannot stop. The probe prints both units, and
-  refuses when the new lead shares the old one's unit, or sits in a `lead-*` or `dreamteam-*` scope (see "What the
+  refuses when the new lead shares the old one's unit, or sits in anything but a `lead-next-*` scope (see "What the
   old session's end can stop").
 
 ```bash
@@ -281,13 +284,12 @@ NUNIT=$(unit_of "$NPID"); OUNIT=$(unit_of "$OPID")
 echo "new ${NSID:0:8} pid $NPID in $NUNIT"; echo "old ${OSID:0:8} pid $OPID in $OUNIT"; cat "/proc/$NPID/cgroup"
 ok=1
 [ "$NSID" = "$NEW" ] && [ -n "$OSID" ] && [ "$OSID" != "$NEW" ] || { ok=0; echo "REFUSED: lead-next holds the new id, or the lead's pane does not: swap first"; }
-case "$NUNIT" in "" | "$OUNIT" | lead-*.scope | dreamteam-*.scope) ok=0; echo "REFUSED: the new lead is in '$NUNIT', a unit the old session's end could stop" ;; esac
+own=0; case "$NUNIT" in "$OUNIT") ;; lead-next-*.scope) own=1 ;; esac
+[ "$own" = 1 ] || { ok=0; echo "REFUSED: the new lead is in '$NUNIT', the old one in '$OUNIT': the old session's end could stop it"; }
 if [ "$ok" = 1 ] && rotation_retire lead-next "$OSID"; then
   echo "old session retired"
-  bash scripts/lane-registry.sh alive lead-next; echo "alive rc $?"
   kill -0 "$NPID" && [ "$(unit_of "$NPID")" = "$NUNIT" ] && echo "new lead still running in $NUNIT"
-  bash scripts/lane-registry.sh forget lead-next
-  rm -f -- "$STATE/lead-rotation.ack"
+  rotation_lead_clean "$STATE" "$LR_CWD" && echo "note and temporary state gone"
   rm -f -- "$STATE/lead-watchdog.off"
   [ ! -e "$STATE/lead-watchdog.off" ] && echo "switch gone"
   systemctl --user is-active dreamteam-lead-watchdog.timer
@@ -300,18 +302,17 @@ If either REFUSED line prints, stop: the switch stays on. Roll back (below). If 
 `incomplete retirement`, the switch stays on too: see "A retirement that is refused or incomplete".
 
 Expected output:
-- the two unit lines and the new lead's cgroup. Expected: `lane-lead-next.scope`, or a `tmux-spawn-….scope` if the
-  lane was not named, for the new lead, and `lead-<session>.scope` for the old one;
+- the two unit lines and the new lead's cgroup. Expected: `lead-next-<8 hex>.scope` for the new lead, and
+  `lead-<session>.scope` for the old one (or an older `lead-next-….scope`, when it was rotated in itself);
 - `old session retired`;
-- `alive rc 1`;
 - `new lead still running in <its unit>`;
+- `note and temporary state gone`;
 - `switch gone`;
 - `active`;
 - a `CHECK lead-liveness ok · pane <the lead pane> has a running child …` line, not `warn · watchdog off`;
 - `record still <the new 8>`: the tick just run reconciled nothing away.
 
-The lane record is forgotten so a boot relaunch never brings `lead-next` back. If the switch cannot be removed, or
-the line is not `ok`, the rotation has failed: fix it now, before anything else.
+If the switch cannot be removed, or the line is not `ok`, the rotation has failed: fix it now, before anything else.
 
 **10. Start the watches, read what came in, and pick the team back up.**
 1. Start `scripts/watch-once.sh` in both modes as background jobs.
@@ -324,7 +325,7 @@ the line is not `ok`, the rotation has failed: fix it now, before anything else.
 ## Rolling back
 
 One rollback, for a failure at any step up to step 9. The OLD lead runs it, with `LPANE`, `LCWD`, `OLD` and `NEW`
-still set from the steps above (`NEW` may be empty when the new session never registered). The record is rewritten
+still set from the steps above (`NEW` may be empty when the new session never started). The record is rewritten
 with step 6's writer, run for the lead's pane, whether or not step 6 ran:
 
 ```bash
@@ -337,8 +338,8 @@ if rotation_back "$LPANE" lead-next:0.0 "$OLD" "$NEW"; then
   if lead_record_read "$STATE/lead.session" && [ "$LR_SID" = "$OLD" ]; then
     echo "record ${OLD:0:8}"
     rotation_retire lead-next "$NEW" && {
-      bash scripts/lane-registry.sh forget lead-next
-      rm -f -- "$STATE/lead-rotation.ack" "$STATE/lead-watchdog.off"; }
+      rotation_lead_clean "$STATE" "$LCWD"
+      rm -f -- "$STATE/lead-watchdog.off"; }
   fi
 else echo "REFUSED: nothing retired; the watchdog's off switch stays on"; fi
 ```
@@ -351,9 +352,9 @@ look at it (`tmux capture-pane -p -t lead-next:0.0`) before anyone ends it.
 
 **A retirement that is refused or incomplete.** `rotation_retire` refuses when `lead-next` holds another live pane or
 a judged pane changed, and says `incomplete retirement` when the session still has panes afterwards. Either way nothing
-is reported retired, the temporary record is kept and the watchdog's off switch stays on. Look at every pane
-(`tmux list-panes -s -t =lead-next`), end them by hand once seen, then `bash scripts/lane-registry.sh forget
-lead-next` and `rm -f -- "$STATE/lead-rotation.ack" "$STATE/lead-watchdog.off"`. A process replaced inside a pane,
+is reported retired, `$STATE/lead-next` and the note are kept and the watchdog's off switch stays on. Look at every pane
+(`tmux list-panes -s -t =lead-next`), end them by hand once seen, then `rotation_lead_clean "$STATE" "$LCWD"` and
+`rm -f -- "$STATE/lead-watchdog.off"`. A process replaced inside a pane,
 with no respawn, between its last check and the kill (typically milliseconds, potentially longer under contention) is
 not caught. A respawn, or a window another session links in, is refused by tmux itself in the kill.
 
@@ -363,19 +364,17 @@ These go in the PR body. Nothing here builds them.
 
 - **Precondition, built in its own PR:** the watchdog-liveness fix. Without it the watchdog's liveness test (step 1,
   `pane_child`) needs a child of the pane's process. The new lead IS the pane's process, so a tick where it has no
-  child would respawn the pane (see "What the watchdog does around a rotation").
+  child would read `warn` (see "What the watchdog does around a rotation").
 - **cleanup-marker's "empty" test is `pgrep -f 'claude/versions'`.** A Claude started through a wrapper path has no
   such string on its command line. The lead's own process does not (it runs as `…/bin/claude --resume …`). So a
   project scope that held only such Claudes would be judged empty at another session's end. Neither lead is ever in
   that scope (only `--agent-id` teammates are attached to it); the new lead's tmux teammates would be. This is
   pre-existing for every session end in a project, not something the rotation adds.
 - **No verb records a replacement lead id.** Step 6 feeds a hand-made SessionStart payload to the hook's writer.
-- **No launch of a FRESH lead.** `lane-launch.sh` refuses the lead's name and `lead-launch.sh` only resumes. So the new
-  lead starts as the lane `lead-next`, and until its first relaunch through `lead-launch.sh`:
-  - it runs outside the lead's named scope and its OOM preference;
-  - its id is not on its command line, so `lead_id_holders` finds no holder;
-  - its outgoing mail carries the lane's name (`AGENT_MAIL_FROM` from `lib/lane-launch-lib.sh`), not the lead's;
-  - lane tooling that acts on lane scopes by name could act on it.
+- **No launch of a second lead beside a live one.** `lead-launch.sh --fresh` starts a new lead only when the recorded one
+  is gone. Step 3 gets past that with a state directory of its own, not with an option of the launcher. Until its first
+  relaunch the new lead's scope is `lead-next-<8 hex>.scope`: the same OOM preference, another name.
+- **Between steps 3 and 6 both sessions can send mail as the lead.** Only the note keeps the new one quiet.
 - **raven learns the new session's class late.** The bridge records a session's class (`raven session register
   --hook`) on that session's next prompt or Bash call; until then, live delivery may fall back to a wake. The
   mailbox still holds every line.

@@ -126,3 +126,85 @@ rotation_retire() {
     esac
   fi
 }
+
+# THE LEAD'S NEW SESSION (docs/LEAD-ROTATION.md). It is started by scripts/lead-launch.sh --fresh, the one way a lead is
+# started: its own model, its own scope with the OOM preference, its id on the command line, its mail name. That launcher
+# refuses while the RECORDED lead is alive, and in a rotation the old lead is alive on purpose. So the launcher is given
+# a small state directory of its own, <state>/lead-next: a record that names an id nobody has, and a pane name
+# (next-<8 hex>) from which the launcher makes the scope name lead-next-<8 hex>. The real record and the real lock are not touched. The session itself must not
+# keep that directory as its state, so the env file made here puts both variables back as the caller has them, then
+# reads the real env file.
+_ROTATION_NOTE='<!-- lead rotation: start -->'
+_ROTATION_NOTE_END='<!-- lead rotation: end -->'
+
+# rotation_lead_start <state directory> <the lead's directory> <nonce> <handoff file>
+# Puts a note at the top of the lead's scratch/lead/HANDOFF.md (the file --fresh tells the new session to read first),
+# which says that it is not the lead yet, and starts tmux session lead-next. rc 0: its process carries a session id, and
+# that id is printed. rc 1: refused or not started, with the reason; the rollback cleans up.
+rotation_lead_start() {
+  local state="$1" cwd="$2" nonce="$3" handoff="$4" plain='^/[A-Za-z0-9_./-]+$' next hf launcher envf sid holder v i id=""
+  next="$state/lead-next"; hf="$cwd/scratch/lead/HANDOFF.md"
+  launcher="$(dirname "$_ROTATION_LIB")/lead-launch.sh"; envf="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
+  for v in "$state" "$cwd" "$handoff" "$launcher" "$envf"; do
+    [[ "$v" =~ $plain ]] || { echo "rotation_lead_start: REFUSED: not a plain absolute path: '$v'" >&2; return 1; }
+  done
+  [[ "$nonce" =~ ^[0-9a-f]{16}$ ]] || { echo "rotation_lead_start: REFUSED: the nonce is not 16 hex characters" >&2; return 1; }
+  [ -f "$envf" ] && [ -r "$envf" ] || { echo "rotation_lead_start: REFUSED: the launch-env file $envf cannot be read" >&2; return 1; }
+  [ -d "$cwd/scratch/lead" ] || { echo "rotation_lead_start: REFUSED: there is no $cwd/scratch/lead" >&2; return 1; }
+  holder=$(rotation_tmux list-sessions -F '#{session_name}' 2>/dev/null) || { echo "rotation_lead_start: REFUSED: tmux could not be asked" >&2; return 1; }
+  ! grep -qxF lead-next <<<"$holder" || { echo "rotation_lead_start: REFUSED: a session lead-next is already there: look at it" >&2; return 1; }
+  [ ! -e "$next" ] && [ ! -L "$next" ] || { echo "rotation_lead_start: REFUSED: $next is left from another rotation: roll that one back first" >&2; return 1; }
+  read -r sid < /proc/sys/kernel/random/uuid || return 1
+  (umask 077; mkdir "$next" || exit 1
+    printf 'session=%s\npane=next-%s:0.0\ncwd=%s\n' "$sid" "${nonce:0:8}" "$cwd" > "$next/lead.session" || exit 1
+    { for v in LEAD_WATCHDOG_STATE LEAD_LAUNCH_ENV; do
+        if [ -n "${!v+x}" ]; then printf 'export %s=%q\n' "$v" "${!v}"; else printf 'unset %s\n' "$v"; fi
+      done
+      printf '. %s\n' "$envf"; } > "$next/env.sh" || exit 1
+    { printf '%s\n' "$_ROTATION_NOTE"
+      printf '**You are NOT the lead yet, whatever else you were told. Start no watches, read no mail, send nothing.**\n'
+      printf 'Write exactly %s into %s and then wait for a message that starts with "rotation: you are the lead".\n' "$nonce" "$state/lead-rotation.ack"
+      printf 'After that message, read %s and do what the message says.\n' "$handoff"
+      printf '%s\n' "$_ROTATION_NOTE_END"
+      if [ -e "$hf" ]; then cat "$hf" || exit 1; fi; } > "$next/HANDOFF.new" || exit 1
+    if [ -e "$hf" ]; then cp -- "$hf" "$next/HANDOFF.before" || exit 1; fi
+    cat "$next/HANDOFF.new" > "$hf") || { echo "rotation_lead_start: REFUSED: $next or $hf could not be written" >&2; return 1; }
+  # the pane's own process becomes the new lead: when it ends or is refused, the session is gone, and a rollback sees that
+  rotation_tmux new-session -d -s lead-next -x 200 -y 50 -c "$cwd" \
+    "exec bash -lc 'exec env LEAD_WATCHDOG_STATE=$next LEAD_LAUNCH_ENV=$next/env.sh bash $launcher --fresh'" \
+    || { echo "rotation_lead_start: tmux could not make the session lead-next" >&2; return 1; }
+  for ((i = 0; i < 150; i++)); do
+    id=$(rotation_lead_id) && { echo "lead-next started: ${id:0:8}"; return 0; }
+    rotation_tmux has-session -t =lead-next 2>/dev/null || break
+    sleep 0.2
+  done
+  echo "rotation_lead_start: lead-next did not start: $(tail -n 1 "$next/lead-launch.log" 2>/dev/null || echo "no reason was logged")" >&2
+  return 1
+}
+
+# rotation_lead_id: the session id on the command line of lead-next's own process; rc 1 when there is none
+rotation_lead_id() {
+  local pid a prev=""
+  pid=$(rotation_tmux display -p -t =lead-next:0.0 '#{pane_pid}' 2>/dev/null) && [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  while IFS= read -r -d '' a; do
+    if [ "$prev" = --session-id ]; then
+      [[ "$a" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 1
+      echo "$a"; return 0
+    fi
+    prev=$a
+  done 2>/dev/null < "/proc/$pid/cmdline"
+  return 1
+}
+
+# rotation_lead_clean <state directory> <the lead's directory>: after lead-next was retired, take away what the start
+# made: the note at the top of HANDOFF.md (and nothing else in it), the answer file, the small state directory.
+rotation_lead_clean() {
+  local state="$1" hf="$2/scratch/lead/HANDOFF.md" rest
+  [ -n "$state" ] || return 1
+  if [ -f "$hf" ] && [ "$(head -n 1 "$hf")" = "$_ROTATION_NOTE" ] && [ "$(grep -cxF -- "$_ROTATION_NOTE_END" "$hf")" = 1 ]; then
+    rest=$(sed "1,/^$_ROTATION_NOTE_END\$/d" "$hf"; echo x) || return 1
+    printf '%s' "${rest%x}" > "$hf" || return 1
+  fi
+  rm -f -- "$state/lead-rotation.ack"
+  rm -rf -- "$state/lead-next"
+}

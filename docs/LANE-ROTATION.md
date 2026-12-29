@@ -200,8 +200,9 @@ session links in, is refused by tmux itself in the kill.
 
 These go in the PR body. Nothing here builds them.
 
-- **The new session sends mail as `<lane>-next` until its first relaunch.** `lane-launch-lib.sh` sets
-  `AGENT_MAIL_FROM` to the name it launched. Until the boot relaunch (or a resume through `lane-launch.sh <lane>
+- **The new session's mail does not carry the lane's name until its first relaunch.** `lane-launch-lib.sh` sets
+  `AGENT_MAIL_FROM` to the name it launched, and leaves it unset for a name raven does not know, which `<lane>-next`
+  normally is (it says so on stderr). Until the boot relaunch (or a resume through `lane-launch.sh <lane>
   --sid <new>`), the new session prefixes its mail commands with `AGENT_MAIL_FROM=<lane>`, as step 6 does.
 - **The new session runs in the `lane-<lane>-next` scope** that `lane-launch.sh` named, not `lane-<lane>`, until its
   first relaunch. Lane tooling that acts on scopes by name sees the wrong name for it until then.

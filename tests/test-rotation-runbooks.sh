@@ -38,7 +38,7 @@ start() {   # start <tmux session> <session id>: a sleeper as that pane's own pr
   local p; p=$(pane_of "=$1:0.0")
   printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"1"}' "$p" "$2" "$T/work" > "$T/sessions/$p.json"
 }
-fresh() { tmux kill-server 2>/dev/null; rm -f "$T"/sessions/*.json "$T"/reg/*.lane "$T/state/"*; sleep 0.2; }
+fresh() { tmux kill-server 2>/dev/null; rm -f "$T"/sessions/*.json "$T"/reg/*.lane; rm -rf "${T:?}/state/"*; sleep 0.2; }
 sid_at() { bash -c ". '$LIB' && pane_sid '$1'" 2>/dev/null; }
 sessions() { tmux list-sessions -F '#{session_name}' 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }
 block() {   # block <doc> <section heading>: the first bash block of that section
@@ -48,7 +48,7 @@ block() {   # block <doc> <section heading>: the first bash block of that sectio
 # 1 every block of either runbook that calls a helper sources it: a new session, or a new shell call, inherits nothing
 for d in LANE-ROTATION LEAD-ROTATION; do
   n=$(awk '/^```bash$/ {b=1; u=0; s=0; next} b && /^```$/ {b=0; if (u && !s) m++; if (u) c++; next}
-           b && /pane_sid|pane_claude|unit_of|pane_position|rotation_back/ {u=1}
+           b && /pane_sid|pane_claude|unit_of|pane_position|rotation_back|rotation_lead/ {u=1}
            b && /\. scripts\/lib\/rotation\.sh/ {s=1} END {printf "%d %d", c, m}' "$HERE/docs/$d.md")
   [ "${n% *}" -gt 0 ] && ok "$d: control: blocks that call a helper were found" || bad "$d: control: blocks that call a helper were found"
   chk "$d: every one of them sources scripts/lib/rotation.sh" "${n#* }" 0
@@ -232,19 +232,20 @@ chk "lane rollback, incomplete: keeps the temporary record and the ack" "$(tmpre
 leads_up() {   # leads_up <in the lead's place> <in lead-next>
   fresh; start leadx "$1"; start lead-next "$2"; : > "$T/state/lead-watchdog.off"; : > "$T/state/lead-rotation.ack"
   printf 'session=%s\npane=leadx:0.0\ncwd=%s\nlaunch=bash /x/lead-launch.sh\n' "$NEW" "$T/work" > "$T/state/lead.session"; chmod 600 "$T/state/lead.session"
-  reg record lead-next --cwd "$T/work" --sid "$NEW" --pane lead-next:0.0 >/dev/null 2>&1
+  rm -rf "$T/state/lead-next"; mkdir "$T/state/lead-next"
 }
+nextdir() { [ -d "$T/state/lead-next" ] && echo kept || echo gone; }
 offack() { [ -e "$T/state/lead-watchdog.off" ] && printf 'off '; [ -e "$T/state/lead-rotation.ack" ] && printf ack; }
 leads_up "$OLD" "$NEW"; (cd "$HERE" && OLD=$OLD NEW=$NEW LPANE=leadx:0.0 LCWD="$T/work" LATE=lead-next bash -c "$(block docs/LEAD-ROTATION.md '## Rolling back')") >"$T/out" 2>&1
-chk "lead rollback, incomplete: the switch stays on, the record is kept" "$(offack)/$(tmprec lead-next)" "off ack/kept"
+chk "lead rollback, incomplete: the switch stays on, the temporary state is kept" "$(offack)/$(nextdir)" "off ack/kept"
 # step 9 as written; unit_of is replaced, because both sleepers live in this suite's one unit
-nine=$(stepb docs/LEAD-ROTATION.md 9. | sed 's|^\. scripts/lib/rotation\.sh$|&; unit_of() { echo "u$1.scope"; }|')
+nine=$(stepb docs/LEAD-ROTATION.md 9. | sed 's|^\. scripts/lib/rotation\.sh$|&; unit_of() { echo "lead-next-$1.scope"; }|')
 for late in lead-next ""; do
   leads_up "$NEW" "$OLD"; (cd "$HERE" && LATE=$late bash -c "$nine") >"$T/out" 2>&1
   if [ -n "$late" ]; then
-    chk "step 9, incomplete: does not say retired, the switch stays on" "$(grep -c '^old session retired' "$T/out")/$(offack)/$(tmprec lead-next)" "0/off ack/kept"
+    chk "step 9, incomplete: does not say retired, the switch stays on" "$(grep -c '^old session retired' "$T/out")/$(offack)/$(nextdir)" "0/off ack/kept"
   else
-    chk "control: step 9 retires, forgets and turns the watchdog on" "$(grep -c '^old session retired' "$T/out")/$(offack)/$(tmprec lead-next)" "1//forgotten"
+    chk "control: step 9 retires, cleans up and turns the watchdog on" "$(grep -c '^old session retired' "$T/out")/$(offack)/$(nextdir)" "1//gone"
   fi
 done
 
@@ -306,7 +307,7 @@ export ROT_OUT="$T" LEAD_SCOPE_RUN="$T/bin/scope-run" LEAD_LAUNCH_ENV="$T/env.sh
 printf 'export ROT_REAL=yes PATH="%s:$PATH"\n' "$T/bin" > "$T/env.sh"
 LR="$HERE/docs/LEAD-ROTATION.md"
 lead_up() {   # the old lead in its pane, its record, and a handoff of its own from before
-  fresh; rm -rf "$T/state/"* "$T/claude.log" "$T/scope.log" "$T/work/scratch"; mkdir -p "$T/work/scratch/lead"
+  fresh; rm -rf "$T/claude.log" "$T/scope.log" "$T/work/scratch"; mkdir -p "$T/work/scratch/lead"
   printf 'the old handoff\n' > "$T/work/scratch/lead/HANDOFF.md"; start leadx "$OLD"
   printf 'session=%s\npane=leadx:0.0\ncwd=%s\nlaunch=bash /x/lead-launch.sh\n' "$OLD" "$T/work" > "$T/state/lead.session"; chmod 600 "$T/state/lead.session"
 }
@@ -332,6 +333,47 @@ nid=$(sid_at lead-next:0.0); [ -n "$nid" ] && [ "$nid" != "$OLD" ] && ok "lead s
 chk "lead step 3: the old lead is untouched, and still the lead" "$(sid_at leadx:0.0)/$(rec_lead)" "$OLD/$OLD"
 chk "lead step 3: its mail carries the lead's name" "$(got from)" sen
 chk "lead step 3: it has the lead's directory, state directory and environment" "$(got cwd)|$(got state)|$(got envf)|$(got real)" "$T/work|$T/state|$T/env.sh|yes"
+[ "$(sed -n 's/^--unit=\([^ ]*\) .*/\1/p' "$T/scope.log" 2>/dev/null)" = "lead-next-$(cut -c1-8 "$T/state/lead-rotation.ack" 2>/dev/null)" ] && ok "lead step 3: a scope of its own, named by the nonce" || bad "lead step 3: a scope of its own, named by the nonce ($(cat "$T/scope.log" 2>&1))"
+HF="$T/work/scratch/lead/HANDOFF.md"
+chk "lead step 3: the note is on top and the old handoff under it" "$(head -n 1 "$HF")|$(tail -n 1 "$HF")" "<!-- lead rotation: start -->|the old handoff"
+
+# 5b a rollback from each point leaves the old lead alone, and nothing of the start behind
+left() { printf '%s|%s|%s|%s|%s' "$(sessions)" "$(sid_at leadx:0.0)" "$(rec_lead)" "$(nextdir)$(offack)" "$(cat "$HF" 2>&1)"; }
+clean="leadx |$OLD|$OLD|gone|the old handoff"
+lead_up; lead_steps 2 3 4 back; chk "lead rollback after step 4: only the old lead, its record and its handoff are left" "$(left)" "$clean"
+lead_up; lead_steps 2 3 4 6 7; moved="$(sid_at leadx:0.0)"
+chk "lead step 7: the new session is in the lead's pane, the old one in lead-next" "$(said '^lead pane is the new pane$')/$(said '^lead pane runs the new id$')/$(said '^lead-next runs the old id$')" "1/1/1"
+chk "lead step 6: the record names the new session" "$(rec_lead)" "$moved"
+# step 9 on the same pair: refused while both live in one unit (they do here), then with a unit each
+(cd "$HERE" && bash -c "$(step "$LR" 9.)") >"$T/out" 2>&1
+chk "lead step 9, both in one unit: refused, nothing retired, the switch stays on" "$(said '^REFUSED: the new lead is in')/$(sessions)/$(offack)" "1/lead-next leadx /off ack"
+other=$(sed 's|^\. scripts/lib/rotation\.sh$|&; unit_of() { echo "dreamteam-$1.scope"; }|' <<<"$(step "$LR" 9.)")
+(cd "$HERE" && bash -c "$other") >"$T/out" 2>&1
+chk "lead step 9, the new lead in a project scope: refused" "$(said '^REFUSED: the new lead is in')/$(sessions)" "1/lead-next leadx "
+(cd "$HERE" && bash -c "$nine") >"$T/out" 2>&1
+chk "lead step 9: the old session is retired and nothing of the start is left" "$(sessions)|$(sid_at leadx:0.0)|$(rec_lead)|$(nextdir)$(offack)|$(cat "$HF")" "leadx |$moved|$moved|gone|the old handoff"
+lead_up; lead_steps 2 3 4 6
+(cd "$HERE" && bash -c "$nine") >"$T/out" 2>&1
+chk "lead step 9 before the swap: refused for the ids alone, nothing retired" "$(said '^REFUSED: lead-next holds')/$(said '^REFUSED: the new lead is in')/$(sessions)" "1/0/lead-next leadx "
+lead_up; lead_steps 2 3 4 6 7 back; chk "lead rollback after step 7: the old lead is back in its pane and in the record" "$(left)" "$clean"
+
+# 5c a start that cannot be made says why, starts nothing, and rolls back
+lead_up; rm -f "$T/claude.log"; mv "$T/env.sh" "$T/env.off"; lead_steps 2 3; mv "$T/env.off" "$T/env.sh"
+chk "lead step 3, no launch-env file: refused, nothing started or written" "$(said 'REFUSED: the launch-env file')/$(sessions)/$(nextdir)/$(cat "$HF")" "1/leadx /gone/the old handoff"
+lead_up; LEAD_SCOPE_RUN="" ; tmux set-environment -g LEAD_SCOPE_RUN ""; lead_steps 2 3; why=$(said 'lead-next did not start: .*no systemd-run here')
+chk "lead step 3, the launcher refuses: its reason is shown and no session is left" "$why/$(sessions)" "1/leadx "
+LEAD_SCOPE_RUN="$T/bin/scope-run"; lead_steps back; chk "lead rollback after a start that was refused: as before" "$(left)" "$clean"
+lead_up; lead_steps 2 3 4; before=$(sid_at lead-next:0.0); lead_steps 3
+chk "lead step 3 a second time: refused, the first one lives on" "$(said 'REFUSED: a session lead-next')/$(sid_at lead-next:0.0)" "1/$before"
+# the first new session is gone, its directory is not: a second start does not write over the kept handoff
+tmux kill-session -t =lead-next; lead_steps 3
+chk "lead step 3 over the rest of another rotation: refused" "$(said 'REFUSED: .* is left from another rotation')/$(sessions)" "1/leadx "
+lead_up; rm -f "$HF"; lead_steps 2 3 4 back; chk "lead rollback, no handoff before: an empty one is left" "$(sessions)/$(wc -c < "$HF")" "leadx /0"
+# the note goes only when it is whole, and only it goes
+note() { bash -c ". '$LIB' && rotation_lead_clean '$T/state' '$T/work'"; cat "$HF"; }
+printf '<!-- lead rotation: start -->\nmine\n' > "$HF"; chk "the note's end is missing: the handoff is left as it is" "$(note)" "$(printf '<!-- lead rotation: start -->\nmine')"
+printf 'mine\n<!-- lead rotation: start -->\nn\n<!-- lead rotation: end -->\nmore\n' > "$HF"; chk "the note is not on top: the handoff is left as it is" "$(note | wc -l)" 5
+printf '<!-- lead rotation: start -->\nn\n<!-- lead rotation: end -->\n\na\n\n' > "$HF"; note >/dev/null; chk "only the note goes, empty lines and all stay" "$(od -An -c "$HF" | tr -d ' ')" '\na\n\n'
 
 echo "rotation-runbooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
