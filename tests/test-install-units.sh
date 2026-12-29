@@ -127,5 +127,23 @@ fresh; printf 'Unit=dreamteam-x.service\n' >> "$T/root/systemd/dreamteam-x.timer
 fresh; printf 'Also=pipewire.service\n' >> "$T/root/systemd/dreamteam-x.timer"; iu install x; rc=$?
 refused "$rc" && grep -q 'Also=' "$T/out" && pass "9 Also= in the timer: refused" || fail "9 Also=: rc $rc: $(cat "$T/out")"
 
+# 10. Oracle r2 on #700 (12-29): one unit named twice is installed once, never writes through the old unit's link, and a
+# failed reload puts both old units back; a TERM during placement puts back what was placed
+fresh; mkdir -p "$UD"; printf 'victim\n' > "$T/victim"; ln -s "$T/victim" "$UD/dreamteam-x.service"; printf 'old timer\n' > "$UD/dreamteam-x.timer"
+iu install x dreamteam-x.service; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/victim")" = victim ] && [ -f "$UD/dreamteam-x.service" ] && [ ! -L "$UD/dreamteam-x.service" ] \
+  && [ "$(grep -c 'placed .*dreamteam-x.service' "$T/out")" = 1 ] \
+  && pass "10 a unit named twice: placed once, the old link's target untouched" || fail "10 dup: rc $rc victim=[$(cat "$T/victim")] $(cat "$T/out")"
+fresh; mkdir -p "$UD"; printf 'victim\n' > "$T/victim"; ln -s "$T/victim" "$UD/dreamteam-x.service"; printf 'old timer\n' > "$UD/dreamteam-x.timer"
+sed -i 's|^case " \$\* " in$|case " $* " in\n  *" daemon-reload "*) exit 1 ;;|' "$T/bin/systemctl"
+iu install x dreamteam-x.timer; rc=$?
+[ "$rc" = 1 ] && [ -L "$UD/dreamteam-x.service" ] && [ "$(cat "$T/victim")" = victim ] && [ "$(cat "$UD/dreamteam-x.timer")" = 'old timer' ] \
+  && pass "10 a unit named twice and a failed reload: both old units back (the link a link), nothing deleted" || fail "10 dup reload: rc $rc $(ls -la "$UD" | tail -n +2 | tr '\n' '|')"
+fresh; mkdir -p "$UD"; printf 'old service\n' > "$UD/dreamteam-x.service"; printf 'old timer\n' > "$UD/dreamteam-x.timer"
+printf '#!/bin/bash\nfor a; do last=$a; done\ncase "$last" in */dreamteam-x.timer) [ -e "%s" ] || { : > "%s"; kill -TERM "$PPID"; sleep 2; } ;; esac\nexec /usr/bin/mv "$@"\n' "$T/term-sent" "$T/term-sent" > "$T/bin/mv"; chmod +x "$T/bin/mv"
+iu install x; rc=$?
+[ "$rc" != 0 ] && [ "$(cat "$UD/dreamteam-x.service")" = 'old service' ] && [ "$(cat "$UD/dreamteam-x.timer")" = 'old timer' ] && ! grep -q 'daemon-reload\|enable' "$T/log" \
+  && pass "10 a TERM during placement: the units placed so far are put back, no reload" || fail "10 TERM: rc $rc svc=[$(cat "$UD/dreamteam-x.service")] $(ls -A "$UD" | tr '\n' ' ')"
+
 echo "---"; echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
