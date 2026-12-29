@@ -105,8 +105,8 @@
 #   one slot, or two on a host with a second small slot (next).
 # - A SECOND SMALL SLOT (Flow 5b5b26a5, 2026-12-29: 19 small jobs waited behind one, on 8 cores at a load of 9-13): the
 #   small class has HEAVY_RUN_SMALL_SLOTS slots, else this host's entry in HEAVY_RUN_HOST_SMALL_SLOTS (default
-#   "serialhub=2"), else 1; 1 or 2, else 22. A small job starts BESIDE a running one only while the 1-min load is under the
-#   core count; else it waits for the running one, as with one slot. The rule is about the second job, not the second lock:
+#   "serialhub=2"), else 1; 1 or 2, else 22. A small job starts BESIDE a running one only while the 1-min load is under
+#   1.5 x the cores (rounded down; 12 on 8); else it waits for the running one, as with one slot. The rule is about the second job, not the second lock:
 #   with slot 2 held and slot 1 free it is the same, and
 #   with both free at a high load only the oldest waiter starts. A job that runs alone never asks (the ADMISSION CAP still does). The
 #   load is read at each look, under the queue lock, and between looks by the head of the line at most every 5 s; one that
@@ -853,15 +853,16 @@ if [ "$CLASS" = small ]; then   # A SECOND SMALL SLOT (see the header)
   [[ "$SLOTS" =~ ^[12]$ ]] || { echo "heavy-run: small slots must be 1 or 2 (HEAVY_RUN_SMALL_SLOTS, HEAVY_RUN_HOST_SMALL_SLOTS): $(clean "$SLOTS" 20)" >&2; exit 22; }
   CORES=1; [ "$SLOTS" = 1 ] || CORES=${HEAVY_RUN_NPROC:-$(nproc 2>/dev/null)}
   [[ "$CORES" =~ ^[1-9][0-9]{0,4}$ ]] || CORES=0   # unknown: no load is under it
+  LIMIT=$((CORES * 3 / 2))   # 1.5 x the cores (Sen 2026-12-29), as the ADMISSION CAP; rounded down
 fi
-lowload() {   # the 1-min load is a number under the core count (builtins only: a waiter asks between looks)
+lowload() {   # the 1-min load is a number under LIMIT (builtins only: a waiter asks between looks)
   local l=""; { read -r l _ < "${HEAVY_RUN_LOADAVG:-/proc/loadavg}"; } 2>/dev/null
-  [[ "$l" =~ ^([0-9]{1,6})(\.[0-9]+)?$ ]] && [ "$((10#${BASH_REMATCH[1]}))" -lt "$CORES" ]   # whole cores: 7.99 is under 8, 8.00 is not
+  [[ "$l" =~ ^([0-9]{1,6})(\.[0-9]+)?$ ]] && [ "$((10#${BASH_REMATCH[1]}))" -lt "$LIMIT" ]   # whole numbers: 11.99 is under 12, 12.00 is not
 }
 shut() {   # [live tickets ahead]: the load keeps this small job out: one runs, or an older waiter is due the one start a high load allows
   [ "$CLASS" = small ] && [ "$SLOTS" -gt 1 ] && ! lowload && { [ "${1:-0}" != 0 ] || [ "$(nfree)" -lt "$SLOTS" ]; }
 }
-SHUTSAYS="a second small job starts only while the 1-min load is under the ${CORES:-0} cores"
+SHUTSAYS="a second small job starts only while the 1-min load is under ${LIMIT:-0} (1.5 x ${CORES:-0} cores)"
 slotlock() { if [ "$1" = 1 ]; then printf '%s' "$LOCK"; else printf '%s.%s' "$LOCK" "$1"; fi; }
 for ((k = 2; k <= SLOTS; k++)); do
   sl=$(slotlock "$k")
