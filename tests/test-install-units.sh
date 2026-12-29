@@ -82,5 +82,50 @@ fresh; mkdir -p "$UD"; ln -s "$T/root/systemd/dreamteam-x.timer" "$UD/dreamteam-
 [ "$rc" = 0 ] && pass "check: a unit LINKED to the tree (timers-ctl's way) is equal" || fail "check link: rc $rc: $(cat "$T/out")"
 fresh; mkdir -p "$UD"; printf 'x\n' > "$UD/other.service"; iu check; rc=$?; [ "$rc" = 0 ] && ! grep -q other.service "$T/out" && pass "check: units not named dreamteam-* are not ours" || fail "check others: rc $rc"
 
+# 6. Oracle rows on #700 (12-29). Every Exec* line's script is found however it is written: quoted, spaces around =,
+# a \ continuation, a last line with no newline, ExecStartPre/ExecStartPost; a glob in the line never expands
+svc() { printf '[Unit]\nDescription=CHECK x\n[Service]\nType=oneshot\n%b' "$1" > "$T/root/systemd/dreamteam-x.service"; }
+for form in 'ExecStart=/usr/bin/bash "%h/missing-q.sh"\n' 'ExecStart = /usr/bin/bash %h/missing-s.sh\n' \
+            'ExecStart=/usr/bin/bash \\\n  %h/missing-c.sh\n' 'ExecStart=/usr/bin/bash %h/missing-n.sh' \
+            'ExecStartPre=/usr/bin/bash %h/missing-p.sh\nExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/x-check.sh\n' \
+            'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/x-check.sh\nExecStartPost=-/usr/bin/bash %h/missing-o.sh\n'; do
+  fresh; svc "$form"; iu install x; rc=$?
+  refused "$rc" && grep -q 'missing-' "$T/out" && pass "6 a missing script in [$(printf '%b' "$form" | head -c 48 | tr '\n' ' ')]: refused, named" || fail "6 form [$form]: rc $rc: $(cat "$T/out")"
+done
+fresh; svc 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/*.sh\n'; iu install x; rc=$?
+refused "$rc" && grep -q 'scripts/\*.sh' "$T/out" && pass "6 a glob in ExecStart is not expanded into an existing file: refused" || fail "6 glob: rc $rc: $(cat "$T/out")"
+fresh; svc 'ExecStart=/usr/bin/bash "%h/Projects/dreamteam/scripts/x-check.sh"\n'; iu install x; rc=$?
+[ "$rc" = 0 ] && pass "6 control: a quoted path that exists installs" || fail "6 quoted ok: rc $rc: $(cat "$T/out")"
+# 7. placement never writes through a link and never lands inside a directory
+fresh; mkdir -p "$UD"; printf 'victim\n' > "$T/victim"; ln -s "$T/victim" "$UD/.dreamteam-x.service.new"; iu install x; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/victim")" = victim ] && [ -f "$UD/dreamteam-x.service" ] && [ ! -L "$UD/dreamteam-x.service" ] \
+  && pass "7 a stale .new symlink: not written through, the unit placed as a regular file" || fail "7 stale link: rc $rc victim=[$(cat "$T/victim")] $(ls -la "$UD")"
+fresh; mkdir -p "$UD/dreamteam-x.timer"; iu install x; rc=$?
+[ "$rc" != 0 ] && [ -z "$(ls -A "$UD/dreamteam-x.timer")" ] && ! grep -q 'enable' "$T/log" \
+  && pass "7 a directory where a unit goes: refused, nothing moved into it, nothing enabled" || fail "7 dir: rc $rc $(ls -laR "$UD" | head -12)"
+# 8. after placement a failure puts the old state back: a failed reload, or a failed placement part way through a list
+fresh; mkdir -p "$UD"; printf 'old service\n' > "$UD/dreamteam-x.service"; printf 'old timer\n' > "$UD/dreamteam-x.timer"
+sed -i 's|^case " \$\* " in$|case " $* " in\n  *" daemon-reload "*) [ -e "'"$T"'/reload-fails" ] \&\& exit 1 ;;|' "$T/bin/systemctl"
+: > "$T/reload-fails"; iu install x; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$UD/dreamteam-x.service")" = 'old service' ] && [ "$(cat "$UD/dreamteam-x.timer")" = 'old timer' ] && ! grep -q 'enable' "$T/log" \
+  && pass "8 a failed daemon-reload: the old units are put back, nothing enabled, exit 1" || fail "8 reload: rc $rc svc=[$(cat "$UD/dreamteam-x.service" 2>&1 | head -1)] log=[$(cat "$T/log")]"
+fresh; printf '[Unit]\nDescription=y\n[Service]\nType=oneshot\nExecStart=/usr/bin/bash %%h/Projects/dreamteam/scripts/x-check.sh\n' > "$T/root/systemd/dreamteam-y.service"
+printf '[Unit]\nDescription=y timer\n[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n' > "$T/root/systemd/dreamteam-y.timer"
+printf '#!/bin/bash\nfor a; do last=$a; done\ncase "$last" in */dreamteam-y.service) exit 1 ;; esac\nexec /usr/bin/mv "$@"\n' > "$T/bin/mv"; chmod +x "$T/bin/mv"
+iu install x y; rc=$?
+[ "$rc" != 0 ] && [ ! -e "$UD/dreamteam-x.service" ] && [ ! -e "$UD/dreamteam-x.timer" ] && ! grep -q 'daemon-reload\|enable' "$T/log" \
+  && pass "8 a placement that fails part way through a list: the units already placed are taken back, no reload" || fail "8 partial: rc $rc $(ls -la "$UD")"
+fresh; mkdir -p "$UD"; printf 'old timer\n' > "$UD/dreamteam-x.timer"; iu install x; rc=$?
+[ "$rc" = 0 ] && cmp -s "$UD/dreamteam-x.timer" "$T/root/systemd/dreamteam-x.timer" && ! ls -A "$UD" | grep -q '^\.' \
+  && pass "8 control: a good install replaces the old unit and leaves no backup or temp file behind" || fail "8 good: rc $rc $(ls -la "$UD")"
+
+# 9. a timer that starts another unit, or Also= in either file: refused (enable would reach past the pair)
+fresh; printf 'Unit=dbus.service\n' >> "$T/root/systemd/dreamteam-x.timer"; iu install x; rc=$?
+refused "$rc" && grep -q 'other than dreamteam-x.service' "$T/out" && pass "9 a timer with Unit= another unit: refused" || fail "9 Unit=: rc $rc: $(cat "$T/out")"
+fresh; printf 'Unit=dreamteam-x.service\n' >> "$T/root/systemd/dreamteam-x.timer"; iu install x; rc=$?
+[ "$rc" = 0 ] && pass "9 control: Unit= naming its own service installs" || fail "9 Unit= own: rc $rc: $(cat "$T/out")"
+fresh; printf 'Also=pipewire.service\n' >> "$T/root/systemd/dreamteam-x.timer"; iu install x; rc=$?
+refused "$rc" && grep -q 'Also=' "$T/out" && pass "9 Also= in the timer: refused" || fail "9 Also=: rc $rc: $(cat "$T/out")"
+
 echo "---"; echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
