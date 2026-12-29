@@ -15,3 +15,4 @@ claude-config hook tests have that name and ran in no gate ticket: `test-hook-la
   the unittest-word part; the exit anywhere in the file instead of last.
 - **Real files:** claude-config ad880a46, its three `test-*.py` through the new script with pytest off: 0, 0, 0, exit 0.
 - **Known limit:** a script that swallows its own failures and exits 0 reads 0, as a `test-*.sh` does.
+- **PR:** #852; ordered by Sen 12-29 13:32.
