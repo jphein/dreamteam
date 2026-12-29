@@ -41,6 +41,8 @@
 #   there is a plain file (mode 100644). Anything else with --suite none is exit 2, the offending paths named; a tree
 #   that cannot be read whole is exit 3. "none.", "none (docs only)" and the like are held to the same; over 300
 #   changed files it is always exit 2.
+#   On a PR that touches a sensitive path (SENSITIVE_RE below) --gated-sha must also BE the head: a head that moved since
+#   the suite is exit 2 with both shas named, never a CI re-gate (Flow 08af72fa).
 #
 # The merge counts only when the API says so: a non-zero exit of the merge call, or an answer without merged:true,
 #   exits 3 and prints what GitHub said (same row). The head sha read from the API is that call's sha guard, so it
@@ -71,7 +73,8 @@
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
-#   2  usage error (also --gated-sha without --gate-rc 0 --suite; --suite none on a PR that is not docs only)
+#   2  usage error (also --gated-sha without --gate-rc 0 --suite; --suite none on a PR that is not docs only;
+#      on a sensitive PR, once its file list is read, a --gated-sha that is not the head)
 #   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
 #   5  MERGED, but --delete-branch kept the branch: a PR stacked on it could not be retargeted (or the list not read)
@@ -247,6 +250,15 @@ if [[ "${SUITE,,}" =~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]; then   # "none.", "none (
     exit 2
   fi
   SUITE="none (docs only)"
+fi
+# And the line counts for the head it ran on only (review of dt#799, round 2): a push after the suite moved the head, and
+# the line for the old one satisfied the rule above while CI re-gated the new one.
+if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then
+  echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths, and its full-suite line is for another head:" >&2
+  printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
+  echo "  the suite ran at $GATED_SHA; the head is now $headsha" >&2
+  echo "  run the full suite at the head, then: $0 --gated-sha $headsha --gate-rc 0 --suite \"<the full suite command>\" [--ran-on HOST] $repo $pr" >&2
+  exit 2
 fi
 # stamp_at_head: stamped=1 when an OWNER or MEMBER comment's whole body is a stamp at the head; returns 1 when the
 # comments cannot be read (gh's exit: a failing page, or a page its --jq refuses), and nothing in them is believed.

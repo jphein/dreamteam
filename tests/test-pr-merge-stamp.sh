@@ -311,6 +311,13 @@ run --dry-run --gated-sha "$HEAD"; [ "$rc" = 2 ] && ! merged && ! grep -q "DRY R
   && ok "... and a dry run says the same (exit 2)" || bad "sens-gated dry [$rc $out]"
 DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs" run --gated-sha "$HEAD" --gate-rc 0 --suite "bash tests/run.sh"
 [ "$rc" = 0 ] && merged && grep -q "gate skipped" <<<"$out" && ok "with --gate-rc 0 --suite the sensitive PR merges on the gated head" || bad "sens-suite [$rc $out]"
+old=ffffffffffffffffffffffffffffffffffffffff   # the line counts for the head it ran on only (review of dt#799, round 2)
+for d in "" --dry-run; do
+  # shellcheck disable=SC2086  # no flag at all when empty
+  run $d --gated-sha "$old" --gate-rc 0 --suite "bash tests/run.sh"
+  [ "$rc" = 2 ] && ! merged && grep -q "the suite ran at $old; the head is now $HEAD" <<<"$out" \
+    && ok "a suite line for another head is refused on a sensitive PR${d:+ ($d)}: exit 2, both shas named" || bad "sens-moved$d [$rc $out]"
+done
 run; [ "$rc" = 0 ] && merged && ok "a sensitive PR without --gated-sha goes through the CI gate as before" || bad "sens-ci [$rc $out]"
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"
 run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 0 ] && merged && ok "an ordinary PR merges on the gated head with its suite line" || bad "plain-gated [$rc $out]"
