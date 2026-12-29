@@ -189,9 +189,15 @@ esac; done
 
 MARK='fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}'
 DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*(; | \|$)'      # the due mark, as --dated writes it
-# a row's last closed or reopened mark, "closed" or "reopened" (empty: neither)
-last_state() { printf '%s\n' "$1" | awk -F'; ' '{ sub(/ \|$/, ""); for (i = 2; i <= NF; i++)
+# a row's last closed or reopened mark in its FIX cell, "closed" or "reopened" (empty: neither). The Fix cell only: a
+# "; closed: …" in the What cell is the filer's text, never a mark (reader's row on #709)
+last_state() { printf '%s\n' "$1" | awk "$AWK_LIB"'{ print fix_raw($0) }' | awk -F'; ' '{ for (i = 2; i <= NF; i++)
   if ($i ~ /^(closed|reopened): .+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) s = substr($i, 1, index($i, ":") - 1) } END { print s }'; }
+# what --reopen may do with a row, read as --by-lane reads it (is_open on the Fix cell): "closed" when what follows its
+# last reopened mark closes it (a closed mark, a shipped "fixed:", "merged", "done"), else "reopened" when it carries a
+# reopened mark, else "never" (reader's row on #709: a shipped row whose problem came back is reopened too)
+reopen_state() { printf '%s\n' "$1" | awk "$AWK_LIB"'{ f = fix_raw($0)
+  if (!is_open(f)) print "closed"; else if (f ~ /(^|; )reopened: .+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9](; |$)/) print "reopened"; else print "never" }'; }
 [ -z "$SINCE" ] || [ "$MODE" = count ] || usage
 [ "$BYLANE" = 0 ] || [ "$MODE" = count ] || usage
 [ -z "$OUT" ] || [ "$BYLANE" = 1 ] || usage
@@ -534,7 +540,7 @@ scrub_check() {  # $1 a file of what is written, $2 what it is (for the refusal)
 }
 
 if [ "$MODE" = dated ] || [ "$MODE" = closed ] || [ "$MODE" = reopen ]; then printf '%s\n' "$MTEXT" > "$W/mark"; public_check "$W/mark"
-  [ "$MODE" = dated ] || scrub_check "$W/mark"   # a --dated mark holds its owner, a lane name by design: not scanned; a closed or reopened reason is
+  [ "$MODE" = dated ] || scrub_check "$W/mark"   # a --dated mark holds its owner, a lane name by design: not scanned; a closed or reopened reason is scanned
 elif [ "$MODE" != row ]; then :
 elif [ -n "$ROWFILE" ]; then
   [ "$#" -eq 0 ] || usage
@@ -816,7 +822,7 @@ while :; do
       [ "$(last_state "$old")" != closed ] || die 4 "already closed: that row carries a closed mark"
       new="$pre $fixc; $MTEXT |" ;;
     reopen)
-      case "$(last_state "$old")" in
+      case "$(reopen_state "$old")" in
         closed) ;;
         reopened) die 4 "already reopened: that row carries a reopened mark" ;;
         *) die 22 "that row was never closed: nothing to reopen" ;;
