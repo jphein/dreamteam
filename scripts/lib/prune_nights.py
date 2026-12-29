@@ -82,7 +82,17 @@ is gone, left by a run that died between writing it and the rename aside, is rem
 What this keeps on purpose: a clone whose fix branch was squash-merged and deleted on the remote (its commits are
 not on the remote any more); a clone whose history was amended or rebased (the reflog holds the old commits).
 Ignored files (build output) in the clone's own tree are not looked at: these are the nightly's own fresh clones.
-In a linked worktree any ignored file keeps the clone (5b).
+In a linked worktree any ignored file keeps the clone (5b), except one under a tool-cache directory (REGENERABLE:
+__pycache__, .pytest_cache, .ruff_cache, .mypy_cache, .hypothesis, .venv, node_modules), which the next run rebuilds.
+Such a cache counts only as a DIRECTORY (an ignored regular file named `.venv` is somebody's file), and only when it
+holds no `.git` anywhere below it (pip -e checks a repository out under .venv/src, perhaps with unpushed commits) and
+nothing at its top that its tool does not write there (CACHE_LAYOUT: a hand-made .venv/NOTES.md keeps the clone).
+One level further down, a top directory of node_modules must be a package (a package.json), a scope of packages, or
+.bin/.pnpm/.cache, and a .venv's lib holds only interpreter directories (a hand-made node_modules/mylib keeps it).
+Deeper than that only a `.git` is looked for: a hand edit inside a real package is not seen. Some directories pass
+by NAME alone, so what is inside them is pruned whatever it is: node_modules/.bin, node_modules/.cache and
+node_modules/.pnpm, a .venv's bin, share and other top dirs it writes, and each python<N> (or pypy<N>, site-packages)
+dir of its lib. A hand-written file in one of them (a script dropped into .venv/bin) goes with its clone.
 A limit of rule 5b, stated plainly: it judges the worktrees as they are during the second judgment. Between that
 judgment and the rename into the quarantine nothing is locked (nothing in the fleet locks a clone or its worktrees),
 so a file a short-lived writer creates in an internal worktree there, or a `git worktree add` that links a new
@@ -465,9 +475,128 @@ def open_below(clone_fd, rel):
             os.close(cur)
 
 
-def tree_clean(path, *pre, ignored=False):
+# Ignored entries that are only ever tool caches, rebuilt by the next run (#250 C): a linked worktree whose ignored
+# files all sit under one of these directory names does not keep its clone. Matched as a WHOLE path component, so
+# `.venv-notes/` is not one; an entry below such a directory (`.venv/bin/x`) is.
+REGENERABLE = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis", ".venv",
+                         "node_modules"})
+
+
+def cache_dir(entry):
+    """The tool-cache directory an ignored status entry is in (its path in the work tree), or None. A component
+    counts only as a DIRECTORY (#762 r1 row 1): git ends a directory's entry with "/", and every component before
+    the last is one; a last component without "/" is a file, which may be the only copy of someone's notes."""
+    parts = entry.rstrip("/").split("/")
+    for i in range(len(parts) if entry.endswith("/") else len(parts) - 1):
+        if parts[i] in REGENERABLE:
+            return "/".join(parts[:i + 1])
+    return None
+
+
+VERSION_DIR = re.compile(r"^[0-9]+(\.[0-9]+)*$").match
+# What each tool writes at the top of its cache directory (#762 r1 row 2): (names allowed for a file or symlink there,
+# test for a directory's name there). None: only *.pyc / *.pyo files. Any other name keeps the clone.
+CACHE_LAYOUT = {
+    "__pycache__": (None, lambda n: False),
+    ".pytest_cache": ({"README.md", "CACHEDIR.TAG", ".gitignore"}, {"v"}.__contains__),
+    ".ruff_cache": ({"CACHEDIR.TAG", ".gitignore"}, VERSION_DIR),
+    ".mypy_cache": ({"CACHEDIR.TAG", ".gitignore", "missing_stubs"}, VERSION_DIR),
+    ".hypothesis": ({".gitignore"}, lambda n: True),
+    ".venv": ({"pyvenv.cfg", ".gitignore", "CACHEDIR.TAG", ".lock", "lib64"},
+              {"bin", "Scripts", "lib", "lib64", "Lib", "include", "Include", "share", "etc"}.__contains__),
+    "node_modules": ({".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml"}, lambda n: True),
+}
+CACHE_WALK_MAX = 500000   # entries looked at below one cache before it counts as too large to check (it keeps)
+# One level further down (#762 r2 row 3): a top directory of node_modules counts as npm's only when it is a package
+# (holds a package.json), a scope (@x, every entry of it a package) or one of NM_TOOL_DIRS; a lib directory of a
+# .venv holds only the interpreters' directories (VENV_LIB_DIR: python3.12, python3.13t of a free-threaded build,
+# pypy3.10, site-packages). Anything else may be a hand edit's only copy.
+NM_TOOL_DIRS = frozenset({".bin", ".pnpm", ".cache"})
+VENV_LIBS = frozenset({"lib", "lib64", "Lib"})
+VENV_LIB_DIR = re.compile(r"^((python|pypy)[0-9]+(\.[0-9]+)*t?|site-packages)$").match
+
+
+def sub_ok(fd, name, test):
+    """True when the directory <name> under fd (not followed if a link) passes test(its fd); False on any error."""
+    try:
+        sub = os.open(name, NOFOLLOW_DIR, dir_fd=fd)
+    except OSError:
+        return False
+    try:
+        return test(sub)
+    finally:
+        os.close(sub)
+
+
+def is_package(fd):
+    try:
+        return stat.S_ISREG(os.stat("package.json", dir_fd=fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def is_scope(fd):
+    names = os.listdir(fd)
+    return bool(names) and all(sub_ok(fd, n, is_package) for n in names)
+
+
+def is_venv_lib(fd):
+    return all(VENV_LIB_DIR(n) and sub_ok(fd, n, lambda _f: True) for n in os.listdir(fd))
+
+
+def below_ok(kind, fd, n):
+    """The second-level test for the top directory <n> of a cache of <kind> (#762 r2 row 3)."""
+    if kind == "node_modules":
+        if n in NM_TOOL_DIRS:
+            return True
+        return sub_ok(fd, n, is_scope if n.startswith("@") else is_package)
+    if kind == ".venv" and n in VENV_LIBS:
+        return sub_ok(fd, n, is_venv_lib)
+    return True
+
+
+def cache_alien(wt_fd, rel):
+    """None when the tool-cache directory <rel> under the held work tree holds only its tool's output, else why the
+    clone stays (#762 r1 row 2). Every component is opened without following a link; nothing is followed below."""
+    fd, why = open_below(wt_fd, rel)
+    if why:
+        return "a cache directory that could not be opened"
+    try:
+        errors, seen = [], 0
+        for _top, dirs, fls, _dfd in os.fwalk(".", dir_fd=fd, follow_symlinks=False, onerror=errors.append):
+            if ".git" in dirs or ".git" in fls:
+                return "a git repository inside a cache directory (it may hold unpushed commits)"
+            seen += len(dirs) + len(fls)
+            if seen > CACHE_WALK_MAX:
+                return "a cache directory too large to check"
+        if errors:
+            return "a cache directory that could not be read whole"
+        kind = rel.rsplit("/", 1)[-1]
+        files, dir_ok = CACHE_LAYOUT[kind]
+        names = os.listdir(fd)
+        if kind == ".venv" and "pyvenv.cfg" not in names:
+            return "a cache directory holding what its tool does not write (a .venv without pyvenv.cfg)"
+        for n in names:
+            m = os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(m):
+                good = dir_ok(n) and below_ok(kind, fd, n)
+            elif stat.S_ISREG(m) or stat.S_ISLNK(m):
+                good = n.endswith((".pyc", ".pyo")) if files is None else n in files
+            else:
+                good = False
+            if not good:
+                return "a cache directory holding what its tool does not write (it may be the only copy)"
+        return None
+    except OSError:
+        return "a cache directory that could not be read whole"
+    finally:
+        os.close(fd)
+
+
+def tree_clean(path, *pre, ignored=False, wt_fd=None):
     """Rule 5's tree checks for one work tree, None or why not. `pre`: git options naming a linked worktree.
-    `ignored`: an ignored file counts too (a linked worktree, rule 5b)."""
+    `ignored`: an ignored file counts too (a linked worktree, rule 5b), unless it is in a tool cache that `wt_fd`
+    (the held work tree) shows holds only its tool's output."""
     # BEFORE status: the index, read without touching the work tree. A gitlink (mode 160000) is a submodule; a
     # populated one has its OWN .git and config, which this tool has not read, and `status` would recurse into it
     # and could run a filter defined there. So a clone with any gitlink is not selected, and status never sees one.
@@ -484,8 +613,13 @@ def tree_clean(path, *pre, ignored=False):
     entries = [e for e in out.split("\0") if e]
     if any(not e.startswith("!! ") for e in entries):
         return "uncommitted or untracked files"
-    if entries:
+    caches = {cache_dir(e[3:]) for e in entries}
+    if None in caches or (caches and wt_fd is None):
         return "ignored files (in a worktree they may be the only copy of its work)"
+    for c in sorted(caches):
+        why = cache_alien(wt_fd, c)
+        if why:
+            return f"ignored files: {why}"
     rc, out = git(path, *pre, "ls-files", "-v", "-z")
     if rc != 0:
         return "git could not list the index"
@@ -558,7 +692,8 @@ def worktree_clean(path, clone_fd, home, i, ent, rel, wt_fd):
             return "git could not compare a worktree's HEAD with the remote"
         if int(out.strip()) != 0:
             return "a worktree detached on a commit no remote branch holds"
-    why = tree_clean(path, f"--git-dir={ent}", f"--work-tree=/proc/{os.getpid()}/fd/{wt_fd}", ignored=True)
+    why = tree_clean(path, f"--git-dir={ent}", f"--work-tree=/proc/{os.getpid()}/fd/{wt_fd}", ignored=True,
+                     wt_fd=wt_fd)
     if why:
         return f"a worktree ({rel[:80]}): {why}" if re.match(r"^[A-Za-z0-9._/-]+$", rel[:80]) else f"a worktree: {why}"
     # the path walked again: it must still lead, without a link, to the directory that was read
