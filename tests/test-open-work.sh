@@ -404,6 +404,11 @@ check "shipped mark: no sha, no date, other words or a later reopened mark stays
 # 24. friction-row.sh counts a fixed mark with text after its date (rows carry "(#310)"); open-work uses the same pattern
 reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: example-org/example-repo@7b77d58aa 2026-12-25 (#310) |' '| 2026-12-15 | b | x | open; fixed: abc1234 2026-12-25 (#460); due: 2026-12-27 lane-a |' >> "$TMP/def/TF.md"; run
 check "shipped mark: text after the date still closes (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+# 25. Oracle rows on #711 (12-29): a hand-edited cell must not read an open row as closed
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: abc1234 2026-12-20 did not fix it, still failing |' '| 2026-12-15 | b | x | open; closed: once #712 lands 2099-01-15 |' '| 2026-12-15 | c | x | open; closed: dup 2026-12-25; STILL OPEN verified 2026-12-28: still broken |' '| 2026-12-15 | d | x | open: users see "x; fixed: deadbee 2026-01-01" in the log |' '| 2026-12-15 | e | x | open; fixed: abc1234 2099-01-01 |' >> "$TMP/def/TF.md"; run
+check "marks: unfinished words after a fixed mark, a future date, a later STILL OPEN, or a mark inside quotes stays open (1 base + 5)" '[ "$(src tooling_friction "s[\"count\"]")" = 6 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; closed: dup 2026-12-25; the "x" test passes again |' '| 2026-12-15 | b | x | open: users said "slow"; fixed: abc1234 2026-12-25 |' '| 2026-12-15 | c | x | open; closed: dup 2026-12-25; STILL OPEN verified 2026-12-28; closed: really moot 2026-12-28 |' >> "$TMP/def/TF.md"; run
+check "marks: a quote that closes before the mark, words after a closed reason, and a closed mark after a STILL OPEN line still close (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
 MARK_SH=$(sed -n "s/^MARK='\(.*\)'$/\1/p" "$ROOT/scripts/friction-row.sh")
 check "the fixed pattern is friction-row.sh's MARK, character for character" '[ -n "$MARK_SH" ] && grep -qF -- "r\"$MARK_SH\"" "$ROOT/scripts/lib/open_work.py"'
 
