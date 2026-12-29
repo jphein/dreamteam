@@ -16,7 +16,7 @@ q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
 case "$*" in
   *"/compare/main...$HEAD"*) jq -r "$q" "$T/compare.json" ;;
   *"/git/trees/$HEAD?recursive=1"*) [ -f "$T/tree.json" ] || { echo '{"message":"Not Found"}'; exit 1; }; jq -r "$q" "$T/tree.json" ;;
-  *"/issues/7/comments"*) jq -n --arg b "sen-stamp: $HEAD" '[{author_association: "OWNER", body: $b}]' | jq -r "$q" ;;
+  *"/issues/7/comments"*) jq -n --arg b "$SS" '[{author_association: "OWNER", body: $b}]' | jq -r "$q" ;;
   *"-X PUT"*"/pulls/7/merge"*) printf 'true\tmerged\t9999999999999999999999999999999999999999\n' ;;
   *".commit.tree.sha"*) echo 7777777777777777777777777777777777777777 ;;
   *"/pulls/7/files"*) jq '.files' "$T/compare.json" | jq -r "$q" ;;
@@ -28,7 +28,10 @@ esac
 FAKE
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$T/lgs-args"\n' > "$t/lgs"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"
 chmod +x "$t/gh" "$t/lgs" "$t/gate"
-export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
+. "$(dirname "$0")/lib/sen-stamp-key.sh"   # a THROWAWAY key in this test's temp dir (Flow 9358f391)
+sen_stamp_key "$t/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
+SS=$(sen_stamp o/r 7 "$HEAD")
+export T="$t" HEAD SS DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
 run(){ : > "$t/calls"; rm -f "$t/lgs-args"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 # pr MODE:PATH… : the PR changes these paths; mode "gone" = deleted, "PATH<OLD" = renamed from OLD (which is gone)
