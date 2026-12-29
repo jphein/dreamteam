@@ -56,8 +56,8 @@ mutant "the job is not in the key" '"$WHO" "$JOBN" "$SHARD" | sha256sum' '"$WHO"
 mutant "the shard is not in the key" '"$WHO" "$JOBN" "$SHARD" | sha256sum' '"$WHO" "$JOBN" | sha256sum' '2f|2g'
 mutant "no --job is a job too" 'if [ "$JOBSET" = 1 ]; then   # under the queue lock' 'if true; then   # under the queue lock' '2f|2g'
 mutant "the wait loop does not look" '  ! superseded || giveway
-  if underfloor' '  if underfloor' '2j|2k'
-mutant "a won slot is kept" ' ! superseded || giveway   # a newer one came' ' :   # a newer one came' '2u'
+  if underfloor' '  if underfloor' '2a'
+mutant "a won slot is kept" ' ! superseded || giveway   # a newer one came' ' :   # a newer one came' '2z'
 mutant "admission does not look" '      ! superseded || giveway   # not' '      :   # not' '2l'
 mutant "73 is 75" 'jobrec 73 $((SECONDS - t_in)) 0 "${CMD0[@]}"; exit 73' 'jobrec 75 $((SECONDS - t_in)) 0 "${CMD0[@]}"; exit 75' '2b'
 mutant "no line says why" 'echo "heavy-run: superseded: a newer' ': "heavy-run: superseded: a newer' '2c'

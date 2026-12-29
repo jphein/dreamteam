@@ -4,7 +4,7 @@ One snapshot of a two-slot host at 10:25: `systemctl --user list-units 'heavy-ru
 with the same generic description. 2 ran their job, 1 held a slot and waited for load, 16 stood in line. The host was read
 as running eighteen jobs at once; the job log says it never ran more than 4 in the last three days.
 
-- `tests/test-heavy-run-state.sh` (48 checks; two halves side by side, about 55 s): the description of a `--detach` unit
+- `tests/test-heavy-run-state.sh` (49 checks; two halves side by side, about 55 s): the description of a `--detach` unit
   (WAITING, ADMITTING, RUNNING, RELAY) and `--job NAME`. systemd-run and systemctl are stubs there.
 - `tests/perturb-heavy-run-state.sh` (37 mutants): each on its own fresh copy, JOBS side by side; a mutant counts only when the
   check it names fails.

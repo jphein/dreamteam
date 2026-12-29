@@ -120,11 +120,12 @@ fi
 if [ "$PART" = 2 ]; then
 # ---- 2. --job NAME
 sub() { local t=$1; shift; bash "$S" --wait 40 "$@" -- bash -c 'echo "$0" >> "$1"' "$t" "$L.ran" ${JARG:-} 2> "$T/err-$t" & eval "P_$t=\$!"; }
-rc_of() { local v="P_$1"; wait "${!v}"; R=$?; }   # sets R (never in $( ): wait needs this shell's own child)
+rc_of() { local v="P_$1" s=$SECONDS; wait "${!v}"; R=$?; E=$((SECONDS - s)); }   # sets R, and E: seconds waited (never in $( ): wait needs this shell's own child)
+# A replaced run that only leaves at its own deadline (40 s here) ends 73 too, so the rows below also ask that it left early.
 ran() { tr '\n' ' ' < "$L.ran" 2>/dev/null; }
 # 2a. the first in line, blocked on the one slot, is replaced; so is a second; the newest runs
 case_; hold; sub old --who w --job j; queued 1; sleep 1.2; sub mid --who w --job j; queued 2; sub new --who w --job j
-rc_of old; r1=$R; rc_of mid; r2=$R; [ ! -e "$T/rel" ] && ok "2a: replaced waiters leave while the slot is still held" || bad "2a: released early"
+rc_of old; r1=$R; e1=$E; rc_of mid; r2=$R; [ ! -e "$T/rel" ] && [ $((e1 + E)) -lt 20 ] && ok "2a: replaced waiters leave at once, while the slot is still held" || bad "2a: they left after ${e1}s and ${E}s"
 touch "$T/rel"; rc_of new; [ "$r1 $r2 $R" = "73 73 0" ] && [ "$(ran)" = "new " ] && ok "2b: three submissions of one job: 73, 73, and only the newest runs" || bad "2b: $r1 $r2 $R ran [$(ran)]"
 grep -qE '^heavy-run: superseded: a newer submission of job j by w is in line \(this one: 20[^)]*\); CMD not run$' "$T/err-old" && ok "2c: the replaced run says why" || bad "2c: $(cat "$T/err-old")"
 [ "$(grep -c ' who=w .* exit=73 ' "$T/jobs.log")" = 2 ] && ok "2d: the job log records 73" || bad "2d: $(cat "$T/jobs.log")"
@@ -144,13 +145,13 @@ case_; export HEAVY_RUN_SMALL_LOCK="$L" HEAVY_RUN_LANE_HOSTS="${me%%.*}"; printf
 export HEAVY_RUN_MEMINFO="$T/mem"
 HEAVY_RUN_MEM_FLOOR_MB=9000 HEAVY_RUN_QPOLL=3 bash "$S" --small --who w --job j --wait 40 -- touch "$T/ran-mem" 2> "$T/err-mem" & P_mem=$!
 waitfor "grep -q 'waiting for memory' '$T/err-mem'"; bash "$S" --small --who w --job j --wait 5 -- true 2>/dev/null; r1=$?
-rc_of mem; [ "$r1 $R" = "0 73" ] && [ ! -e "$T/ran-mem" ] && ok "2j: a memory waiter is replaced by a newer run that has already ended" || bad "2j: $r1 $R $(cat "$T/err-mem")"
+rc_of mem; [ "$r1 $R" = "0 73" ] && [ "$E" -lt 20 ] && [ ! -e "$T/ran-mem" ] && ok "2j: a memory waiter is replaced by a newer run that has already ended" || bad "2j: $r1 $R after ${E}s $(cat "$T/err-mem")"
 unset HEAVY_RUN_MEMINFO HEAVY_RUN_SMALL_LOCK HEAVY_RUN_LANE_HOSTS
 # 2k. a waiter at its lane's running cap is replaced
 case_; export HEAVY_RUN_SLOTS=2 HEAVY_RUN_LANE_CAP=1
 bash "$S" --who w --wait 5 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done' "$T/rel" 2>/dev/null & HP=$!; waitfor "[ -s '$L.holder' ]"
-sub capd --who w --job j; waitfor "grep -q 'lane cap' '$T/err-capd'"; sub capn --who w --job j; rc_of capd; r1=$R; touch "$T/rel"; rc_of capn
-[ "$r1 $R" = "73 0" ] && [ "$(ran)" = "capn " ] && ok "2k: a waiter at the lane cap is replaced" || bad "2k: $r1 $R [$(ran)]"
+sub capd --who w --job j; waitfor "grep -q 'lane cap' '$T/err-capd'"; sub capn --who w --job j; rc_of capd; r1=$R; e1=$E; touch "$T/rel"; rc_of capn
+[ "$r1 $R" = "73 0" ] && [ "$e1" -lt 20 ] && [ "$(ran)" = "capn " ] && ok "2k: a waiter at the lane cap is replaced" || bad "2k: $r1 $R [$(ran)], the older after ${e1}s"
 export HEAVY_RUN_SLOTS=1; unset HEAVY_RUN_LANE_CAP; wait "$HP" 2>/dev/null
 # 2l. a run that holds a slot but waits for load has not started: replaced, and its slot goes to the newer one
 case_; export HEAVY_RUN_MAX_LOAD=5 HEAVY_RUN_ADMIT_SETTLE=0 HEAVY_RUN_ADMIT_LOCK="$T/admit"
@@ -178,6 +179,10 @@ wait "$HP" 2>/dev/null
 case_; hold; HEAVY_RUN_POLL=30 sub blk --who w --job j; queued 1; sleep 2.5; sub blkn --who w --job j; queued 2; sleep 0.3; touch "$T/rel"; rc_of blk; r1=$R; rc_of blkn
 [ "$r1 $R" = "73 0" ] && [ "$(ran)" = "blkn " ] && ok "2u: a slot won after the newer one came is given up" || bad "2u: $r1 $R [$(ran)]"
 wait "$HP" 2>/dev/null
+# 2z. the same with the lane lock held: the slot is given up at once, not after the wait for that lock (up to 30 s)
+case_; hold; lanehold w; HEAVY_RUN_POLL=30 sub zb --who w --job j; queued 1; sleep 2.5; sub zbn --who w --job j; queued 2; sleep 0.3; touch "$T/rel"; rc_of zb; r1=$R; e1=$E; touch "$T/lrel"; rc_of zbn
+[ "$r1 $R" = "73 0" ] && [ "$e1" -lt 15 ] && [ "$(ran)" = "zbn " ] && ok "2z: a slot won after the newer one came does not wait for the lane lock" || bad "2z: $r1 $R [$(ran)], the older after ${e1}s"
+wait "$HP" "$LP" 2>/dev/null
 # 2w. the newer one comes while the older holds the slot and waits for the lane lock: the older gives the slot up once it has that lock
 case_; lanehold w; sub ll --who w --job j; inclaim 2w; sub lln --who w --job j; queued 1; sleep 0.3; touch "$T/lrel"; rc_of ll; r1=$R; rc_of lln
 [ "$r1 $R" = "73 0" ] && [ "$(ran)" = "lln " ] && [ ! -e "$L.holder" ] && ok "2w: replaced while it waited for the lane lock: 73, only the newer one runs" || bad "2w: $r1 $R [$(ran)] $(cat "$T/err-ll")"
