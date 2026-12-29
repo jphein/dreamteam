@@ -674,5 +674,29 @@ pruned "$W/.pruning-proj-0123456789ab.home" && [ ! -e "$(cw .pruning-proj-012345
 [ -f "$(cw .pruning-held-0123456789ab.home)" ] && ok || bad "r2 #3 control: a record whose directory exists was removed"
 kept_as "$W/.pruning-held-0123456789ab" "untracked"
 
+# dreamteam#589: a record that could not be removed is not "removed". A read-only night holding an orphan record:
+# the unlink fails, so the record stays on disk and is listed under records_kept with the reason, never under
+# records_removed (root ignores directory modes, so the case needs a user the mode binds)
+if [ "$(id -u)" != 0 ]; then
+  W=2026-10-09; cw() { echo "$B/$W/$1"; }
+  mkdir -p "$B/$W"; printf 'gone\n' > "$(cw .pruning-ro-0123456789ab.home)"; chmod 555 "$B/$W"
+  prune; rc=$?
+  chmod 755 "$B/$W"
+  [ "$rc" = 0 ] && ok || bad "#589 run: rc $rc $(head -3 "$T/out/err")"
+  [ -f "$(cw .pruning-ro-0123456789ab.home)" ] && ok || bad "#589 fixture: the record in the read-only night is gone"
+  jq -e --arg r "$W/.pruning-ro-0123456789ab.home" '(.records_removed | index($r)) == null' "$T/out/res.json" >/dev/null && ok \
+    || bad "#589: a record that was not removed is listed under records_removed"
+  jq -e --arg r "$W/.pruning-ro-0123456789ab.home" '[.records_kept[] | select(.record == $r and (.why | length > 0))] | length == 1' "$T/out/res.json" >/dev/null && ok \
+    || bad "#589: the record that stayed is not under records_kept with a reason: $(jq -c '.records_kept' "$T/out/res.json")"
+  rm -f "$(cw .pruning-ro-0123456789ab.home)"; rmdir "$B/$W"
+else
+  echo "  SKIP: #589 read-only night (running as root: directory modes do not bind root)"
+fi
+# dreamteam#599 Oracle row: a record that is already gone when drop_record looks (a race) is not "kept": nothing stays
+out=$(python3 -I -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import prune_nights as p
+d = os.open(sys.argv[2], os.O_RDONLY); why = []
+print(p.drop_record(d, ".pruning-vanished-0123456789ab.home", why), why)' "$ROOT/scripts/lib" "$T" 2>&1)
+[ "$out" = "True []" ] && ok || bad "#599 row: a record already gone is reported as not removed: $out"
+
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]

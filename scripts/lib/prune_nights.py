@@ -28,7 +28,8 @@ Which clones. Inside a prunable night EVERY entry is judged the same way, whatev
 left by an interrupted run earns nothing; its set-aside record, a PLAIN FILE `<that name>.home`, is not an entry,
 while a directory or anything else with a record-shaped name is judged like any other entry; a record whose directory
 is gone, left by a run that died between writing it and the rename aside, is removed and listed under
-"records_removed"). It is selected (moved to quarantine) only when ALL of this holds:
+"records_removed"; one whose removal fails stays and is listed under "records_kept" with the reason, dreamteam#589).
+It is selected (moved to quarantine) only when ALL of this holds:
   1. It is a real directory (a symlink is never followed and never removed) with a plain `.git` directory whose
      storage is its own: `objects` and `refs` are real directories, `HEAD` and `config` are plain files, and there
      is no `commondir`, `objects/info/alternates` or `modules`. Linked worktrees (`.git/worktrees`) are allowed
@@ -404,13 +405,22 @@ def write_record(night_fd, rec, name):
         os.close(fd)
 
 
-def drop_record(night_fd, rec):
-    """Remove the set-aside record `rec` when it is a plain file; anything else there is left alone."""
+def drop_record(night_fd, rec, why=None):
+    """Remove the set-aside record `rec` when it is a plain file; anything else there is left alone. Returns whether
+    the unlink happened. When it did not, and `why` is a list, the reason is appended to it (dreamteam#589)."""
     try:
-        if stat.S_ISREG(os.stat(rec, dir_fd=night_fd, follow_symlinks=False).st_mode):
-            os.unlink(rec, dir_fd=night_fd)
-    except OSError:
-        pass
+        if not stat.S_ISREG(os.stat(rec, dir_fd=night_fd, follow_symlinks=False).st_mode):
+            if why is not None:
+                why.append("it is not a plain file")
+            return False
+        os.unlink(rec, dir_fd=night_fd)
+        return True
+    except FileNotFoundError:
+        return True          # gone before the stat or the unlink (a race): nothing stays, so it is not "kept"
+    except OSError as e:
+        if why is not None:
+            why.append(e.strerror or str(e))
+        return False
 
 
 def record_kind(night_fd, name):
@@ -440,7 +450,10 @@ def orphan_record(night_fd, night, rec, dry, res):
     except OSError:
         return
     if not dry:
-        drop_record(night_fd, rec)
+        why = []
+        if not drop_record(night_fd, rec, why):
+            res["records_kept"].append({"record": f"{night}/{rec}", "why": "not removed: " + (why[0] if why else "unknown")})
+            return
     res["records_removed"].append(f"{night}/{rec}")
 
 
@@ -1178,7 +1191,7 @@ def main(argv):
                    "report": {"dir": qnorm, "free_pct": None, "min_free_pct": min_free, "keep_days": keep_days, "refused": False}})
 
     res = {"tonight": tonight, "protected": [tonight], "moved": [], "expired": [], "kept": [], "ignored": [], "dry_run": dry,
-           "no_quarantine": [], "records_removed": [], "quarantine": [q["report"] for q in qs]}
+           "no_quarantine": [], "records_removed": [], "records_kept": [], "quarantine": [q["report"] for q in qs]}
     for q in qs:
         res["expired"] += expire(q, tonight, keep_days, dry)   # first: it frees the space the floor is about
         pct = free_pct(q)
