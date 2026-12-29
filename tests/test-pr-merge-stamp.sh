@@ -4,6 +4,7 @@
 # script needs one, --gated-sha included). A fake `gh` serves the PR, its files and its comments; the real gate script is
 # replaced by `true` so only the stamp logic is in question. No network, nothing is merged for real.
 set -uo pipefail
+unset REPO   # a REPO from the caller's environment would reach run()'s ${REPO-o/r} (Oracle on #547's merge, 12-29)
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prm.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
