@@ -40,7 +40,8 @@ ready() {   # the input box is on the screen: only a box state the parser recogn
 # The fleet default: what launch() passes as --model for a lane that names no model. Never left out (review r1 on PR 827):
 # without --model, ANTHROPIC_MODEL from the env file or from the settings sidecar's env, or the sidecar's own model, decides,
 # and `cc sonnet` on a host would start its lanes on Sonnet. --model outranks all three (measured on Claude Code 2.1.358
-# against a local stub API). The same id as EXPECTED_DEFAULT in model-default-check.sh; that one's suite pins the two.
+# against a local stub API). An id of the family model-default-check.sh judges (EXPECTED_FAMILY, claude-opus-<n>-<n>);
+# that one's suite pins the shape.
 LANE_DEFAULT_MODEL="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"
 # lane_model_ok <model>: may a LANE run on it? 0 for none (launch() then passes LANE_DEFAULT_MODEL) and for a
 # claude-opus-* id, with a [1m]-style suffix or without; 1 for anything else, the CLI's short names (opus, sonnet)

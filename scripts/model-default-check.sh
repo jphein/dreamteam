@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# dreamteam — CHECK model-default: does every fleet host's ~/.claude/settings.json set `.model` to the fleet default?
+# dreamteam — CHECK model-default: does every fleet host's ~/.claude/settings.json set `.model` to an Opus id?
 # (friction row b64488d.) READ-ONLY: nothing is written but the CHECK line; each host's settings file is only read.
 #
-# THE DEFAULT, from ONE constant (EXPECTED_DEFAULT below): docs/MODEL-POLICY.md, section "Fleet default" (the model a
-# session on any fleet host starts on when nothing names another: `claude-opus-5-5`). Change it there and here together.
+# THE DEFAULT IS A FAMILY, from ONE constant (EXPECTED_FAMILY below): docs/MODEL-POLICY.md, section "Fleet default" (the
+# model a session on any fleet host starts on when nothing names another is an Opus id, `claude-opus-<n>-<n>`). JP's rule
+# (2026-12-27 18:30) is family-level, "lanes themselves have to be opus", and the fleet runs more than one Opus (5.5 and
+# 5.6; every host's settings.json says claude-opus-5-6 since 2026-12-28 13:09), so one pinned id read a correct fleet as
+# fail. The shape is exact: claude-<family>-<digits>-<digits> and nothing else, so the bare alias `opus` (what it means
+# changes with the CLI), a suffix (`claude-opus-5-6-evil`, `claude-opus-5-6[1m]`), a dot or another family is wrong.
 #
-#   model-default-check.sh        read `.model` on every host in the list and judge it against the default
+#   model-default-check.sh        read `.model` on every host in the list and judge it against the family
 #
 # How each host is read: the local host (its name is `hostname -s`) directly from <claude home>/settings.json; every
 # other host over ssh (BatchMode, a short ConnectTimeout, so no prompt and no long hang), running python3 there on a
@@ -13,27 +17,30 @@
 # probe is bounded by `timeout`.
 #
 # Per host:
-#   ok           .model is exactly the default
-#   wrong        .model is set to anything else (a different id, or a value that is not a string)   -> fail
+#   ok           .model is an id of the family's exact shape (claude-opus-5-5, claude-opus-5-6, ...)
+#   wrong        .model is set to anything else (another family, the bare alias, a near miss, a non-string) -> fail
 #   unset        no .model key (the session then starts on the CLI's own default, not the fleet's) -> fail
 #   unreachable  ssh failed or timed out, or printed nothing usable                                 -> warn
 #   missing      no settings.json                                                                    -> warn
 #   unreadable   settings.json cannot be read (permissions, too large, an I/O error)                 -> warn
 #   invalid      settings.json is not valid JSON, or not a JSON object                               -> warn
-# WARN OR FAIL, the choice and its reason: a host whose value was READ and is not the default is fail (a known
+# WARN OR FAIL, the choice and its reason: a host whose value was READ and is not an Opus id is fail (a known
 # divergence: lanes on that host start on another model, at another price). A host that could NOT be judged is warn,
 # never ok: an unjudged host is not an ok one, but it is not a known divergence either, and gpu0/gpu1 sleep (a
 # sleeping host would otherwise turn the line red every hour for no policy reason). The line names every host that
-# is not ok, with its value or its reason. fail wins over warn; ok only when EVERY host is ok.
+# is not ok, with its value or its reason, and the ok line names every host with its own id (which Opus each host is on
+# stays visible). fail wins over warn; ok only when EVERY host is ok.
 #
-# Line:  CHECK model-default ok   · 5 hosts on claude-opus-5-5 (familiar, katana, serialhub, gpu0, gpu1) · hourly, owner Sen
-#        CHECK model-default fail · katana claude-sonnet-5-5; gpu1 unset; 3 ok, expected claude-opus-5-5 · hourly, owner Sen
-#        CHECK model-default warn · gpu0 unreachable; 4 ok, expected claude-opus-5-5 · hourly, owner Sen
+# Line:  CHECK model-default ok   · 5 hosts on Opus: familiar claude-opus-5-6, katana claude-opus-5-6, serialhub
+#                                    claude-opus-5-6, gpu0 claude-opus-5-5, gpu1 claude-opus-5-6 · hourly, owner Sen  (one line)
+#        CHECK model-default fail · katana claude-sonnet-5-5; gpu1 unset; 3 ok, expected an Opus id (claude-opus-<n>-<n>) · hourly, owner Sen
+#        CHECK model-default warn · gpu0 unreachable; 4 ok, expected an Opus id (claude-opus-<n>-<n>) · hourly, owner Sen
 # Every value from a settings file is escaped (anything outside printable ASCII becomes \xNN) and cut to 60
 # characters, so the result is ONE physical line.
 # Seams (tests need no real ssh): DREAMTEAM_MODEL_DEFAULT_HOSTS (space-separated, default "familiar katana serialhub
 #        gpu0 gpu1"), DREAMTEAM_MODEL_DEFAULT_SSH (the ssh command and its options, default below),
-#        DREAMTEAM_MODEL_DEFAULT_EXPECT (default EXPECTED_DEFAULT), DREAMTEAM_MODEL_DEFAULT_LOCAL (the host read
+#        DREAMTEAM_MODEL_DEFAULT_FAMILY (one lower-case word, default EXPECTED_FAMILY; anything else falls back to it),
+#        DREAMTEAM_MODEL_DEFAULT_LOCAL (the host read
 #        locally, default `hostname -s`), DREAMTEAM_MODEL_DEFAULT_TIMEOUT (seconds per host, default 20),
 #        DREAMTEAM_CLAUDE_HOME (the local claude home, default ~/.claude).
 # Exit: 0 line published (any status) · 1 line not published · 22 bad argument.
@@ -43,10 +50,12 @@ ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 . "$ROOT/scripts/lib/check-line.sh"
 [ "$#" -eq 0 ] || { echo "usage: model-default-check.sh" >&2; exit 22; }
 
-EXPECTED_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"
+EXPECTED_FAMILY="opus"   # docs/MODEL-POLICY.md "Fleet default": claude-opus-<n>-<n>
 NAME="$(check_name model-default)"
 OWNER="hourly, owner Sen"
-EXPECT="${DREAMTEAM_MODEL_DEFAULT_EXPECT:-$EXPECTED_DEFAULT}"
+FAMILY="${DREAMTEAM_MODEL_DEFAULT_FAMILY:-$EXPECTED_FAMILY}"; [[ "$FAMILY" =~ ^[a-z]{1,20}$ ]] || FAMILY="$EXPECTED_FAMILY"
+SHAPE="^claude-${FAMILY}-[0-9]+-[0-9]+\$"      # the whole value: bash's =~ anchors $ at the end of the string, not of a line
+EXPECT="an ${FAMILY^} id (claude-${FAMILY}-<n>-<n>)"
 HOSTS="${DREAMTEAM_MODEL_DEFAULT_HOSTS:-familiar katana serialhub gpu0 gpu1}"
 LOCAL="${DREAMTEAM_MODEL_DEFAULT_LOCAL:-$(hostname -s 2>/dev/null)}"
 TMO="${DREAMTEAM_MODEL_DEFAULT_TIMEOUT:-20}"; [[ "$TMO" =~ ^[1-9][0-9]{0,2}$ ]] || TMO=20
@@ -103,7 +112,7 @@ for h in $HOSTS; do
   r=$(probe "$h"); w="${r%%$'\t'*}"; v=""; [ "$w" = "$r" ] || v="${r#*$'\t'}"
   case "$w" in
     value)
-      if [ "$v" = "$EXPECT" ]; then okn=$((okn + 1)); oks+=("$h"); else bad+=("$h $v"); st=fail; fi ;;
+      if [[ "$v" =~ $SHAPE ]]; then okn=$((okn + 1)); oks+=("$h $v"); else bad+=("$h $v"); st=fail; fi ;;
     unset)   bad+=("$h unset"); st=fail ;;
     *)       bad+=("$h $w${v:+ ($v)}"); [ "$st" = fail ] || st=warn ;;
   esac
@@ -111,7 +120,7 @@ done
 
 join() { local sep="$1" out="" x; shift; for x in "$@"; do out+="${out:+$sep}$x"; done; printf '%s' "$out"; }
 if [ "$st" = ok ] && [ "$okn" -gt 0 ]; then
-  fact="$okn hosts on $EXPECT ($(join ', ' "${oks[@]}"))"
+  fact="$okn hosts on ${FAMILY^}: $(join ', ' "${oks[@]}")"
 elif [ "$st" = ok ]; then
   st=warn; fact="no host to check (the host list is empty)"
 else
