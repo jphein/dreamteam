@@ -27,11 +27,17 @@ M = [
     ("L18-cap-zero-steps-down", 'if [ "$LANECAP" -gt 1 ] && [ "$lr" -ge 1 ]', 'if [ "$lr" -ge 1 ]'),
     ("L19-step-down-not-said", 'capnow=1; capwhy="cap 1 while another lane waits', 'capnow=1; capwhy="cap 1 (another lane'),
     # the lane lock: the cap check and the slot take are one step for a lane (incident 2026-12-26 20:0x)
-    ("L20-claim-skipped", 'elif lane_claim "$@"; then break', 'elif true; then break'),
+    ("L20-claim-skipped", 'else lcs=0; lane_claim "$@" || lcs=$?', 'else lcs=0'),
     ("L21-claim-no-recount", 'if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u "$lf"', 'if false; then flock -u "$lf"'),
     # #772 r1 row 1: the lane lock itself (oracle mutants O1 and O3; the suite's races 17 and 18 kill them)
-    ("L22-claim-without-the-lane-lock", 'flock -w 30 "$lf" || { exec {lf}>&-; return 1; }', 'true || { exec {lf}>&-; return 1; }'),
+    ("L22-claim-without-the-lane-lock", '"$lf" || { exec {lf}>&-; return 2; }', '"$lf" || true'),
     ("L23-a-lane-lock-per-class", '/heavy-lane.$(clean "$WHO" 64', '/heavy-lane.$CLASS.$(clean "$WHO" 64'),
+    # #774: the lane lock's wait is bounded by the deadline and said as itself (row 1); our holder file goes before the slot (row 2)
+    ("L24-lane-lock-wait-unbounded", 'lw=$(left_us); [ "$lw" -le 30000000 ] || lw=30000000; [ "$lw" -gt 0 ] || lw=0', 'lw=30000000'),
+    ("L25-busy-lock-returns-cap", '{ exec {lf}>&-; return 2; }', '{ exec {lf}>&-; return 1; }'),
+    ("L26-busy-lock-said-as-cap", '[ "$lcs" = 2 ] && why=lanelock', '[ "$lcs" = 9 ] && why=lanelock'),
+    ("L27-busy-lock-deadline-not-said", 'before_dl || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to', 'true || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to'),
+    ("L28-holder-kept-past-the-unlock", '  if [ "$LANECAP" != 0 ] && [ -n "${tok:-}" ]; then ! grep -qF -- "$tok" "$HOLDER" 2>/dev/null || rm -f -- "$HOLDER"; fi\n', ''),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":
