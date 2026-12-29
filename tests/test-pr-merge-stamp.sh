@@ -338,6 +338,9 @@ sen_stamp o/r 7 "$HEAD" > "$t/comments"; run
 run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 0 ] && merged && ok "signed: …and on --gated-sha" || bad "signed-ok-gated [$rc $out]"
 sen_stamp o/r 7 0000000000000000000000000000000000000000 > "$t/comments"; run
 [ "$rc" = 4 ] && ! merged && ok "signed: a stamp signed in full for ANOTHER sha (a push voided it) is refused" || bad "signed-oldhead [$rc $out]"
+# the head check is the whole sha: a full signed stamp for another sha that shares the head's first 7 is no stamp
+sen_stamp o/r 7 abc1234000000000000000000000000000000000 > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "signed: a stamp signed in full for another sha sharing the head's first 7 is refused" || bad "signed-sameprefix [$rc $out]"
 sen_stamp o/r 7 "$HEAD" "$t/sk2/key" > "$t/comments"; run
 [ "$rc" = 4 ] && ! merged && ok "signed: a stamp signed by ANOTHER key is refused" || bad "signed-otherkey [$rc $out]"
 sen_stamp o/r 8 "$HEAD" > "$t/comments"; run
