@@ -689,6 +689,13 @@ load 12.00; sj b4; waits b4; go b2; sleep 2.5
 go b3; on b4 && ok "18s b: and it starts when none runs, at any load" || bad "18s b: alone, it did not start at a high load"
 [ "$(cat "$S2"/b?.starts | wc -l)" = 4 ] && ok "18s e: every job started once" || bad "18s e: starts $(cat "$S2"/b?.starts | wc -l), not 4"
 done2 b1 b2 b3 b4
+# both slots free, an older live waiter that has not looked yet: at a high load there is one slot, and it is the older one's
+sleep 60 & old=$!; mkdir -p "$S2/lock.queue"; echo "who=older class=small since=x" > "$S2/lock.queue/00000000000000000001.$old.0"
+load 4.00; two bash "$S" --small --wait 0 -- touch "$S2/ran" 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$S2/ran" ] && ok "18s e: both slots free, load high: a newcomer leaves the one start to the older waiter" || bad "18s order: rc $rc, it went first"
+load 3.99; two bash "$S" --small --wait 0 -- touch "$S2/ran" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$S2/ran" ] && ok "18s a: both slots free, load low: it takes the other one" || bad "18s order low: rc $rc"
+kill $old; wait $old 2>/dev/null; rm -f -- "$S2/ran" "$S2/lock.queue"/*
 # a load that cannot be read is a high one
 rm -f "$S2/load"; sj c1; on c1
 two bash "$S" --small --wait 0 -- touch "$S2/ran" 2> "$S2/c2.err"; rc=$?
