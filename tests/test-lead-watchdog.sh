@@ -671,6 +671,12 @@ PP2=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}' 2>/dev/null)
 # the ok must be THIS ok: a relaunch's line also starts "CHECK lead-liveness ok" (on main this check passed for that)
 grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 runs a Claude as its own process' <<<"$out" && ok "…and the tick says ok, because the pane runs a Claude" || bad "childless pane Claude line: $out"
 [ ! -e "$T/claude.starts" ] && ok "…and no launcher ran" || bad "childless pane Claude: a launch started ($(wc -l < "$T/claude.starts") starts)"
+# turn age on this branch too (#743 mutants, 12-29): a childless Claude pane whose transcript is stale is a warn, not ok
+TRD11="$HOME/.claude/projects/$(printf '%s' "$CWDR" | tr -c 'A-Za-z0-9' '-')"; mkdir -p "$TRD11"; printf '{}\n' > "$TRD11/$LIVE.jsonl"; touch -d '50 minutes ago' "$TRD11/$LIVE.jsonl"; rm -f "$T/state/lead-stall.told"
+out=$(LEAD_WATCHDOG_MAIL="$T/bin/log-mail" LEAD_STALL_WINDOW=00-24 wd)
+grep -q '^CHECK lead-liveness warn · pane lwtest:0.0 runs a Claude as its own process.*, but the lead.s transcript has had no new line for 5[0-9] min' <<<"$out" \
+  && ok "turn age: a childless Claude pane whose transcript is stale warns too" || bad "turn age, childless pane: $out"
+rm -f "$TRD11/$LIVE.jsonl" "$T/state/lead-stall.told"
 [ "$(cat "$T/state/lead.session")" = "$REC" ] && ok "…and the record is kept" || bad "childless pane Claude: record changed to $(cat "$T/state/lead.session")"
 kill "$PP" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null; rm -rf "$T/bin-nochild" "$T/nochild.fifo"
 #      Positive control, today's rule kept: a pane whose own process is a plain SHELL with no child is no lead. The
@@ -842,6 +848,9 @@ rm -f "$T/state/lead-stall.told"; : > "$T/mail.log"; out=$(LEAD_WATCHDOG_MAIL="$
 { grep -q '^DRY would report: CHECK lead-liveness warn · .*no new line for' <<<"$out" && [ ! -e "$T/state/lead-stall.told" ] && [ ! -s "$T/mail.log" ]; } \
   && ok "turn age: a dry run says the warn and writes and mails nothing" || bad "turn age dry: $out"
 rm -f "$TRF"; out=$(sw); grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ok "turn age: no transcript → ok (fails open)" || bad "turn age no transcript: $out"
+alive_pane; mkdir -p "$TRD"; printf '{}\n' > "$T/tr-target"; touch -d '60 minutes ago' "$T/tr-target"; ln -s "$T/tr-target" "$TRF"; touch -h -d '60 minutes ago' "$TRF"; out=$(sw)
+grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ok "turn age: a transcript that is a symlink is not read → ok (fails open)" || bad "turn age symlink: $out"
+rm -f "$TRF" "$T/tr-target"
 rm -rf "$TRD"; rm -f "$T/state/lead-stall.told"; reap_stubs
 
 # ── #266: the keys could not be sent. The relaunch is ONE tmux call (Ctrl-E Ctrl-U, the launcher's line, Enter); when
