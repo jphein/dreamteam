@@ -2,7 +2,7 @@
 # One mutant per rule of the toolchain PATH and the compiler preflight in scripts/heavy-run.sh, the 127 fix and --expect-artifact;
 # tests/test-heavy-run-toolchain.sh must go red for each. By hand, not under run.sh,
 # and NOT through heavy-run: a small suite on its own temp dirs.
-# Each test run is bounded by MUTANT_TIMEOUT (default 60 s); a hang there counts as RED (killed).
+# Each mutant run is bounded by 3 x the timed control, at least 300 s (tests/lib/perturb-control.sh; MUTANT_TIMEOUT fixes it); a hang there counts as RED (killed).
 # Each mutant must apply exactly once (else it tests nothing and the runner fails); the script is restored and its
 # sha256 checked after every mutant. ONLY=<regex> runs a few.
 set -uo pipefail
@@ -14,7 +14,7 @@ trap 'cp -p -- "$orig" "$S"; rm -f -- "$orig"; rm -rf -- "$PT"' EXIT
 # Every test run gets a hard bound (a mutant that hangs the test counts as killed, never as hung).
 # timeout signals the whole process group; the test's own temp dir lives under $PT, which is emptied after each run
 # because a killed test never reaches its EXIT trap.
-TMO=${MUTANT_TIMEOUT:-120}
+. "$R/tests/lib/perturb-control.sh"; TMO=$(perturb_control_tmo)   # the control's bound; the mutants' comes from its time
 runtest() {   # 0 green, 1 red, 124 killed at the bound
   local rc
   mkdir -p -- "$PT/x"
@@ -24,8 +24,7 @@ runtest() {   # 0 green, 1 red, 124 killed at the bound
 }
 # positive control: the unmutated script passes, inside the same bound, or no RED below means anything
 t0=$SECONDS; runtest; rc=$?
-[ $rc -eq 0 ] || { echo "CONTROL: the unmutated test is not green (rc $rc) within ${TMO}s"; exit 1; }
-echo "control: unmutated test green in $((SECONDS - t0))s (bound ${TMO}s)"
+perturb_control_done "$rc" "$((SECONDS - t0))" "the unmutated test" || exit $?
 problems=0; n=0
 mutant() {   # name, old text, new text (each must occur exactly once)
   local name=$1

@@ -7,7 +7,7 @@
 # and stubs (run it under ionice/nice on a shared host).
 # A mutant is RED only when the check it targets fails (xreview r1 of #681, item 7): each mutant names its intended
 # check as an ERE over the suites' "FAIL: " lines; a red run whose failures miss it is NOT AS INTENDED, a problem, and
-# so is a run killed at the bound (MUTANT_TIMEOUT, default 240 s) unless the intended pattern is KILLED.
+# so is a run killed at the bound (3 x the timed control, at least 300 s; MUTANT_TIMEOUT fixes it) unless the intended pattern is KILLED.
 # Each mutant must apply exactly once (else it tests nothing and the runner fails); both scripts are restored and their
 # sha256 checked after every mutant. ONLY=<regex> runs a few. Every run's output is kept: MUTANT_LOGS=<dir> (default
 # a new dir under ${XDG_STATE_HOME:-~/.local/state}/dreamteam/perturb-heavy-run-admit), control.log then NNN-<name>.log.
@@ -22,7 +22,7 @@ trap 'cp -p -- "$orig" "$S"; cp -p -- "$origm" "$MS"; rm -f -- "$orig" "$origm";
 LOGS=${MUTANT_LOGS:-${XDG_STATE_HOME:-$HOME/.local/state}/dreamteam/perturb-heavy-run-admit/$(date +%Y%m%d-%H%M%S)}
 mkdir -p -- "$LOGS" || exit 1
 echo "logs: $LOGS"
-TMO=${MUTANT_TIMEOUT:-240}
+. "$R/tests/lib/perturb-control.sh"; TMO=$(perturb_control_tmo)   # the control's bound; the mutants' comes from its time
 runtest() {   # runtest LOG: 0 green, 1 red, 124 killed at the bound; both suites' output goes to LOG
   local rc t
   : > "$1"
@@ -35,8 +35,7 @@ runtest() {   # runtest LOG: 0 green, 1 red, 124 killed at the bound; both suite
   return 0
 }
 t0=$SECONDS; runtest "$LOGS/control.log"; rc=$?
-[ $rc -eq 0 ] || { echo "CONTROL: the unmutated suites are not green (rc $rc) within ${TMO}s ($LOGS/control.log)"; exit 1; }
-echo "control: unmutated suites green in $((SECONDS - t0))s (bound ${TMO}s each)"
+perturb_control_done "$rc" "$((SECONDS - t0))" "the unmutated suites ($LOGS/control.log)" || exit $?
 problems=0; n=0
 mutant() {   # file (S or MS), name, old text, new text (each must occur exactly once), intended check (ERE on FAIL lines)
   local f=$1 name=$2 want=$5 log hit
