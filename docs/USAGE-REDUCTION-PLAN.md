@@ -33,7 +33,7 @@ Rule: no lever without a number. "Feels cheaper" is not a line in this file.
 
 | # | lever | expected effect | mechanism | status |
 |---|---|---|---|---|
-| 1 | **Model by cost per lane** (lead Mythos; lanes Opus/Sonnet; mechanical Haiku) | −35–45 % cost-weighted drain at the same turn count | `docs/MODEL-POLICY.md`, registry `--model`, `/model` live, `agent-model-guard.sh` | live 12-06 18:0x: 9 lanes switched (Sonnet refused on 3 until the Mon 17:00 reset → Opus 5.5 meanwhile) |
+| 1 | **Model by cost per lane** (lead Mythos; lanes Opus/Sonnet; mechanical Haiku) | −35–45 % cost-weighted drain at the same turn count | `docs/MODEL-POLICY.md`, registry `--model`, `/model` live, `agent-model-guard.sh` | live 12-06 18:0x: 9 lanes switched (Sonnet refused on 3 until the Mon 17:00 reset → Opus 5.5 meanwhile); **ended for lanes 12-27 18:30: every lane on Opus (JP)** |
 | 2 | **Lead wakes only on anomalies** | −90 % of the lead's monitor turns (≈ 700 Mythos turns/day at 2-min cadence → ~60) | sen-watch filter drops routine `ok · 0 walled` lines | live 12-06 18:1x |
 | 3 | **Fewer messages between sessions** | msgs/day 200–800 → < 150 | checkpoint-only reporting (11-16), no acks, one message carries several items; CHECK counts per lane | rule exists; count per lane goes on the daily table |
 | 4 | **Smaller contexts** | cache read per turn down ~half | lanes compact at 45 %; the lead compacts at natural breakpoints; `output-styles/lane.md` | Steward threshold set 11-16; lead practice |

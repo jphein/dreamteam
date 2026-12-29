@@ -19,7 +19,7 @@ cat > "$t/gh" <<'FAKE'
 echo "$*" >> "$T/calls"
 case "$*" in
   *"/compare/main...$HEAD"*) cat "$T/files" ;;
-  *"/issues/7/comments"*) printf 'page\nc'; printf 'sen-stamp: %s' "$HEAD" | base64 -w0; echo ;;   # every merge needs Sen's stamp (Flow 696adf23); the filter's page marker first (dt#637 r3)
+  *"/issues/7/comments"*) printf 'page\nc'; printf '%s' "$SS" | base64 -w0; echo ;;   # every merge needs Sen's stamp (Flow 696adf23); the filter's page marker first (dt#637 r3)
   *"-X PUT"*"/pulls/7/merge"*)
     case "$*" in *'.merged'*'.sha'*'@tsv'*) ;; *) echo "fake: the merge jq does not read .merged and .sha" >&2; exit 9 ;; esac
     [ "${MERGED-true}" = true ] || { printf 'false\tPull Request is not mergeable\t\n'; exit 0; }
@@ -28,7 +28,7 @@ case "$*" in
   *"/commits/$HEAD"*".commit.tree.sha"*) echo "${TREE_H-$TREE}" ;;
   *"--jq .changed_files"*) echo 1 ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
-  *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
+  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # the row the script's own jq asks for
   *"/commits/main"*) echo 8888888888888888888888888888888888888888 ;;   # NOT the merge answer: a concurrent merge moved the branch
 esac
 FAKE
@@ -39,7 +39,10 @@ exit "${LGS_RC-0}"
 FAKE
 chmod +x "$t/gh" "$t/lgs"; printf '#!/bin/sh\necho gate >> "$T/gate-calls"\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
 printf 'src/app.py\n' > "$t/files"
-export T="$t" HEAD MERGE40 TREE DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
+. "$(dirname "$0")/lib/sen-stamp-key.sh"   # a THROWAWAY key in this test's temp dir (Flow 9358f391)
+sen_stamp_key "$t/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
+SS=$(sen_stamp o/r 7 "$HEAD")
+export T="$t" HEAD SS MERGE40 TREE DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
 run(){ : > "$t/calls"; rm -f "$t/lgs-args" "$t/lgs-calls" "$t/gate-calls"; out=$(bash "$M" "$@" 2>&1); rc=$?; }
 gated(){ [ -s "$t/gate-calls" ]; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
@@ -56,8 +59,8 @@ run --gated-sha "$HEAD" --gate-rc 0 --suite "go test ./..." o/r 7
 want=$(printf '%s\n' o/r "$MERGE40" success "go test ./..." 0 "https://github.com/o/r/pull/7")
 [ "$rc" = 0 ] && [ "$(cat "$t/lgs-args")" = "$want" ] && ok "without --ran-on no --ran-on is passed (the poster names this host)" || bad "noranon [$rc $(tr '\n' '|' < "$t/lgs-args")]"
 
-run --gated-sha "$HEAD" o/r 7
-[ "$rc" = 0 ] && merged && ! posted && ok "without --gate-rc/--suite nothing is posted (old behaviour)" || bad "plain [$rc]"
+run o/r 7
+[ "$rc" = 0 ] && gated && merged && ! posted && ok "a merge on the CI gate, no --gated-sha: nothing is posted" || bad "plain [$rc]"
 
 run --gated-sha "$HEAD" --gate-rc 0 o/r 7; [ "$rc" = 2 ] && ! merged && ok "--gate-rc without --suite is a usage error before any merge" || bad "rc-only [$rc]"
 run --gated-sha "$HEAD" --suite "make test" o/r 7; [ "$rc" = 2 ] && ! merged && ok "--suite without --gate-rc is a usage error" || bad "suite-only [$rc]"
@@ -72,6 +75,21 @@ run --gated-sha "$HEAD" --gate-rc 0 --suite --dry-run o/r 7; [ "$rc" = 2 ] && ! 
 run --gated-sha ffffffffffffffffffffffffffffffffffffffff --gate-rc 0 --suite "make test" o/r 7
 [ "$rc" = 0 ] && gated && merged && ! posted && grep -q "local-gate: not posted" <<<"$out" \
   && ok "a head that moved since the local gate re-gates, merges, and posts NO local-gate (that gate was of another sha)" || bad "moved [$rc $out]"
+
+# the same moved head on a sensitive PR: the suite line was of another sha, so it is refused, a dry run too
+OLD=ffffffffffffffffffffffffffffffffffffffff
+printf 'src/app.py\nhooks/guard.sh\n' > "$t/files"
+for d in "" --dry-run; do
+  # shellcheck disable=SC2086  # no flag at all when empty
+  run $d --gated-sha "$OLD" --gate-rc 0 --suite "make test" o/r 7
+  [ "$rc" = 2 ] && ! gated && ! merged && ! posted && grep -q "the suite ran at $OLD; the head is now $HEAD" <<<"$out" && grep -q "^  hooks/guard.sh" <<<"$out" \
+    && ok "sensitive PR, head moved since the suite${d:+ ($d)}: exit 2, both shas named, no re-gate, no merge" || bad "sensmoved$d [$rc $out]"
+done
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test" o/r 7
+[ "$rc" = 0 ] && ! gated && merged && posted && ok "sensitive PR, suite at the head: merges (control)" || bad "senshead [$rc $out]"
+run --gated-sha "${HEAD^^}" --gate-rc 0 --suite "make test" o/r 7
+[ "$rc" = 0 ] && merged && ok "sensitive PR, the head in upper case is the same head" || bad "sensupper [$rc $out]"
+printf 'src/app.py\n' > "$t/files"
 
 run --dry-run --gated-sha "$HEAD" --gate-rc 0 --suite "make test" o/r 7
 [ "$rc" = 0 ] && ! merged && ! posted && grep -q "DRY RUN: would post local-gate success" <<<"$out" && ok "--dry-run posts nothing and says it would" || bad "dry [$rc $out]"

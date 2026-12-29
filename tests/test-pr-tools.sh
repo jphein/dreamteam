@@ -38,7 +38,7 @@ FIX="$TMP/fix"; mkdir -p "$FIX"
 # ── the gh stub ──────────────────────────────────────────────────────────────
 # Serves $FIX/<path with / and ?… flattened>.json through the caller's own --jq
 # filter. A missing fixture exits 1, which is how the scripts see "unreadable".
-# Mutating calls (-X PUT/DELETE) append to $TMP/calls.log so we can assert what
+# Every call (-X PUT/PATCH/DELETE included) appends to $TMP/calls.log so we can assert what
 # the tools DID, not just what they printed.
 cat > "$TMP/gh" <<'GHEOF'
 #!/usr/bin/env bash
@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
     api)        seen_api=1; shift ;;
     -X)         method="$2"; shift 2 ;;
     --jq)       jqf="$2"; shift 2 ;;
-    -f|-F)      case "${2:-}" in merge_method=*|body=@*) extra=" $2" ;; esac; shift 2 ;;
+    -f|-F)      case "${2:-}" in merge_method=*|body=@*|state=*|base=*) extra+=" $2" ;; esac; shift 2 ;;
     --paginate|--silent) shift ;;
     -*)         shift ;;
     *)          [ -z "$path" ] && path="$1"; shift ;;
@@ -82,6 +82,8 @@ GHEOF
 chmod +x "$TMP/gh"
 export STUB_FIX="$FIX" STUB_LOG="$TMP/calls.log"
 : > "$TMP/calls.log"
+. "$(dirname "$0")/lib/sen-stamp-key.sh"   # a THROWAWAY key in this test's temp dir (Flow 9358f391)
+sen_stamp_key "$TMP/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
 GHENV=(DREAMTEAM_GH="$TMP/gh" STUB_FIX="$FIX" STUB_LOG="$TMP/calls.log")
 
 fixture() { cat > "$FIX/$1.json"; }
@@ -104,7 +106,7 @@ checks() { # checks <sha> <name@conclusion@status> …
 }
 pull() { # pull <pr> <sha> <draft> <state> <merged> <branch> <base>
   fixture "GET_repos_o_r_pulls_$1" <<JSON
-{"number":$1,"title":"a change","head":{"sha":"$2","ref":"$6"},"base":{"ref":"$7"},
+{"number":$1,"title":"a change","head":{"sha":"$2","ref":"$6"},"base":{"ref":"$7","repo":{"default_branch":"main"}},
  "draft":$3,"state":"$4","merged":$5,"changed_files":1}
 JSON
   # pr-merge.sh's Sen-stamp gate (#457) reads the PR's file list by head sha: one ordinary file, no sensitive path, so
@@ -112,7 +114,7 @@ JSON
   fixture "GET_repos_o_r_compare_$7...$2" <<< '{"files":[{"filename":"README.md"}]}'
   fixture "GET_repos_o_r_git_ref_heads_$(printf %s "$6" | tr / _)" <<< "{\"object\":{\"sha\":\"$2\"}}"
   # and Sen's stamp at that head: every merge through pr-merge.sh needs one (Flow 696adf23)
-  fixture "GET_repos_o_r_issues_$1_comments" <<< "[{\"author_association\":\"OWNER\",\"body\":\"sen-stamp: $2\"}]"
+  jq -cn --arg b "$(sen_stamp o/r "$1" "$2")" '[{author_association: "OWNER", body: $b}]' | fixture "GET_repos_o_r_issues_$1_comments"
 }
 
 RC=0; OUT=""
@@ -208,6 +210,7 @@ echo "── pr-merge.sh ──────────────────�
 fixture GET_repos_o_r_commits_main <<< '{"sha":"9999abcd0000"}'
 fixture PUT_repos_o_r_pulls_1_merge <<< '{"merged":true,"sha":"9999abcd0000"}'
 fixture DELETE_repos_o_r_git_refs_heads_feat_x <<< '{}'
+fixture GET_repos_o_r_pulls <<< '[]'   # the open PRs based on a branch about to be deleted: none, unless a case says so
 
 : > "$TMP/calls.log"
 run "$MERGE" --dry-run o/r 1
@@ -294,16 +297,16 @@ else fail "--method merge --dry-run — exit $RC; calls: $(cat "$TMP/calls.log")
 #    printed the error and exited 0, and the PR sat unmerged. --gated-sha takes the full 40-hex sha only (exit 2 before
 #    any API call), and a merge the API did not make exits 3 with GitHub's own words.
 H1=aaaa111100000000000000000000000000000000
-usage_case "--gated-sha of 7 chars (the friction row's case)"  --gated-sha aaaa111 o/r 1
-usage_case "--gated-sha of 39 hex"                             --gated-sha "${H1:0:39}" o/r 1
-usage_case "--gated-sha of 41 hex"                             --gated-sha "${H1}0" o/r 1
-usage_case "--gated-sha of 40 chars, not hex"                  --gated-sha "${H1:0:39}g" o/r 1
-run "$MERGE" --gated-sha aaaa111 o/r 1
+usage_case "--gated-sha of 7 chars (the friction row's case)"  --gated-sha aaaa111 --gate-rc 0 --suite "make test" o/r 1
+usage_case "--gated-sha of 39 hex"                             --gated-sha "${H1:0:39}" --gate-rc 0 --suite "make test" o/r 1
+usage_case "--gated-sha of 41 hex"                             --gated-sha "${H1}0" --gate-rc 0 --suite "make test" o/r 1
+usage_case "--gated-sha of 40 chars, not hex"                  --gated-sha "${H1:0:39}g" --gate-rc 0 --suite "make test" o/r 1
+run "$MERGE" --gated-sha aaaa111 --gate-rc 0 --suite "make test" o/r 1
 if grep -q '40' "$TMP/err"; then pass "a short --gated-sha is told the full 40-hex sha is needed"
 else fail "short --gated-sha message — exit $RC; err: $(cat "$TMP/err")"; fi
 # negative control: the full sha, in either case, is the head and skips the duplicate gate
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha "${H1^^}" o/r 1
+run "$MERGE" --gated-sha "${H1^^}" --gate-rc 0 --suite "make test" o/r 1
 if [ "$RC" -eq 0 ] && ! grep -q 'check-runs' "$TMP/calls.log" && grep -q 'PUT repos/o/r/pulls/1/merge' "$TMP/calls.log"; then
   pass "--gated-sha with the full head sha in upper case is the head: gate skipped, merged"
 else fail "upper-case full --gated-sha — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
@@ -422,14 +425,14 @@ pull 22 "$SHA40" false open false feat/refused main
 jq '. + {merge_commit_sha:"cccc"}' "$FIX/GET_repos_o_r_pulls_22.json" > "$TMP/j" && mv "$TMP/j" "$FIX/GET_repos_o_r_pulls_22.json"
 printf '405\n{"message":"Pull Request is not mergeable","status":"405"}\n' > "$FIX/PUT_repos_o_r_pulls_22_merge.http"
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha "$SHA40" --merged-by "$MB" --delete-branch o/r 22
+run "$MERGE" --gated-sha "$SHA40" --gate-rc 0 --suite "make test" --merged-by "$MB" --delete-branch o/r 22
 if [ "$RC" -eq 3 ] && ! grep -qE '^(POST|DELETE) ' "$TMP/calls.log" && grep -q 'not mergeable' "$TMP/err"; then
   pass "control: a refused merge (merge_commit_sha present) posts no comment, deletes nothing, prints the reason"
 else fail "refused with --merged-by — exit $RC; calls: $(cat "$TMP/calls.log"); err: $(cat "$TMP/err")"; fi
 pull 23 "$SHA40" false open false feat/happy main
 printf '{"merged":true,"sha":"9999abcd0000"}\n' > "$FIX/PUT_repos_o_r_pulls_23_merge.json"
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha "$SHA40" --merged-by "$MB" --delete-branch o/r 23
+run "$MERGE" --gated-sha "$SHA40" --gate-rc 0 --suite "make test" --merged-by "$MB" --delete-branch o/r 23
 if [ "$RC" -eq 0 ] && [ "$(grep -c "^POST repos/o/r/issues/23/comments body=@$MB\$" "$TMP/calls.log")" = 1 ] \
    && grep -q '^DELETE repos/o/r/git/refs/heads/feat/happy' "$TMP/calls.log"; then
   pass "a confirmed merge posts the --merged-by file once and deletes the branch at the gated sha"
@@ -437,14 +440,14 @@ else fail "happy --merged-by — exit $RC; calls: $(cat "$TMP/calls.log"); err: 
 # the merge call says merged, the PR does not: nothing is claimed and nothing is deleted
 echo false > "$FIX/merged_repos_o_r_pulls_23"
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha "$SHA40" --merged-by "$MB" --delete-branch o/r 23
+run "$MERGE" --gated-sha "$SHA40" --gate-rc 0 --suite "make test" --merged-by "$MB" --delete-branch o/r 23
 if ! grep -qE '^(POST|DELETE) ' "$TMP/calls.log" && grep -q 'MERGED-BY NOT POSTED' "$TMP/err"; then
   pass ".merged not true: no comment, no delete"
 else fail ".merged false — exit $RC; calls: $(cat "$TMP/calls.log"); err: $(cat "$TMP/err")"; fi
 rm -f "$FIX/merged_repos_o_r_pulls_23"
 fixture GET_repos_o_r_git_ref_heads_feat_happy <<< '{"object":{"sha":"dddd"}}'
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha "$SHA40" --delete-branch o/r 23
+run "$MERGE" --gated-sha "$SHA40" --gate-rc 0 --suite "make test" --delete-branch o/r 23
 if [ "$RC" -eq 0 ] && ! grep -q '^DELETE ' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'kept branch feat/happy'; then
   pass "a branch that moved past the merged head is kept"
 else fail "moved branch — exit $RC; calls: $(cat "$TMP/calls.log"); out: $OUT"; fi
@@ -452,6 +455,86 @@ else fail "moved branch — exit $RC; calls: $(cat "$TMP/calls.log"); out: $OUT"
 run "$MERGE" --merged-by "$TMP/nope" o/r 23
 if [ "$RC" -eq 2 ] && [ ! -s "$TMP/calls.log" ]; then pass "a missing --merged-by file refuses before any API call"
 else fail "missing --merged-by file — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
+
+# ── --delete-branch and the PRs stacked on that branch (friction row 2026-12-26 22:27, esp32c6-watch #137/#139): GitHub
+#    CLOSES an open PR whose base ref is deleted through the API, so each one moves to the merged PR's base first.
+SHA41=$(printf 'c%.0s' $(seq 40))
+pull 30 "$SHA41" false open false feat/stack main
+checks "$SHA41" "test-linux@success@completed"
+fixture PUT_repos_o_r_pulls_30_merge <<< '{"merged":true,"sha":"9999abcd0000"}'
+fixture DELETE_repos_o_r_git_refs_heads_feat_stack <<< '{}'
+fixture GET_repos_o_r_compare_main...feat_stack <<< '{"behind_by":0}'
+moved() { fixture "PATCH_repos_o_r_pulls_$1" <<< "{\"number\":$1,\"base\":{\"ref\":\"$2\"}}"; }
+stacked() { # two PRs on feat/stack, and one on another branch that must be left alone whatever the list holds
+  fixture GET_repos_o_r_pulls <<< '[{"number":31,"base":{"ref":"feat/stack"}},{"number":32,"base":{"ref":"feat/stack"}},{"number":33,"base":{"ref":"feat/other"}}]'
+  moved 31 main; moved 32 main; moved 33 main
+  rm -f "$FIX"/PATCH_*.http "$FIX/GET_repos_o_r_pulls.http" "$FIX/merged_repos_o_r_pulls_30"
+}
+stackrun() { : > "$TMP/calls.log"; run "$MERGE" --delete-branch "$@" o/r 30; }
+line_of() { grep -n "$1" "$TMP/calls.log" | cut -d: -f1 | tail -n 1; }
+why() { echo "exit $RC; calls: $(grep -vE '^GET .*(comments|compare)' "$TMP/calls.log" | tr '\n' ';'); out: $OUT; err: $(cat "$TMP/err")"; }
+DEL='^DELETE repos/o/r/git/refs/heads/feat/stack$'
+stacked; stackrun
+p1=$(line_of '^PATCH repos/o/r/pulls/31 base=main$'); p2=$(line_of '^PATCH repos/o/r/pulls/32 base=main$'); d=$(line_of "$DEL")
+if [ "$RC" -eq 0 ] && [ -n "$p1" ] && [ -n "$p2" ] && [ -n "$d" ] && [ "$p1" -lt "$d" ] && [ "$p2" -lt "$d" ]; then
+  pass "stacked PRs: each is PATCHed to the merged PR's base before the branch is deleted"
+else fail "stacked PRs not retargeted before the delete — $(why)"; fi
+if grep -q '^GET repos/o/r/pulls state=open base=feat/stack$' "$TMP/calls.log" && ! grep -q 'pulls/33' "$TMP/calls.log"; then
+  pass "stacked PRs: the list asks for the open PRs on that branch, and a PR on another base is left alone"
+else fail "stacked list — $(why)"; fi
+if printf '%s' "$OUT" | grep -q 'retargeted o/r#31 .*feat/stack.*main'; then pass "stacked PRs: the output names each PR moved"
+else fail "stacked PRs not named — $(why)"; fi
+# the merged PR's own base, not a literal main
+pull 30 "$SHA41" false open false feat/stack release; stacked; moved 31 release; moved 32 release
+fixture GET_repos_o_r_commits_release <<< '{"sha":"9999abcd0000"}'
+stackrun --allow-base release   # not the default branch, so it must be named (exit 22 without)
+if [ "$RC" -eq 0 ] && grep -q '^PATCH repos/o/r/pulls/31 base=release$' "$TMP/calls.log" && grep -q "$DEL" "$TMP/calls.log"; then
+  pass "stacked PRs: the new base is the merged PR's base (release), not always main"
+else fail "stacked on a release merge — $(why)"; fi
+pull 30 "$SHA41" false open false feat/stack main
+# control: nothing stacked, no PATCH, and the branch still goes
+stacked; fixture GET_repos_o_r_pulls <<< '[]'; stackrun
+if [ "$RC" -eq 0 ] && ! grep -q '^PATCH' "$TMP/calls.log" && grep -q "$DEL" "$TMP/calls.log"; then
+  pass "control: no stacked PR means no PATCH, and the branch is deleted"
+else fail "no stacked PR — $(why)"; fi
+# control: a merge that keeps its branch moves nobody
+stacked; : > "$TMP/calls.log"; run "$MERGE" o/r 30
+if [ "$RC" -eq 0 ] && ! grep -qE '^(PATCH|DELETE)' "$TMP/calls.log"; then pass "control: without --delete-branch no PR is retargeted"
+else fail "kept branch, stacked PRs touched — $(why)"; fi
+stacked; fixture GET_repos_o_r_git_ref_heads_feat_stack <<< '{"object":{"sha":"dddd"}}'; stackrun
+if [ "$RC" -eq 0 ] && ! grep -qE '^(PATCH|DELETE)' "$TMP/calls.log"; then pass "control: a branch kept because it moved leaves its stacked PRs alone"
+else fail "moved branch, stacked PRs touched — $(why)"; fi
+fixture GET_repos_o_r_git_ref_heads_feat_stack <<< "{\"object\":{\"sha\":\"$SHA41\"}}"
+# what cannot be retargeted keeps the branch: merged, the PR named, exit 5
+kept() { [ "$RC" -eq 5 ] && printf '%s' "$OUT" | grep -q '^MERGED o/r#30' && ! grep -q '^DELETE' "$TMP/calls.log"; }
+stacked; printf '422\n{"message":"Validation Failed","status":"422"}\n' > "$FIX/PATCH_repos_o_r_pulls_31.http"; stackrun
+if kept && grep -q 'BRANCH NOT DELETED' "$TMP/err" && grep -q '#31' "$TMP/err" && ! grep -q '#32' "$TMP/err"; then
+  pass "a failed PATCH: merged, the branch kept, the PR named, exit 5"
+else fail "failed PATCH — $(why)"; fi
+stacked; moved 32 feat/stack; stackrun
+if kept && grep -q '#32' "$TMP/err"; then pass "a PATCH answered with the old base is a failed PATCH"
+else fail "PATCH that moved nothing — $(why)"; fi
+for bad in http object empty; do
+  stacked
+  case "$bad" in
+    http)   printf '502\n{"message":"Bad Gateway"}\n' > "$FIX/GET_repos_o_r_pulls.http" ;;
+    object) fixture GET_repos_o_r_pulls <<< '{"message":"odd"}' ;;
+    empty)  : > "$FIX/GET_repos_o_r_pulls.json" ;;
+  esac
+  stackrun
+  if kept && grep -q 'BRANCH NOT DELETED' "$TMP/err"; then pass "an unreadable list of stacked PRs ($bad) keeps the branch, exit 5"
+  else fail "unreadable list ($bad) — $(why)"; fi
+done
+# the cascade passes the flag through: it stops, and does not call a PR that merged a failed merge
+stacked; printf '422\n{"message":"Validation Failed"}\n' > "$FIX/PATCH_repos_o_r_pulls_31.http"
+: > "$TMP/calls.log"; run "$CASCADE" --delete-branch --gate-rc 30=0 --suite "30=make test" --suite-sha "30=$(jq -r .head.sha "$FIX/GET_repos_o_r_pulls_30.json")" o/r 30
+if [ "$RC" -eq 3 ] && ! grep -q '^DELETE' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q 'CASCADE STOPPED: o/r#30 merged, but' && ! printf '%s' "$OUT" | grep -q 'merge of o/r#30 failed'; then
+  pass "cascade stops on a PR that merged with its branch kept, and says it merged"
+else fail "cascade on exit 5 — $(why)"; fi
+stacked; run "$MERGE" --dry-run --delete-branch o/r 30
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'would then .*retarget.*feat/stack'; then pass "--dry-run --delete-branch says stacked PRs would be retargeted"
+else fail "dry run — $(why)"; fi
+fixture GET_repos_o_r_pulls <<< '[]'
 
 : > "$TMP/calls.log"
 run "$CASCADE" --dry-run o/r 1
@@ -507,11 +590,18 @@ if [ "$RC" -eq 3 ] && printf '%s' "$OUT" | grep -q 'no check runs' \
 else fail "no-CI handling wrong — exit $RC: $OUT"; fi
 
 : > "$TMP/calls.log"
-run "$CASCADE" --allow-no-ci "reviewed by oracle-x: local suite green" o/r 9
+run "$CASCADE" --allow-no-ci "reviewed by oracle-x: local suite green" --gate-rc 9=0 --suite "9=make test" --suite-sha 9=9999cccc00000000000000000000000000000000 o/r 9
 if [ "$RC" -eq 0 ] && grep -q 'PUT repos/o/r/pulls/9/merge' "$TMP/calls.log" \
    && printf '%s' "$OUT" | grep -q 'reviewed by oracle-x'; then
   pass "--allow-no-ci merges a no-CI PR and records the reviewer note in the output"
 else fail "--allow-no-ci did not merge / did not record the note — exit $RC: $OUT"; fi
+
+# the note is not the suite line: without that line nothing merges (Flow fb20a266)
+: > "$TMP/calls.log"
+run "$CASCADE" --allow-no-ci "reviewed by oracle-x: local suite green" o/r 9
+if [ "$RC" -eq 2 ] && ! grep -q '^PUT' "$TMP/calls.log" && printf '%s' "$OUT" | grep -q -- '--gate-rc 9=0 --suite'; then
+  pass "--allow-no-ci without the PR's suite line merges nothing (exit 2) and names the form"
+else fail "--allow-no-ci with no suite line — exit $RC: $OUT"; fi
 
 run "$CASCADE" --allow-no-ci o/r 9
 if [ "$RC" -eq 2 ]; then pass "--allow-no-ci REQUIRES a note (it cannot be waved through by habit)"
@@ -548,7 +638,7 @@ if [ "$gates" -le 1 ]; then
 else fail "cascade double-gated: $gates check-runs reads for one PR"; fi
 
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha aaaa111100000000000000000000000000000000 o/r 1
+run "$MERGE" --gated-sha aaaa111100000000000000000000000000000000 --gate-rc 0 --suite "make test" o/r 1
 if [ "$RC" -eq 0 ] && ! grep -q 'check-runs' "$TMP/calls.log"; then
   pass "--gated-sha skips the duplicate gate when the head is unchanged"
 else fail "--gated-sha still re-gated — exit $RC; calls: $(cat "$TMP/calls.log")"; fi
@@ -557,7 +647,7 @@ else fail "--gated-sha still re-gated — exit $RC; calls: $(cat "$TMP/calls.log
 # the force-push race the plain --skip-gate design would have merged straight
 # through.
 : > "$TMP/calls.log"
-run "$MERGE" --gated-sha 0123456789abcdef0123456789abcdef01234567 o/r 1
+run "$MERGE" --gated-sha 0123456789abcdef0123456789abcdef01234567 --gate-rc 0 --suite "make test" o/r 1
 if grep -q 'check-runs' "$TMP/calls.log"; then
   pass "--gated-sha RE-GATES when the head moved since it was cleared (force-push race)"
 else fail "--gated-sha trusted a stale sha — calls: $(cat "$TMP/calls.log")"; fi
