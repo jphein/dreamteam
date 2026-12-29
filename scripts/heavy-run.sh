@@ -1073,6 +1073,10 @@ frozen() {
 # place: its ticket is not touched, so when memory returns or it is thawed it counts again where it was.
 scan() {
   local f b p st i l c k=0 nt=0 hp=() tk=() older=() lines=()
+  # "before" is BYTE order whatever the caller's locale (Flow 4b609ff6, Oracle R2): a tie on the 20 digits falls to
+  # .pid.start, and en_US.UTF-8 collation skips the dots, so two waiters in different locales could each count the other
+  # ahead and leave a free slot idle until a deadline. The local LC_ALL is restored on return; CMD never sees it.
+  local LC_ALL=C
   AHEAD=0; MEMW=""; HOLDL=()
   for ((i = 1; i <= SLOTS; i++)); do f=$LOCK; [ "$i" = 1 ] || f="$LOCK.$i"; hp+=("$f.holder"); done
   for f in "$QDIR"/*; do
@@ -1128,7 +1132,9 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
   done
   free=0; [ "$nf" = 0 ] || free=1
   qw=(); qc=(); qs=(); qm=()
-  for f in "$QDIR"/*; do
+  qfiles() { local LC_ALL=C; QF=("$QDIR"/*); }   # arrival order is byte order, as in scan(), whatever the locale
+  qfiles
+  for f in "${QF[@]}"; do
     b=${f##*/}
     [[ "$b" =~ ^([0-9]{20})\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     alive "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || continue
@@ -1201,7 +1207,15 @@ QLK="$QDIR.lock"
 if [ -L "$QLK" ] || { [ -e "$QLK" ] && [ ! -f "$QLK" ]; }; then echo "heavy-run: $QLK is not a regular file; refusing to lock through it" >&2; exit 22; fi
 exec {QFD}>>"$QLK" || { echo "heavy-run: cannot open $QLK" >&2; exit 22; }
 flock -w 10 "$QFD" || { echo "heavy-run: the queue lock ($QLK) stayed held for 10 s; CMD not run" >&2; exit 75; }
-ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
+# The arrival (Flow 4b609ff6): EPOCHREALTIME first (bash 5, no fork, so it cannot fail under load; its decimal mark follows
+# the locale, so only its digits are kept), in ns; else date +%s%N. A run whose sub-second is unknown is named at the END of
+# its second (it used to be the start, so it went ahead of every run that arrived earlier in that second), and one with no
+# clock at all at the end of the line. bash 5's EPOCHREALTIME has 6 decimals, so 16 digits (17 after 2286); any other
+# length is not taken (an 8-digit value used to become a name that sorted ahead of everyone).
+ns=${EPOCHREALTIME:-}; ns=${ns//[!0-9]/}; if [ ${#ns} -ge 16 ] && [ ${#ns} -le 17 ]; then ns="${ns}000"; else ns=$(date +%s%N); fi
+if ! [[ "$ns" =~ ^[0-9]{1,19}$ ]]; then
+  ns=$(date +%s); if [[ "$ns" =~ ^[0-9]{1,10}$ ]]; then ns="${ns}999999999"; else ns=9223372036854775807; fi
+fi
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
 SUBMITTED=$(date +%Y-%m-%dT%H:%M:%S%z)   # the queue entry: the holder line's submitted=, beside start= (the slot taken)
@@ -1239,9 +1253,17 @@ jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
 # The deadline in microseconds (xreview r3 of 571, finding 1): integer SECONDS rounds, so a check "before the deadline"
 # could pass most of a second after it. EPOCHREALTIME (bash 5; its decimal mark follows the locale, so only its digits
-# are kept); without it, date +%s%N.
-now_us() { local t=${EPOCHREALTIME:-}; t=${t//[!0-9]/}; [ ${#t} -ge 7 ] || t=$(( $(date +%s%N) / 1000 )); printf '%s' "$((10#$t))"; }
-left_us() { printf '%s' "$(( dl_us - $(now_us) ))"; }        # microseconds to the deadline (0 or less: past it)
+# are kept; 16 or 17 digits, as the arrival); without it, date +%s%N; a date with no %N, date +%s (whole seconds: the
+# wait can run up to a second long). With no clock at all now_us fails, left_us says 0 (the deadline has passed), and
+# the run leaves with 75, CMD not run (a date with no %N used to end that way too, through an arithmetic error).
+now_us() { local t=${EPOCHREALTIME:-}; t=${t//[!0-9]/}
+  if [ ${#t} -lt 16 ] || [ ${#t} -gt 17 ]; then
+    t=$(date +%s%N 2>/dev/null)
+    if [[ "$t" =~ ^[0-9]{10,19}$ ]]; then t=$((10#$t / 1000))
+    else t=$(date +%s 2>/dev/null); [[ "$t" =~ ^[0-9]{1,11}$ ]] || return 1; t="${t}000000"; fi
+  fi
+  printf '%s' "$((10#$t))"; }
+left_us() { local n; n=$(now_us) || { printf 0; return 0; }; printf '%s' "$(( dl_us - n ))"; }   # microseconds to the deadline (0 or less: past it; no clock: 0)
 before_dl() { [ "$(left_us)" -gt 0 ]; }
 nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at most the time left (fractional), so it can
   # return a little after the deadline (scheduling); the deadline is a wall clock (EPOCHREALTIME), not a monotonic one

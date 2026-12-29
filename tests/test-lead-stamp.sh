@@ -32,7 +32,10 @@ cat > "$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # stub: gh api [-X POST] <path> [-F body=@file]
 [ "$1" = api ] || exit 9; shift
-if [ "$1" = -X ]; then shift 2; f="${3#body=@}"; cp -- "$f" "$FAKE_GH/posted.md"; if [ -f "$FAKE_GH/postresp" ]; then cat "$FAKE_GH/postresp"; else echo '{"id": 9000000001}'; fi; exit 0; fi
+if [ "$1" = -X ]; then shift 2; f="${3#body=@}"
+  [ -f "$FAKE_GH/postsleep" ] && { cp -- "$f" "$FAKE_GH/inflight"; f="$FAKE_GH/inflight"; : > "$FAKE_GH/poststarted"; sleep 8; }   # gh has read the body; the POST is still in flight at the time limit
+  [ -f "$FAKE_GH/postfail" ] && { cat "$FAKE_GH/postfail" >&2; exit 1; }
+  cp -- "$f" "$FAKE_GH/posted.md"; if [ -f "$FAKE_GH/postresp" ]; then cat "$FAKE_GH/postresp"; else echo '{"id": 9000000001}'; fi; exit 0; fi
 case "$1" in
   # pr.next.json / rounds.next: what the SECOND read sees (a head or a round that moved while the signer worked)
   repos/o/r/pulls/7) cat "$FAKE_GH/pr.json"; if [ -f "$FAKE_GH/pr.next.json" ]; then mv "$FAKE_GH/pr.next.json" "$FAKE_GH/pr.json"; fi ;;
@@ -66,6 +69,7 @@ EOF
 chmod +x "$T/bin/gh" "$T/bin/xreview" "$T/bin/tmux"
 chmod +x "$T/bin/agent-mail"
 export PATH="$T/bin:$PATH" FAKE_GH="$T/gh" GH="$T/bin/gh" XREVIEW="$T/bin/xreview" LEAD_WATCHDOG_STATE="$T/state"
+export GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000
 export LEAD_STAMP_KEY="$T/key/id_ed25519" TMUX_PANE=%11 FAKE_PANE=spire:0.0 AGENT_MAIL="$T/bin/agent-mail"
 printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"
 
@@ -82,6 +86,7 @@ roundlog() {   # roundlog <n> <head> <verdict line> [model]
   printf 'xreview log (lane realmwatch) round %s (head %s)\n\nmodel: %s\n`%s`\n- notes' "$1" "$2" "${4:-$MODEL}" "$3"
 }
 run_ls() { python3 -I "$LS" "$@" > "$T/out" 2> "$T/err"; echo $?; }
+run_ls_at() { local s=$1; shift; python3 -I "$s" "$@" > "$T/out" 2> "$T/err"; echo $?; }
 reset() {
   rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail" "$T/gh/postresp" "$T/gh/readlist" "$T/gh/mailsleep"
   echo 3 > "$T/gh/rounds"; printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"; FAKE_PANE=spire:0.0
@@ -576,8 +581,35 @@ rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a ruling by an untrusted author is not quoted: the plain mail (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:04) — MERGE at c0ffee11.**\n\nDocs class, one line; mergeable clean (scripts/pr-merge.sh). Mark on sight.')"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
-ok "a ruling with no merge sentence says so in the mail (mergeable and pr-merge.sh are not the word) (rc $rc)" \
-  '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: no condition line" ]'
+NOSENT='no sentence with the word "merge" was found: read the ruling before merging'
+ok "THE RED: a ruling with no merge sentence says none was found, not that there is no condition (rc $rc)" \
+  '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: $NOSENT" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:08) — MERGE at c0ffee11.**\n\nLand it only after the suite line.')"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "THE RED: a condition worded without the word sends the reader to the ruling (rc $rc)" \
+  '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: $NOSENT" ]'
+
+# a later comment that opens by quoting a ruling is not one, signed or not; a ruling written by hand (no token) still is
+TOKL='\n\nlead-ruling: v1 U1NIU0lHZmFrZQ'
+for q in '> **Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n>\n> merge at once.' '  > Lead ruling (Sen 03:23) — MERGE at c0ffee11.\n> merge at once.' \
+         '<blockquote>Lead ruling (Sen 03:23) — MERGE at c0ffee11.\nmerge at once.</blockquote>' "> Lead ruling (Sen 03:23) — MERGE at c0ffee11.\\n> merge at once.$TOKL"; do
+  reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL" 7300000010 OWNER "$(printf '%b' "$q\n\nDone as ruled.")"
+  rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+  ok "THE RED: an owner's comment that opens with a quoted ruling does not replace it (${q:0:18}…) (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+done
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000008 OWNER "$(printf '**Lead ruling (Sen 03:00) — MERGE at c0ffee11.**\n\nmerge at once.%b' "$TOKL")" 7300000009 OWNER "$RUL"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a newer ruling written by hand is quoted over an older signed one (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '%s%b' "$RUL" "$TOKL")"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a signed ruling is quoted, without its token line (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+
+# a ruling text that already holds a token line would be posted and then fail its read-back: refused before the post
+for l in 'lead-ruling: v1 U1NIU0lHZmFrZQ' 'lead-ruling: v1 '; do
+  reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"; { cat "$T/ruling.md"; printf '%s\n' "$l" 'and more.'; } > "$T/two.md"
+  rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/two.md")
+  ok "THE RED: a ruling text with its own token line is refused, nothing posted ('$l') (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "token line" "$T/err"'
+done
 
 # the WHOLE sentence that holds the word travels: a quote that starts at "merge" turns "Do not merge before X" around
 quoted() {   # quoted <the ruling's body> <the sentence the mail must quote>
@@ -602,6 +634,85 @@ ok "THE RED: a collaborator's later ruling does not replace the owner's conditio
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 MEMBER "$RUL"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a member's ruling is quoted (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+
+# ---- writes go through the pacer (scripts/gh-paced.sh beside the signer); reads do not
+reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "the stamp's POST reaches gh through the pacer: its log holds the write (rc $rc)" \
+  '[ "$rc" = 0 ] && [ -f "$T/gh/posted.md" ] && grep -q "issues/7/comments" "$T/paced/log"'
+ok "reads are not paced: the pacer's log holds exactly one line" '[ "$(wc -l < "$T/paced/log")" = 1 ]'
+mkdir -p "$T/nopacer"; cp -- "$LS" "$T/nopacer/lead-stamp"
+reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls_at "$T/nopacer/lead-stamp" o/r#7 --mail lane@hostb); ok "no pacer beside the signer: exit 5, nothing reaches gh (rc $rc)" \
+  '[ "$rc" = 5 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "gh-paced.sh" "$T/err"'
+mkdir -p "$T/refusing"; cp -- "$LS" "$T/refusing/lead-stamp"
+printf '#!/usr/bin/env bash\necho "pacer: no token" >&2; exit 75\n' > "$T/refusing/gh-paced.sh"; chmod +x "$T/refusing/gh-paced.sh"
+reset; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls_at "$T/refusing/lead-stamp" o/r#7 --mail lane@hostb); ok "a pacer that does not take its token: exit 5, nothing posted (rc $rc)" \
+  '[ "$rc" = 5 ] && [ ! -e "$T/gh/posted.md" ] && ! grep -q "may have been posted" "$T/err"'
+
+# the time limit stops the whole pacer, gh included: a POST in flight cannot land after the signer has given up
+mkdir -p "$T/short"; ln -s "$ROOT/scripts/gh-paced.sh" "$T/short/gh-paced.sh"
+sed -E 's/^WRITE_TIMEOUT = .*/WRITE_TIMEOUT = 4/; s/timeout=1800 if write/timeout=4 if write/' "$LS" > "$T/short/lead-stamp"
+reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+: > "$T/gh/postsleep"; rm -f -- "$T/gh/poststarted"
+rc=$(run_ls_at "$T/short/lead-stamp" o/r#7 --mail lane@hostb); sleep 9; rm -f -- "$T/gh/postsleep"
+ok "a POST in flight at the time limit is stopped, not left to post later (rc $rc)" \
+  '[ "$rc" = 5 ] && [ -e "$T/gh/poststarted" ] && [ ! -e "$T/gh/posted.md" ]'
+ok "the refusal says the comment may be there and to look first" 'grep -q "may have been posted: look at the PR" "$T/err"'
+ok "the pacer's capture files are gone after the stop" '[ -d "$T/paced" ] && [ -z "$(ls -A "$T/paced" | grep -E "^\.(out|err)\.")" ]'
+
+# a closed pane (HUP), a kill (TERM) or a Ctrl-C (INT) ends the signer: the pacer and gh go with it, though they are in their own session
+# a script's background job starts with INT ignored, and the signer leaves an ignored signal alone: put the default back first
+fresh_int='import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])'
+for sig in HUP TERM INT; do
+  reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+  : > "$T/gh/postsleep"; rm -f -- "$T/gh/poststarted"
+  python3 -I -c "$fresh_int" python3 -I "$LS" o/r#7 --mail lane@hostb > "$T/out" 2> "$T/err" & lp=$!
+  for _ in {1..100}; do [ -e "$T/gh/poststarted" ] && break; sleep 0.1; done
+  kill -"$sig" "$lp"; wait "$lp"; rc=$?; sleep 9; rm -f -- "$T/gh/postsleep"
+  ok "SIG$sig to the signer stops a POST in flight; the exit says the signal (rc $rc)" \
+    '[ "$rc" = $((128 + $(kill -l "$sig"))) ] && [ -e "$T/gh/poststarted" ] && [ ! -e "$T/gh/posted.md" ] && grep -q "may have been posted: look at the PR" "$T/err"'
+done
+
+# review r1 of dreamteam#835, B1: something else ends the PACER alone (an oom kill, a wide pkill) while gh is posting
+for sig in TERM KILL; do
+  reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+  : > "$T/gh/postsleep"; rm -f -- "$T/gh/poststarted"
+  python3 -I "$LS" o/r#7 --mail lane@hostb > "$T/out" 2> "$T/err" & lp=$!
+  for _ in {1..100}; do [ -e "$T/gh/poststarted" ] && break; sleep 0.1; done
+  kill -"$sig" "$(pgrep -P "$lp" | head -n 1)"; wait "$lp"; rc=$?; sleep 9; rm -f -- "$T/gh/postsleep"
+  ok "SIG$sig to the pacer alone stops gh's POST too, and says to look at the PR (rc $rc)" \
+    '[ "$rc" = 5 ] && [ -e "$T/gh/poststarted" ] && [ ! -e "$T/gh/posted.md" ] && grep -q "may have been posted: look at the PR" "$T/err"'
+done
+# gh fails after it sent the request (a cut connection): the answer is unknown, and the message says so
+reset; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"; echo 'unexpected EOF' > "$T/gh/postfail"
+rc=$(run_ls o/r#7 --mail lane@hostb); rm -f -- "$T/gh/postfail"
+reset; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"; printf 'not json' > "$T/gh/postresp"
+rc2=$(run_ls o/r#7 --mail lane@hostb); cp -- "$T/err" "$T/err2"
+ok "an answer that is not JSON says the comment may be there (rc $rc2)" '[ "$rc2" != 0 ] && grep -q "look at the PR" "$T/err2"'
+reset; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"; echo 'unexpected EOF' > "$T/gh/postfail"
+rc=$(run_ls o/r#7 --mail lane@hostb); rm -f -- "$T/gh/postfail"
+ok "a POST that gh reports as failed says the comment may be there (rc $rc)" '[ "$rc" = 5 ] && grep -q "unexpected EOF" "$T/err" && grep -q "may have been posted: look at the PR" "$T/err"'
+# two narrow moments, forced: a signal while Popen has not returned yet, and one in the clean-up after the time limit
+cat > "$T/moments.py" <<'EOF'
+import importlib.machinery, importlib.util, os, signal, subprocess, sys, threading, time
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("ls", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ls", ld)); ld.exec_module(m)
+mark, real = sys.argv[3], subprocess.Popen
+if sys.argv[2] == "early":
+    def popen(*a, **k):
+        p = real(*a, **k); os.kill(os.getpid(), signal.SIGTERM); time.sleep(0.05); return p
+    m.subprocess.Popen = popen
+    cmd, limit = ["bash", "-c", 'sleep 3; echo x > "$0"', mark], 60
+else:
+    threading.Timer(1.5, lambda: os.kill(os.getpid(), signal.SIGHUP)).start()
+    cmd, limit = ["bash", "-c", 'trap "" TERM; sleep 8; echo x > "$0"', mark], 0.5
+m.run_group(cmd, dict(os.environ), limit)
+EOF
+rm -f -- "$T/mark"; python3 -I "$T/moments.py" "$LS" early "$T/mark" > /dev/null 2> "$T/err"; rc=$?; sleep 4
+ok "a TERM before the pacer's start has returned still stops it (rc $rc)" '[ "$rc" = 143 ] && [ ! -e "$T/mark" ]'
+rm -f -- "$T/mark"; python3 -I "$T/moments.py" "$LS" late "$T/mark" > /dev/null 2> "$T/err"; sleep 9
+ok "a HUP during the clean-up after the time limit does not cut it short: a group that ignores TERM gets its KILL" '[ ! -e "$T/mark" ]'
 
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

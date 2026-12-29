@@ -83,6 +83,10 @@ M = {
  "M57 an output style counts as a document": (G, '|commands|output-styles)/', '|commands)/'),
  "M58 a rename's old name not judged":     (G, ', (.previous_filename // empty | \\"gone \\" + @json)) else', ') else'),
  "M59 any directory name above docs/":     (G, '|^([A-Za-z0-9._ -]+/)*docs/', '|^(.*/)?docs/'),
+ # Flow 08af72fa (2026-12-27): on a sensitive PR the suite line counts for the head it ran on only
+ "M60 a suite line for another head passes": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if false; then'),
+ "M61 every moved head refused":             (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" != "$headsha" ]; then'),
+ "M62 a dry run lets it pass":               (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ] && [ "$DRY" -eq 0 ]; then'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

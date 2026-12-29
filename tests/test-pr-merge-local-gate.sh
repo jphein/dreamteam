@@ -76,6 +76,21 @@ run --gated-sha ffffffffffffffffffffffffffffffffffffffff --gate-rc 0 --suite "ma
 [ "$rc" = 0 ] && gated && merged && ! posted && grep -q "local-gate: not posted" <<<"$out" \
   && ok "a head that moved since the local gate re-gates, merges, and posts NO local-gate (that gate was of another sha)" || bad "moved [$rc $out]"
 
+# the same moved head on a sensitive PR: the suite line was of another sha, so it is refused, a dry run too
+OLD=ffffffffffffffffffffffffffffffffffffffff
+printf 'src/app.py\nhooks/guard.sh\n' > "$t/files"
+for d in "" --dry-run; do
+  # shellcheck disable=SC2086  # no flag at all when empty
+  run $d --gated-sha "$OLD" --gate-rc 0 --suite "make test" o/r 7
+  [ "$rc" = 2 ] && ! gated && ! merged && ! posted && grep -q "the suite ran at $OLD; the head is now $HEAD" <<<"$out" && grep -q "^  hooks/guard.sh" <<<"$out" \
+    && ok "sensitive PR, head moved since the suite${d:+ ($d)}: exit 2, both shas named, no re-gate, no merge" || bad "sensmoved$d [$rc $out]"
+done
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test" o/r 7
+[ "$rc" = 0 ] && ! gated && merged && posted && ok "sensitive PR, suite at the head: merges (control)" || bad "senshead [$rc $out]"
+run --gated-sha "${HEAD^^}" --gate-rc 0 --suite "make test" o/r 7
+[ "$rc" = 0 ] && merged && ok "sensitive PR, the head in upper case is the same head" || bad "sensupper [$rc $out]"
+printf 'src/app.py\n' > "$t/files"
+
 run --dry-run --gated-sha "$HEAD" --gate-rc 0 --suite "make test" o/r 7
 [ "$rc" = 0 ] && ! merged && ! posted && grep -q "DRY RUN: would post local-gate success" <<<"$out" && ok "--dry-run posts nothing and says it would" || bad "dry [$rc $out]"
 

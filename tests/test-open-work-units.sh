@@ -16,7 +16,10 @@ t "timer is wanted by timers.target" grep -qx 'WantedBy=timers.target' "$TM"
 t "service is a oneshot" grep -qx 'Type=oneshot' "$SV"
 t "service runs scripts/open-work.sh from the dreamteam checkout" grep -qx 'ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/open-work.sh' "$SV"
 t "the script the service runs exists in this repo" test -x "$ROOT/scripts/open-work.sh"
-t "service has a timeout that covers a measured 270 s run" bash -c "grep -qx 'TimeoutStartSec=15min' '$SV'"
+# 2026-12-27: a run still reading at 15 min was stopped by its own unit and left no count; the next day's took 12 min 16 s.
+# Twice that is the floor; an hour is the ceiling, so a hung run ends the same morning. One limit line, in whole minutes.
+limit() { [ "$(grep -c '^TimeoutStartSec=' "$SV")" = 1 ] && m=$(sed -n 's/^TimeoutStartSec=\([0-9]\{1,3\}\)min$/\1/p' "$SV") && [ -n "$m" ] && [ "$m" -ge 25 ] && [ "$m" -le 60 ]; }
+t "service has one timeout, at least twice a measured 12 min 16 s run and at most an hour" limit
 t "service runs at idle I/O and low CPU priority" bash -c "grep -qx 'Nice=15' '$SV' && grep -qx 'IOSchedulingClass=idle' '$SV'"
 echo "open-work unit tests: $pass passed, $fail failed"
 [ "$fail" = 0 ]
