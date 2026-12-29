@@ -908,6 +908,88 @@ else
   pass "config.familiar.json is not in this tree (host data, untracked): nothing to check"
 fi
 
+# ── a STARTED reservation expires with its process (Flow 8b609761, Sen 2026-12-29 09:29) ─────────────────────────
+# A started record had no expiry, and the file name's pid is the gate hook's own (gone at once): serialhub refused every
+# spawn on 12-29 over 18 started records of 12-24/12-25 (13500 MiB). `start --pid P` records P and P's start time
+# (/proc/P/stat field 22); the next gate run (outstanding → prune) reaps a started record whose pid is gone, or whose
+# start time differs (a reused pid), one log line each in <dir>/../reaped.log. Unknown or unreadable: kept, counted,
+# reported, never a silent zero. DREAMTEAM_RESV_PROC is the /proc seam.
+RESV="$TMP/resvP"; fresh_resv; rm -f "$TMP/reaped.log" "$TMP/kept.log"; HL="$TMP/hostP.lock"; FP="$TMP/fakeproc"; rm -rf "$FP"
+RP() { DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HL" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" "$@"; }
+RPF() { DREAMTEAM_RESV_PROC="$FP" DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HL" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" "$@"; }
+st22() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }; set -- $s; printf '%s' "${20}"; }   # field 22 = the 20th after "comm) "
+fakestat() { mkdir -p "$FP/$1"; printf '%s (claude x) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 %s 1000 100 18446744073709551615\n' "$1" "$2" > "$FP/$1/stat"; }
+sleep 600 & LIVE=$!; sleep 600 & DEAD=$!
+# P1 start --pid records the pid and its start time as fields 8 and 9
+a=$(RP add 300 90 s-p luna --id a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1); RP start s-p luna --agent ag-p1 --pid "$LIVE" >/dev/null 2>&1
+read -r _m _e _s _t pst _i _a ppid pstart pextra < "$a" 2>/dev/null
+[ "${pst:-0}" != 0 ] && [ "${ppid:-}" = "$LIVE" ] && [ -n "${pstart:-}" ] && [ "$pstart" = "$(st22 "$LIVE")" ] && [ -z "${pextra:-}" ] \
+  && pass "P1: start --pid records the agent's pid and its start time (/proc stat field 22) as fields 8 and 9" || fail "P1 record: [$(cat "$a" 2>/dev/null)] live=$LIVE st=$(st22 "$LIVE")"
+# P2 a live process: kept and counted by the next gate read
+o=$(RP outstanding 2>/dev/null); [ -e "$a" ] && [ "$o" = "300 1" ] && pass "P2: a started record of a live process is kept and counts ($o)" || fail "P2 live: out=[$o] file=$([ -e "$a" ] && echo y || echo n)"
+# P3 the process ends: the next gate read reaps it, says so in one log line, and counts nothing
+b=$(RP add 200 90 s-p luna --id b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2); RP start s-p luna --agent ag-p3 --pid "$DEAD" >/dev/null 2>&1
+kill "$DEAD" 2>/dev/null; wait "$DEAD" 2>/dev/null
+o=$(RP outstanding 2>/dev/null); n=$(grep -c "$(basename "$b")" "$TMP/reaped.log" 2>/dev/null)
+[ ! -e "$b" ] && [ -e "$a" ] && [ "$o" = "300 1" ] && [ "$n" = 1 ] && grep -q "pid $DEAD.*gone" "$TMP/reaped.log" \
+  && pass "P3: a started record whose process is gone is reaped by the next gate read, with one log line naming it" || fail "P3 dead: out=[$o] file=$([ -e "$b" ] && echo y || echo n) lines=$n log=[$(tail -2 "$TMP/reaped.log" 2>/dev/null)]"
+o=$(RP outstanding 2>/dev/null); n=$(grep -c "$(basename "$b")" "$TMP/reaped.log" 2>/dev/null)
+[ "$n" = 1 ] && pass "P3b: one line per reaped record (a second read adds none)" || fail "P3b lines=$n"
+kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+# P4 a pid reused by another process (a different start time): reaped, the reason named
+fresh_resv; rm -f "$TMP/reaped.log"; fakestat 4242 777777
+c=$(RPF add 250 90 s-p luna --id c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3); RPF start s-p luna --agent ag-p4 --pid 4242 >/dev/null 2>&1
+read -r _m _e _s _t _st _i _a cpid cstart _x < "$c" 2>/dev/null
+fakestat 4242 888888
+o=$(RPF outstanding 2>/dev/null)
+[ "${cpid:-}" = 4242 ] && [ "${cstart:-}" = 777777 ] && [ ! -e "$c" ] && [ "$o" = "0 0" ] && grep -q "pid 4242.*start time" "$TMP/reaped.log" \
+  && pass "P4: a pid reused by another process (start time 888888, recorded 777777) is reaped, the reason named" || fail "P4 reuse: rec=[$cpid $cstart] out=[$o] log=[$(tail -1 "$TMP/reaped.log" 2>/dev/null)]"
+# P5 the same pid and start time in the fake proc: kept
+fresh_resv; fakestat 4343 5555
+d=$(RPF add 250 90 s-p luna --id d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4); RPF start s-p luna --agent ag-p5 --pid 4343 >/dev/null 2>&1
+o=$(RPF outstanding 2>/dev/null); [ -e "$d" ] && [ "$o" = "250 1" ] && pass "P5: the same pid with the same start time is kept" || fail "P5: out=[$o]"
+# P6 an unreadable stat (the pid's entry is there, its stat cannot be read): kept, counted, reported
+chmod 000 "$FP/4343/stat"; rm -f "$TMP/kept.log"
+if [ "$(id -u)" != 0 ]; then
+  o=$(RPF outstanding 2>"$TMP/p6.err"); rc=$?
+  [ "$rc" = 0 ] && [ -e "$d" ] && [ "$o" = "250 1" ] && grep -q "$(basename "$d").*kept" "$TMP/kept.log" 2>/dev/null \
+    && pass "P6: an unreadable stat keeps the record, counts it and reports it (never a silent zero)" || fail "P6: rc=$rc out=[$o] kept=[$(cat "$TMP/kept.log" 2>/dev/null)]"
+fi
+chmod 644 "$FP/4343/stat"
+# P7 legacy records: 5 fields (PR A) and 7 fields (no pid), started: kept, counted, reported once
+fresh_resv; rm -f "$TMP/kept.log"; mkdir -p "$RESV"; e5=$(( $(date +%s) - 400000 ))
+printf '300 %s s-old luna %s\n' "$e5" "$e5" > "$RESV/111-1-1"; printf '400 %s s-old luna %s - ag-old\n' "$e5" "$e5" > "$RESV/222-2-2"
+o=$(RP outstanding 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ "$o" = "700 2" ] && [ -e "$RESV/111-1-1" ] && [ -e "$RESV/222-2-2" ] \
+  && pass "P7: legacy started records (5 and 7 fields, no pid) are read, kept and counted" || fail "P7 legacy: rc=$rc out=[$o]"
+grep -q "111-1-1.*no pid" "$TMP/kept.log" 2>/dev/null && grep -q "222-2-2.*no pid" "$TMP/kept.log" 2>/dev/null \
+  && pass "P7b: each legacy started record is reported (no pid recorded: kept, release by hand)" || fail "P7b report: [$(cat "$TMP/kept.log" 2>/dev/null)]"
+RP outstanding >/dev/null 2>&1; [ "$(grep -c '111-1-1' "$TMP/kept.log" 2>/dev/null)" = 1 ] && pass "P7c: reported once per record, not on every read" || fail "P7c lines=$(grep -c '111-1-1' "$TMP/kept.log" 2>/dev/null)"
+# P8 a 9-field record is a record everywhere: session, start, stop read it; a malformed pid field is malformed
+fresh_resv; fakestat 4444 99
+f=$(RPF add 100 90 s-q luna --id e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5); RPF start s-q luna --agent ag-p8 --pid 4444 >/dev/null 2>&1
+[ "$(RPF session s-q 2>/dev/null)" = "1 0" ] && RPF stop s-q luna --agent ag-p8 >/dev/null 2>&1 && [ ! -e "$f" ] \
+  && pass "P8: a 9-field record is counted by session and released by stop" || fail "P8 9-field verbs"
+fresh_resv; mkdir -p "$RESV"; printf '100 %s s-q luna %s - ag x1 5\n' "$(date +%s)" "$(date +%s)" > "$RESV/333-3-3"
+RP outstanding >/dev/null 2>&1 && fail "P8b: a non-numeric pid field should fail the read" || pass "P8b: a non-numeric pid field is malformed (the read fails, nothing counted)"
+fresh_resv; mkdir -p "$RESV"; printf '100 %s s-q luna %s - ag 77 -\n' "$(date +%s)" "$(date +%s)" > "$RESV/444-4-4"
+RP outstanding >/dev/null 2>&1 && fail "P8c: a pid without its start time should fail the read" || pass "P8c: a pid without its start time is malformed"
+# P9 start-hook records the agent process: the nearest claude ancestor of the hook (seam DREAMTEAM_RESV_AGENT_PID)
+fresh_resv; fakestat 4545 1234
+g=$(RPF add 100 90 s-h luna --id f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6)
+printf '{"hook_event_name":"SubagentStart","session_id":"s-h","agent_type":"luna","agent_id":"ag-h"}' | DREAMTEAM_RESV_AGENT_PID=4545 RPF start-hook >/dev/null 2>&1
+read -r _m _e _s _t gst _i gag gpid gstart _x < "$g" 2>/dev/null
+[ "${gst:-0}" != 0 ] && [ "${gag:-}" = ag-h ] && [ "${gpid:-}" = 4545 ] && [ "${gstart:-}" = 1234 ] \
+  && pass "P9: start-hook records the agent process's pid and start time" || fail "P9 hook: [$(cat "$g" 2>/dev/null)]"
+# P10 the mem-gate run is the reaper: a dead started record no longer holds the session at its cap
+fresh_resv; rm -f "$TMP/reaped.log"; sleep 600 & GONE=$!
+h=$(RP add 300 90 s-g morpheus --id 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a); RP start s-g morpheus --agent ag-g --pid "$GONE" >/dev/null 2>&1
+kill "$GONE" 2>/dev/null; wait "$GONE" 2>/dev/null
+FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=0 DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HL" \
+  run_gate "$MEM_GATE" '{"session_id":"s-g","tool_name":"Agent","tool_input":{"prompt":"next","subagent_type":"morpheus"}}'
+[ "$GRC" -eq 0 ] && [ ! -e "$h" ] && grep -q "$(basename "$h")" "$TMP/reaped.log" 2>/dev/null \
+  && pass "P10: the next mem-gate run reaps the dead lane's started record and admits the session's next spawn" || fail "P10 gate: rc=$GRC file=$([ -e "$h" ] && echo y || echo n) err=[$(head -c 200 "$TMP/err")]"
+
 grep -q 'DREAMTEAM_HOST=dreamteam-test' "$ROOT/tests/run.sh" && pass "tests/run.sh pins DREAMTEAM_HOST, so no real host's overlay reaches a suite" || fail "run.sh does not pin DREAMTEAM_HOST"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
 [ "$FAIL" -eq 0 ] || exit 1
