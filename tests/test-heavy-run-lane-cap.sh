@@ -13,7 +13,7 @@ ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-lanecap.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 BGS=()
-cleanup() { [ "$BASHPID" = "$$" ] || return 0; local p i; for i in 1 2 3 4 5 6 7 8 9 91 92 93 94; do touch "$T/rel.$i" 2>/dev/null; done; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
+cleanup() { [ "$BASHPID" = "$$" ] || return 0; local p i; for i in 1 2 3 4 5 6 7 8 9 91 92 93 94 95; do touch "$T/rel.$i" 2>/dev/null; done; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
@@ -28,7 +28,7 @@ waitfor() { local _i; for _i in $(seq 1 400); do eval "$1" && return 0; sleep 0.
 bg() { "$@" & BGS+=($!); }
 # job N: marks it started, then waits for its release file
 job() { printf 'touch %q; while [ ! -e %q ]; do sleep 0.1; done' "$T/st.$1" "$T/rel.$1"; }
-reset() { local p i; for i in 1 2 3 4 5 6 7 8 9 91 92 93 94; do touch "$T/rel.$i"; done; for p in "${BGS[@]}"; do wait "$p" 2>/dev/null; done; BGS=(); rm -f "$T"/st.* "$T"/rel.* "$T"/err.*; }
+reset() { local p i; for i in 1 2 3 4 5 6 7 8 9 91 92 93 94 95; do touch "$T/rel.$i"; done; for p in "${BGS[@]}"; do wait "$p" 2>/dev/null; done; BGS=(); rm -f "$T"/st.* "$T"/rel.* "$T"/err.*; }
 # neg N: job N was held by the lane cap: its own stderr says so (a deterministic sign, no clock), and it has NOT started
 neg() { waitfor "grep -q 'lane cap' '$T/err.$1' 2>/dev/null" && [ ! -e "$T/st.$1" ]; }
 J() { bg bash "$S" --wait 60 --who "${WHO:-lane1}" ${CLS:-} -- bash -c "$(job "$1")" 2> "$T/err.$1"; }
@@ -213,6 +213,86 @@ race 1 heavy small long heavy small long
 [ "$ran" = 6 ] && ok "18. six submits of one lane in three classes at cap 1 all ran" || bad "18. not every submit ran: $ran of 6 ($(cat "$T"/err.r* | tr '\n' '|' | cut -c1-300))"
 [ "$peak" = 1 ] && ok "...one at a time across the classes: the lane lock is one per lane, not per class" || bad "18. the lane cap did not hold across classes: $peak ran at once (cap 1; starts saw: $(tr '\n' ' ' < "$T/conc"))"
 reset
+
+# 19. (#774 row 1) a lane LOCK held past --wait (here by a plain flock, as a stopped heavy-run holding it would) is not the lane cap:
+#     the run ends 75 by its deadline, not after the old fixed 30 s wait, says "lane lock busy" and never says the lane reached its cap
+LL="$T/heavy-lane.lane1.lock"
+bg flock "$LL" bash -c "touch '$T/st.95'; while [ ! -e '$T/rel.95' ]; do sleep 0.1; done"
+waitfor "[ -e '$T/st.95' ]" || bad "19. the lane lock holder never started"
+t0=$SECONDS
+timeout 60 bash "$S" --wait 3 --who lane1 -- bash -c "touch '$T/never19'" > "$T/o19" 2>&1; rc=$?; el=$((SECONDS - t0))
+[ "$rc" = 75 ] && [ ! -e "$T/never19" ] && [ "$el" -le 12 ] && ok "19. a lane lock held past --wait 3: 75 in ${el}s (by the deadline), CMD not run" \
+  || bad "19. lane lock held: rc $rc in ${el}s (want 75 within 12 s), ran $([ -e "$T/never19" ] && echo yes || echo no): $(tr '\n' '|' < "$T/o19" | cut -c1-300)"
+grep -q 'lane lock busy: .* stayed held to the 3s deadline; CMD not run' "$T/o19" && ! grep -q 'reached its cap\|at its cap' "$T/o19" && ok "...it says the lane lock stayed busy to the deadline, not that the lane reached its cap" \
+  || bad "19. the busy lane lock was reported as: $(tr '\n' '|' < "$T/o19" | cut -c1-300)"
+reset; rm -f "$T/o19" "$LL"
+
+# 20. (#774 row 2) the late-deadline path removes our own holder file BEFORE it lets the slot go. Lane1 has two units running, so the
+#     test job's first look waits on the lane cap; one of them ends, and the next look takes a slot and the lane lock. A head shim
+#     sleeps once inside that look's recount (the lane lock is held then), past the deadline: the holder file is written after it,
+#     and the run goes down "the lock came only at or after the deadline". A grep shim notes, at each check of a holder file for
+#     our token, whether that holder file still exists while its slot is already free: after the unlock another job may move its own
+#     holder file into place, and the trap's check-then-remove would then take that one. Both shims probe with a SHARED try
+#     (flock -n -s): it fails only against an exclusive holder, and the two heads of one pipeline never see each other's probe.
+mkdir -p "$T/lshim"; RHEAD=$(command -v head); RGREP=$(command -v grep)
+{ printf '#!/usr/bin/env bash\n'
+  printf 'if [ -e "${LS_ARM:-/nonexistent}" ] && ! flock -n -s %q true 2>/dev/null; then rm -f "$LS_ARM"; sleep "$LS_SECS"; : > "$LS_REACHED"; fi\n' "$LL"
+  printf 'exec %q "$@"\n' "$RHEAD"
+} > "$T/lshim/head"
+{ printf '#!/usr/bin/env bash\n'
+  printf 'if [ "$1" = -qF ] && [ "$#" = 4 ]; then case $4 in *.holder) if [ -f "$4" ] && flock -n -s "${4%%.holder}" true 2>/dev/null; then echo "present-and-free $4" >> "$LS_OBS"; else echo "safe $4" >> "$LS_OBS"; fi ;; esac; fi\n'
+  printf 'exec %q "$@"\n' "$RGREP"
+} > "$T/lshim/grep"
+chmod +x "$T/lshim/head" "$T/lshim/grep"
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" || bad "20. lane1's two units did not start"
+rm -f "$T/arm20" "$T/reach20" "$T/obs20" "$T/never20"; : > "$T/arm20"
+env PATH="$T/lshim:$PATH" LS_ARM="$T/arm20" LS_SECS=8 LS_REACHED="$T/reach20" LS_OBS="$T/obs20" \
+  bash "$S" --wait 5 --who lane1 -- bash -c "touch '$T/never20'" > "$T/o20" 2>&1 &
+p20=$!
+waitfor "grep -q 'lane cap' '$T/o20' 2>/dev/null" || bad "20. the test job was not held by the lane cap first: $(tr '\n' '|' < "$T/o20" | cut -c1-200)"
+touch "$T/rel.2"
+wait "$p20"; rc=$?
+[ -e "$T/reach20" ] && [ "$rc" = 75 ] && [ ! -e "$T/never20" ] && grep -q 'at or after the 5s deadline' "$T/o20" \
+  && ok "20. a slot and lane lock won past the deadline: released, 75, CMD not run" \
+  || bad "20. late path: rc $rc reached $([ -e "$T/reach20" ] && echo yes || echo no) ran $([ -e "$T/never20" ] && echo yes || echo no): $(tr '\n' '|' < "$T/o20" | cut -c1-300)"
+grep -q . "$T/obs20" 2>/dev/null && ! grep -q present-and-free "$T/obs20" && ok "...and our holder file was gone before its slot was free (no check saw it present with the slot unlocked)" \
+  || bad "20. our holder file outlived the unlock: $(tr '\n' '|' < "$T/obs20" 2>/dev/null)"
+left20=$(grep -l -- "pid=$p20 " "$T"/lock*.holder 2>/dev/null)
+[ -z "$left20" ] && ok "...and no holder file of the ended run is left" || bad "20. the ended run's holder file is still there: $left20"
+reset; rm -f "$T/o20" "$T/obs20"
+
+# 21. (#845 r1 finding 1) a wait over the lane lock's 30 s try: the try fails ("waiting again"), the run naps (10 s here) and the
+#     deadline falls in the nap. The last line still names the busy lane lock, never "not acquired ... held by" a slot lock that is free.
+bg flock "$LL" bash -c "touch '$T/st.95'; while [ ! -e '$T/rel.95' ]; do sleep 0.1; done"
+waitfor "[ -e '$T/st.95' ]" || bad "21. the lane lock holder never started"
+t0=$SECONDS
+HEAVY_RUN_QPOLL=10 timeout 90 bash "$S" --wait 33 --who lane1 -- bash -c "touch '$T/never21'" > "$T/o21" 2>&1; rc=$?; el=$((SECONDS - t0))
+[ "$rc" = 75 ] && [ ! -e "$T/never21" ] && [ "$(grep -c 'lane lock busy: .* waiting again' "$T/o21")" = 1 ] \
+  && ok "21. a lane lock held past a 30 s try with --wait 33: said busy once, 75 in ${el}s, CMD not run" \
+  || bad "21. lane lock past 30 s: rc $rc in ${el}s, ran $([ -e "$T/never21" ] && echo yes || echo no): $(tr '\n' '|' < "$T/o21" | cut -c1-300)"
+tail -n 1 "$T/o21" | grep -q 'lane lock busy: .* stayed held to the 33s deadline; CMD not run' && ! grep -q 'not acquired\|holder unknown' "$T/o21" \
+  && ok "...and its last line names the lane lock to the deadline, not a free slot lock" \
+  || bad "21. the last line blames another lock: $(tail -n 1 "$T/o21" | cut -c1-250)"
+reset; rm -f "$T/o21" "$LL"
+
+# 22. (#845 r1 delta, finding B) a lane-lock miss is forgotten once a later look misses for another reason. The lane lock is held through
+#     the first 30 s try ("waiting again"); then it is let go and two units of lane1 start, so the next look waits on the lane cap; those
+#     units end during that look's nap, and the deadline comes before another try. The last line must not blame the lane lock, which has
+#     been free since the first nap.
+bg flock "$LL" bash -c "touch '$T/st.95'; while [ ! -e '$T/rel.95' ]; do sleep 0.1; done"
+waitfor "[ -e '$T/st.95' ]" || bad "22. the lane lock holder never started"
+HEAVY_RUN_QPOLL=5 timeout 90 bash "$S" --wait 38 --who lane1 -- bash -c "touch '$T/never22'" > "$T/o22" 2>&1 &
+p22=$!
+w22() { local i; for i in $(seq 1 900); do grep -q "$1" "$T/o22" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+w22 'waiting again' || bad "22. the first try never failed on the lane lock: $(tr '\n' '|' < "$T/o22" | cut -c1-200)"
+touch "$T/rel.95"; J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]" || bad "22. lane1's two units did not start"
+w22 'lane cap' || bad "22. the next look did not wait on the lane cap: $(tr '\n' '|' < "$T/o22" | cut -c1-300)"
+touch "$T/rel.1" "$T/rel.2"   # the cap clears during this look's nap: the deadline comes before another try
+wait "$p22"; rc=$?
+[ "$rc" = 75 ] && [ ! -e "$T/never22" ] && ! tail -n 1 "$T/o22" | grep -q 'lane lock busy' \
+  && ok "22. a lane-lock miss, then a lane-cap miss that clears in the last nap: 75, CMD not run, the last line does not blame the lane lock" \
+  || bad "22. stale lane-lock miss: rc $rc, ran $([ -e "$T/never22" ] && echo yes || echo no), last line: $(tail -n 1 "$T/o22" | cut -c1-250)"
+reset; rm -f "$T/o22" "$LL"
 
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]
