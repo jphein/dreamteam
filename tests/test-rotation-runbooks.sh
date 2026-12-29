@@ -350,6 +350,9 @@ chk "lead step 9, both in one unit: refused, nothing retired, the switch stays o
 other=$(sed 's|^\. scripts/lib/rotation\.sh$|&; unit_of() { echo "dreamteam-$1.scope"; }|' <<<"$(step "$LR" 9.)")
 (cd "$HERE" && bash -c "$other") >"$T/out" 2>&1
 chk "lead step 9, the new lead in a project scope: refused" "$(said '^REFUSED: the new lead is in')/$(sessions)" "1/lead-next leadx "
+one=$(sed 's|^\. scripts/lib/rotation\.sh$|&; unit_of() { echo lead-next-1.scope; }|' <<<"$(step "$LR" 9.)")
+(cd "$HERE" && bash -c "$one") >"$T/out" 2>&1
+chk "lead step 9, both in one lead-next scope: refused" "$(said '^REFUSED: the new lead is in')/$(sessions)" "1/lead-next leadx "
 (cd "$HERE" && bash -c "$nine") >"$T/out" 2>&1
 chk "lead step 9: the old session is retired and nothing of the start is left" "$(sessions)|$(sid_at leadx:0.0)|$(rec_lead)|$(nextdir)$(offack)|$(cat "$HF")" "leadx |$moved|$moved|gone|the old handoff"
 lead_up; lead_steps 2 3 4 6
@@ -360,8 +363,8 @@ lead_up; lead_steps 2 3 4 6 7 back; chk "lead rollback after step 7: the old lea
 # 5c a start that cannot be made says why, starts nothing, and rolls back
 lead_up; rm -f "$T/claude.log"; mv "$T/env.sh" "$T/env.off"; lead_steps 2 3; mv "$T/env.off" "$T/env.sh"
 chk "lead step 3, no launch-env file: refused, nothing started or written" "$(said 'REFUSED: the launch-env file')/$(sessions)/$(nextdir)/$(cat "$HF")" "1/leadx /gone/the old handoff"
-lead_up; LEAD_SCOPE_RUN="" ; tmux set-environment -g LEAD_SCOPE_RUN ""; lead_steps 2 3; why=$(said 'lead-next did not start: .*no systemd-run here')
-chk "lead step 3, the launcher refuses: its reason is shown and no session is left" "$why/$(sessions)" "1/leadx "
+lead_up; LEAD_SCOPE_RUN="" ; tmux set-environment -g LEAD_SCOPE_RUN ""; lead_steps 2 3; rc=$?; why=$(said 'lead-next did not start: .*no systemd-run here')
+chk "lead step 3, the launcher refuses: rc 1, its reason is shown and no session is left" "$rc/$why/$(sessions)" "1/1/leadx "
 LEAD_SCOPE_RUN="$T/bin/scope-run"; lead_steps back; chk "lead rollback after a start that was refused: as before" "$(left)" "$clean"
 lead_up; lead_steps 2 3 4; before=$(sid_at lead-next:0.0); lead_steps 3
 chk "lead step 3 a second time: refused, the first one lives on" "$(said 'REFUSED: a session lead-next')/$(sid_at lead-next:0.0)" "1/$before"
