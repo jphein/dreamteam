@@ -59,19 +59,19 @@ mutant "one holder named"          'out="${out:+$out; }$(clean "$h" 600)"'      
 mutant "holder: no slot"           'slot=$SLOT/$SLOTS$capw'                         '$capw'
 mutant "holder: no until"          'capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"' 'capw=""'
 mutant "no hold cap"               '[ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")' ':'
-mutant "cap default not 3600"      'HOLDMAX=${HEAVY_RUN_MAX_HOLD:-3600}'            'HOLDMAX=${HEAVY_RUN_MAX_HOLD:-36000}'
-mutant "cap on a small job"        'if [ "$CLASS" = heavy ]; then HOLDMAX='         'if true; then HOLDMAX='
+mutant "cap default not 3600"      'HOLDDEF=3600; ! fullrun'                        'HOLDDEF=36000; ! fullrun'
+mutant "cap on a small job"        $'HOLDMAX=0\nif [ "$CLASS" = heavy ]; then'       $'HOLDMAX=0\nif true; then'
 mutant "cap unsaid"                'echo "heavy-run: stopped at the hold cap'      'true "heavy-run: stopped at the hold cap'
 mutant "cap kills one process"     'JOB=(timeout -k 30 "$HOLDMAX"'                 'JOB=(timeout --foreground -k 30 "$HOLDMAX"'
 mutant "TERM not passed on"        "trap 'stop=1; kill -TERM -- \"-\$jp\" 2>/dev/null || kill -TERM \"\$jp\" 2>/dev/null' TERM INT HUP" ':'
 mutant "perturb bar gone"          'if [ "$ongate" = 1 ] && perturbish "$@"; then'  'if false; then'
-mutant "bar: by name only"         'if [ -f "$a" ] && [ -r "$a" ] && grep'          'if false && grep'
-mutant "bar: comments count"       "grep -vE '^[[:space:]]*#' -- \"\$a\" 2>/dev/null | grep -qiE" "cat -- \"\$a\" 2>/dev/null | grep -qiE"
+mutant "bar: by name only"         $'script=$(jobscript "$@") || return 1\n  # the whole file is read' $'return 1\n  # the whole file is read'
+mutant "bar: comments count"       "grep -vE '^[[:space:]]*#' -- \"\$script\" 2>/dev/null | grep -ciE" "cat -- \"\$script\" 2>/dev/null | grep -ciE"
 mutant "bar: whole path"           '[[ "${a##*/}" =~'                               '[[ "$a" =~'
 mutant "bar: auto not a gate"      'if [ "$HOST" = auto ]; then ongate=1'          'if [ "$HOST" = auto ]; then ongate=0'
-mutant "bar: everywhere"           'local a
-  for a in "$@"; do'                                                                'local a; return 0
-  for a in "$@"; do'
+mutant "bar: everywhere"           'for a in "$@"; do
+    [[ "${a##*/}" =~'                                                               'return 0; for a in "$@"; do
+    [[ "${a##*/}" =~'
 mutant "floor: none"               'underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }' 'underfloor() { false; }'
 mutant "floor: default lower"      'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}'          'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-1024}'
 mutant "floor: never gives up"     'before_dl || { echo "heavy-run: MemAvailable stayed' 'true || { echo "heavy-run: MemAvailable stayed'

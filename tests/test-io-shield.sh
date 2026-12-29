@@ -120,7 +120,7 @@ fixture() {
   rm -rf "$T/cgof"; mkdir -p "$T/cgof"; echo "/$UM/app.slice/lead-spire.scope" > "$T/cgof/lead-spire.scope"; echo "/$UM/app.slice/lead-throwaway-a1.scope" > "$T/cgof/lead-throwaway-a1.scope"
   sleep 0.02   # so that a later write has a later mtime
 }
-run_op() { IO_SHIELD_THROWAWAY_CONF="$T/tconf" IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="${RUNDIR:-$T/run}" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I "$SH" "$@" > "$T/out" 2> "$T/err"; }
+run_op() { IO_SHIELD_THROWAWAY_CONF="$T/tconf" IO_SHIELD_CONF="$T/conf" IO_SHIELD_QOS_FILE="$T/qos" IO_SHIELD_SYSBLOCK="$T/sys" IO_SHIELD_CGROUP_ROOT="$T/cg" IO_SHIELD_PROC="$PR" IO_SHIELD_RUN_DIR="${RUNDIR:-$T/run}" IO_SHIELD_ASSUME_ROOT=1 PATH="$B:$PATH" python3 -I ${SEQ_READER:+"$T/seqread.py"} "$SH" "$@" > "$T/out" 2> "$T/err"; }
 moved() { echo "0::$2" > "$PR/$1/cgroup"; }   # the process now sits in another cgroup (its score file is not touched)
 printf 'oomprotect %s lead-spire.scope -500\n' "$(id -u)" > "$T/conf"
 
@@ -393,9 +393,41 @@ fixture; run_op on; setconf "unit failing.service 20" "unit foreign.service 20";
 ok "a systemctl show that FAILS is not 'not loaded': exit 1, nothing set on that unit or on the next" '[ "$rc" -eq 1 ] && ! grep -q "set-property" "$LOG" && ! grep -q "is not loaded now" "$T/out" && grep -q "its state is unknown" "$T/err"'
 setconf "$OP"
 # 6. the placement is read again immediately before the write (and once after a new score)
-# (the three cases that stood here, read again before the write, moved below the fence server on 12-27: their own server
-# handed answers through a FIFO with a 0.1 s pause and lost one under load: CHECK dreamteam-audit 12-27 04:10)
+# A NEW PIPE FOR EVERY ANSWER, so no answer can reach a reader that already has another one. The writer's open returns
+# only when the helper has opened this FIFO for reading (the condition it waits on); while that reader is still waiting
+# for its bytes, the next look's pipe is renamed over the path, and only then is the answer written. However long the
+# reader holds its end, its next open is the new pipe (the fixed 0.1 s pause this replaces lost or merged answers on a
+# loaded host: audit 2026-12-27). After the last answer the path is an empty regular file, so a look too many reads
+# nothing and fails the case instead of blocking. A helper that looks too FEW times leaves the writer blocked in open:
+# the kill after run_op ends it.
+seqcg() { local f="$PR/$1/cgroup"; shift; rm -f "$f" "$f.next"; mkfifo "$f"
+  ( while [ "$#" -gt 0 ]; do c=$1; shift; { if [ "$#" -gt 0 ]; then mkfifo "$f.next"; else : > "$f.next"; fi; mv -f "$f.next" "$f"; echo "0::$c"; } > "$f"; done ) & SEQ=$!; }
 IN="/$UM/app.slice/lead-spire.scope"
+# SEQ_READER=1 runs the helper through this mock reader: the SAME helper (run_path), with two things added to its reads
+# from outside. READER_DELAY holds every FIFO read end open that many seconds after its answer was read (what a loaded
+# host does to a reader). The alarm is the case's deadline: a helper left waiting for an answer that never comes dies
+# (exit 142) and the case FAILS; it does not hang the suite.
+cat > "$T/seqread.py" <<'PY'
+import os, runpy, signal, stat, sys, time
+delay, real = float(os.environ.get("READER_DELAY", "0")), os.read
+def read(fd, n):
+    data = real(fd, n)
+    if stat.S_ISFIFO(os.fstat(fd).st_mode):
+        time.sleep(delay)
+    return data
+os.read = read
+signal.alarm(60)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+fixture; run_op on; run_op apply; seqcg 901 "$IN" "/system.slice/adopted.service"; s=$(sig 901); run_op off; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
+ok "off: a process that is in its lead unit at the first look and under /system.slice at the look just before the write is NOT written; its record is retired" '[ "$rc" -eq 0 ] && [ "$(sig 901)" = "$s" ] && [ -f "$LG/left/901.5000901" ] && [ "$(scores 900 902)" = "0 0 " ]'
+fixture; run_op on; seqcg 901 "$IN" "/$UM/app.slice/tmux-spawn-x.scope"; s=$(sig 901); run_op apply; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
+ok "apply: a process that leaves between the first look and the look just before the write is NOT scored, and no record of it remains" '[ "$rc" -eq 0 ] && [ "$(sig 901)" = "$s" ] && [ ! -e "$LG/901" ] && [ "$(scores 900 902)" = "-500 -500 " ]'
+fixture; run_op on; seqcg 901 "$IN" "$IN" "/system.slice/adopted.service"; run_op apply; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
+ok "apply: a process that leaves DURING the write is found at the look after it: its record is retired at once and the run says so (2 scored, 1 left)" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ -f "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded; 2 in the unit left as found (a negative score we did not write: inherited from a scored parent or set by someone else; not recorded, not undone); 1 of ours have LEFT" "$T/out"'
+fixture; run_op on; seqcg 901 "$IN" "$IN" "/system.slice/adopted.service"; SEQ_READER=1 READER_DELAY=1 run_op apply; rc=$?; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null
+ok "apply: …and the same with a SLOW reader (each read end held open 1 s after its answer): every look still gets its own answer, in order" '[ "$rc" -eq 0 ] && [ ! -e "$LG/901" ] && [ -f "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded" "$T/out" && grep -q "1 of ours have LEFT" "$T/out"'
 ok "the header states the boundary of a write (the descriptor opened before the check, systemd's cgroup, the look after) and no longer claims the window cannot be fenced" 'grep -q "THE BOUNDARY OF A WRITE" "$SH" && grep -q "OPENED through that descriptor BEFORE the check" "$SH" && grep -q "AS SYSTEMD REPORTS IT" "$SH" && ! grep -q "WHAT THAT IS NOT" "$SH"'
 # 7. first use is a throwaway unit, by construction
 fixture; run_op on; rm -f "$T/accepted"; : > "$LOG"; before=$(sig 900 901 902 $STAY); run_op apply; rc=$?
@@ -483,9 +515,8 @@ setconf "$OP"
 # barrier: the score answer pairs only once the first look's read has been CLOSED; the write descriptor pairs with
 # the server's reader; answer 2 is handed over on the open of the look before the write, after <command> has run;
 # the write lands in the server's reader and is saved in $T/wrote (empty when nothing was written); answer 3 on the
-# look after it. No sleep anywhere, so no load can reorder it (the round-2 seqcg server paced itself with sleeps; the
-# round-3 suite saw it flake under six parallel runs, and the 12-27 audit once more: its three cases now run on this
-# server, below the definitions). An answer that is never asked for leaves the
+# look after it. No sleep anywhere, so no load can reorder it (the seqcg servers above answer through one new pipe per
+# look; their round-2 form paced itself with sleeps, and the round-3 suite saw it flake under six parallel runs). An answer that is never asked for leaves the
 # server waiting; seqend ends it once the helper has returned.
 # Round 6 (xreview r5, two fixture findings):
 #   • every blocking step of the server (each FIFO open, the read of the write) runs under a WATCHDOG (fence_arm /
@@ -541,14 +572,6 @@ fenceend() {   # after a fence's helper run: wait, bounded, for the server's wor
   [ "$a" = saved ] || [ -e "$T/fence.expired" ] || fail "fence: no ack within ${FT}s that the write (or its absence) was saved in \$T/wrote"
   exec 5>&-; seqend; }
 gone901() { rm -rf "$PR/901"; }                                                   # the process ENDS (its /proc entry is removed under the open descriptor)
-# section 6's three placement cases, on the fence server (12-27; they stood in section 6 on a server paced by sleeps): the
-# placement is read again immediately before the write, and once after it. Nothing written = $T/wrote empty.
-fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::/system.slice/adopted.service" ""; run_op off; rc=$?; fenceend
-ok "off: a process that is in its lead unit at the first look and under /system.slice at the look just before the write is NOT written; its record is retired" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ -f "$LG/left/901.5000901" ] && [ "$(scores 900 902)" = "0 0 " ]'
-fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::/$UM/app.slice/tmux-spawn-x.scope" ""; run_op apply; rc=$?; fenceend
-ok "apply: a process that leaves between the first look and the look just before the write is NOT scored, and no record of it remains" '[ "$rc" -eq 0 ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && [ "$(scores 900 902)" = "-500 -500 " ]'
-fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::$IN" "0::/system.slice/adopted.service"; run_op apply; rc=$?; fenceend
-ok "apply: a process that leaves DURING the write is found at the look after it: its record is retired at once and the run says so (2 scored, 1 left)" '[ "$rc" -eq 0 ] && [ "$(cat "$T/wrote")" = "-500" ] && [ ! -e "$LG/901" ] && [ -f "$LG/left/901.5000901" ] && grep -q "2 process(es) scored -500 and recorded; 2 in the unit left as found (a negative score we did not write: inherited from a scored parent or set by someone else; not recorded, not undone); 1 of ours have LEFT" "$T/out"'
 fixture; run_op on; run_op apply; fence 901 -500 cgroup "0::$IN" "0::$IN" "" -- gone901; run_op off; rc=$?; fenceend
 ok "off: a recorded process that ENDS between the look before the write and the write: exit 0, nothing written, its record is gone (not retired), the two others put back, and the undo of all three counts as done (nobody holds our score)" '[ "$rc" -eq 0 ] && [ ! -e "$PR/901" ] && [ ! -s "$T/wrote" ] && [ ! -e "$LG/901" ] && [ ! -e "$LG/left/901.5000901" ] && [ "$(scores 900 902)" = "0 0 " ] && grep -q "3 of OUR recorded score(s), each still in its lead unit, put back to what they were (1 of them ended at the write" "$T/out"'
 fixture; run_op on; fence 901 200 cgroup "0::$IN" "0::$IN" "" -- gone901; run_op apply; rc=$?; fenceend
@@ -720,7 +743,7 @@ ok "…released, and the ack waited for (fenceend): \$T/wrote reads -500" '[ "$(
 fixture; run_op on; FT_NOPAD=1 FT=2 FENCE_HOLD=1 fence 901 200 cgroup "0::$IN" "0::$IN" "" -- swapcg901; run_op apply; rc=$?; t0=$(date +%s); IFS= read -r -t 5 -u 5 a || true; exec 5>&-; kill "$SEQ" 2>/dev/null; wait "$SEQ" 2>/dev/null; fence_disarm; el=$(( $(stat -c %Y "$T/fence.expired" 2>/dev/null || echo 9999) - t0 ))
 ok "control: the barrier never released (FT 2 s): the watchdog expires AT THE BARRIER within FT of the helper's return (expired after ${el}s), no ack, the server is gone; the suite goes on" '[ "$rc" -eq 0 ] && [ "$a" != saved ] && [ "$el" -le 4 ] && grep -q "^the control.s barrier before the save (FENCE_HOLD)" "$T/fence.expired" && ! kill -0 "$SEQ" 2>/dev/null'
 rm -f "$T/fence.expired"
-ok "every fence run ends through fenceend (the ack, bounded, then the server); the servers that save nothing end through seqend; no sleep paces any fence step or control" '[ "$(grep -c "; rc=\$?; fenceend$" "$0")" -eq 18 ] && [ "$(grep -c "^fenceend; exec 6>&-$" "$0")" -eq 1 ] && grep -q "read -r -t \"\$FT\" -u 5 a" "$0" && [ "$(grep -c "FENCE_SL[O]W\|sleep \"\$FENCE" "$0")" -eq 0 ] && grep -q "fence_arm \"\$S\" \"the control.s barrier before the save (FENCE_HOLD)\"" "$0"'
+ok "every fence run ends through fenceend (the ack, bounded, then the server); the servers that save nothing end through seqend; no sleep paces any fence step or control" '[ "$(grep -c "; rc=\$?; fenceend$" "$0")" -eq 15 ] && [ "$(grep -c "^fenceend; exec 6>&-$" "$0")" -eq 1 ] && grep -q "read -r -t \"\$FT\" -u 5 a" "$0" && [ "$(grep -c "FENCE_SL[O]W\|sleep \"\$FENCE" "$0")" -eq 0 ] && grep -q "fence_arm \"\$S\" \"the control.s barrier before the save (FENCE_HOLD)\"" "$0"'
 
 echo "── units ────────────────────────────────────────────────────────"
 DD="$ROOT/systemd/system/user@.service.d/20-delegate-io.conf"

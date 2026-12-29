@@ -658,7 +658,7 @@ cat > "$TMP/sysd/systemctl" <<'S'
 #!/bin/bash
 case "$*" in
   *is-active*dreamteam-nightly-guarded.timer*) [ "${FAKE_GUARDED:-0}" = 1 ] && { echo active; exit 0; }; echo inactive; exit 3;;
-  *NextElapseUSecRealtime*dreamteam-nightly-guarded.timer*) echo "Sat 2026-11-14 23:30:00 PST";;
+  *NextElapseUSecRealtime*dreamteam-nightly-guarded.timer*) echo "Sat 2026-11-14 23:30:00 $(date -d '2026-11-14 23:30' +%Z)";;   # the caller's zone, as systemctl prints it
   *NextElapseUSecRealtime*) echo "n/a";;
   *cat*) exit 1;;
 esac
@@ -670,6 +670,11 @@ sp = importlib.util.spec_from_file_location('iq', '$ROOT/scripts/issues-queue.py
 mode, at = m.next_sweep(datetime.datetime.now().astimezone()); print(mode, at.strftime('%H:%M'))"; }
 [ "$(ns 1)" = "guarded 23:30" ] && pass "guarded timer active → next_sweep mode guarded at its elapse" || fail "next_sweep guarded: $(ns 1)"
 [ "$(ns 0 | cut -d' ' -f1)" = "pilot" ] && pass "guarded timer inactive → pilot (unchanged fallback)" || fail "next_sweep fallback: $(ns 0)"
+# The host's zone must not matter (Flow 4e34f033: this case was red on a UTC gate host). systemctl prints the
+# elapse in the caller's zone; the fake has to as well, so each zone below reads 23:30 local.
+for z in UTC Asia/Tokyo America/Los_Angeles; do
+  [ "$(TZ=$z ns 1)" = "guarded 23:30" ] && pass "next_sweep guarded under TZ=$z" || fail "next_sweep guarded under TZ=$z: $(TZ=$z ns 1)"
+done
 
 # hermetic: no test reached the (stubbed) real systemd-run / tmux launch
 echo "── the CHECK line (nightly-guarded; one derivation from the guard record) ──"
