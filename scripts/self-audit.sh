@@ -66,7 +66,8 @@ fi
 # ── 1. regression suite ──────────────────────────────────────────────────────
 TEST_OUT=""; TEST_RC=0
 if [ -f "$ROOT/tests/run.sh" ]; then
-  TEST_OUT=$(bash "$ROOT/tests/run.sh" 2>&1); TEST_RC=$?
+  # the audit is the full gate, never a shard of it: a caller's RUN_SHARD stays out (Oracle r1 on dreamteam#802)
+  TEST_OUT=$(env -u RUN_SHARD bash "$ROOT/tests/run.sh" 2>&1); TEST_RC=$?
 else
   TEST_OUT="(tests/run.sh not found)"; TEST_RC=127
 fi
@@ -128,13 +129,17 @@ echo "$SUMMARY"
 # ── the CHECK line (docs/CHECKS.md row dreamteam-audit; fleet shape, FOR-AGENTS rule 24) ─────────────────────
 # Suites: ONLY run.sh's last non-empty line counts, anchored, with consistent counts ("ALL SUITES PASS (n/n)", n>0, or
 # "FAILED: k/n suites — names", 0<k<=n); anything else, or no run.sh, is "suites unreadable" → fail. An audit that
-# could not tell must never print ok (xreview r1, 2026-11-17). Health: ok needs the statusline ok or not captured
+# could not tell must never print ok (xreview r1, 2026-11-17). A shard's own line ("SHARD R PASS (n/n of T suites)" or its
+# FAILED form) is fail, named as a shard only: it is never the suite result (Oracle r1 on dreamteam#802). Health: ok needs the statusline ok or not captured
 # (n/a is by design: the audit never arms a capture) AND the palace answering; otherwise warn, naming what.
 LAST=$(printf '%s\n' "$TEST_OUT" | awk 'NF {l=$0} END {print l}')
 FAILING=""; STATUS=fail; SUITES="suites unreadable (run.sh rc=${TEST_RC})"
 if [[ "$LAST" =~ ^ALL\ SUITES\ PASS\ \(([0-9]+)/([0-9]+)\)$ ]] && [ "$TEST_RC" -eq 0 ] \
    && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] && [ "${BASH_REMATCH[2]}" -gt 0 ]; then
   STATUS=ok; SUITES="suites ${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+elif [[ "$LAST" =~ ^SHARD\ ([a-z](-[a-z])?)\ (PASS\ \(|FAILED:\ )([0-9]+/[0-9]+)\ of\ ([0-9]+)\ suites ]]; then
+  sw=""; [ "${BASH_REMATCH[3]}" = "PASS (" ] || sw="FAILED "
+  SUITES="suites: shard ${BASH_REMATCH[1]} only (${sw}${BASH_REMATCH[4]} of ${BASH_REMATCH[5]}), not the full gate"
 elif [[ "$LAST" =~ ^FAILED:\ ([0-9]+)/([0-9]+)\ suites\ —\ ?(.*)$ ]] && [ "$TEST_RC" -ne 0 ] \
    && [ "${BASH_REMATCH[1]}" -gt 0 ] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ]; then
   k=$((10#${BASH_REMATCH[1]})); n=$((10#${BASH_REMATCH[2]}))   # base 10: "09" is nine, not a bad octal

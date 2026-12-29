@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for cascade.sh's per-PR local-gate pass-through: --gate-rc <pr>=0 --suite <pr>=<cmd> [--ran-on <pr>=<host>].
-# pr-merge.sh refuses --gated-sha alone on a PR that touches a sensitive path (it needs --gate-rc 0 --suite, the
+# pr-merge.sh refuses --gated-sha alone (first on a sensitive path only, since Flow fb20a266 on every PR; it needs --gate-rc 0 --suite, the
 # full-suite line), and cascade.sh always merges with --gated-sha, so before this a sensitive PR could not merge
 # through the cascade at all. The pass-through hands those flags to pr-merge.sh for the one PR they name. Without
 # them a sensitive PR still stops (fail-closed). The real pr-merge.sh runs against a fake gh; a fake gate and a fake
@@ -28,8 +28,8 @@ case "$*" in
   *"/commits/$HEAD"*".commit.tree.sha"*) echo "$TREE" ;;
   *"--jq .changed_files"*) echo 1 ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
-  *"/pulls/8"*) printf 'title\t8\tbr\tmain\t%s\n' "$HEAD" ;;
-  *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;;
+  *"/pulls/8"*) case "$*" in *default_branch*) printf 'title\t8\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t8\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # pr-merge.sh's base check reads .base.repo.default_branch (#747)
+  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;
   *"/commits/HEAD"*) echo "$MERGE40" ;;
   *"/commits/main"*) echo "$MERGE40" ;;
 esac
@@ -118,8 +118,16 @@ run --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$HEAD o/r 7 8
 
 printf 'src/app.py\n' > "$t/files"                                   # an ordinary path
 run o/r 7
-[ "$rc" = 0 ] && merged && ! posted && ok "an ordinary PR still merges without the pass-through (old behaviour)" \
-  || bad "ordinary [$rc] out=$out"
+[ "$rc" = 2 ] && ! merged && ! posted && grep -q -- "--gate-rc 7=0 --suite" <<<"$out" \
+  && ok "an ordinary PR without its line stops too (exit 2) and names the form (Flow fb20a266)" || bad "ordinary [$rc] out=$out"
+run --dry-run o/r 7
+[ "$rc" = 0 ] && ! merged && grep -q "the real run stops here without --gate-rc 7=0" <<<"$out" \
+  && ok "a dry run without the line says the real run would stop" || bad "dry without its line [$rc] out=$out"
+run --dry-run --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$HEAD o/r 7
+[ "$rc" = 0 ] && ! merged && grep -q "DRY RUN: would merge" <<<"$out" && ! grep -q "the real run stops" <<<"$out" \
+  && ok "a dry run with the line says only that it would merge" || bad "dry with its line [$rc] out=$out"
+run --gate-rc 7=0 --suite "7=make check" --suite-sha 7=$HEAD o/r 7
+[ "$rc" = 0 ] && merged && posted && ok "an ordinary PR with its line merges" || bad "ordinary with its line [$rc] out=$out"
 
 echo "── $fails failure(s)"
 [ "$fails" = 0 ]

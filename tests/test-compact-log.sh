@@ -12,10 +12,12 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st" CLAUDE_PLUGIN_ROOT="$ROOT"
-unset TMUX COMPACT_LOG_MAX
+unset TMUX COMPACT_LOG_MAX HOOK BASE_HOOK
 # The HANDOFF rotation compact-guard.sh launches on PreCompact: a fixture host (its overlay never exists, so the shipped
 # config's empty lane list applies), a temp lane registry and a temp log; never this host's overlay or real state
 # (tests/test-compact-guard-hermetic.sh runs this suite standalone on a lane host's shape to prove it).
+# an empty teams dir: the roster line in stdout read this host's live teams, which could change between the two hooks compared
+export DREAMTEAM_TEAMS_DIR="$TMP/teams"
 export DREAMTEAM_HOST=dreamteam-test DREAMTEAM_LANE_REGISTRY="$TMP/lane-registry" DREAMTEAM_HANDOFF_ROTATE_LOG="$TMP/handoff-rotation.log"
 # and no seam inherited from the caller reaches it (xreview #556 r1 item 7): a config, a registry log, the tests-only pauses and trace
 export DREAMTEAM_LANE_REGISTRY_LOG="$TMP/lane-registry.log"; unset DREAMTEAM_CONFIG DREAMTEAM_HANDOFF_ROTATE_PAUSE DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT DREAMTEAM_HANDOFF_ROTATE_TRACE
@@ -27,15 +29,18 @@ LOG="$TMP/st/compactions-$HOST.jsonl"
 pre() { jq -cn --arg sid "$1" --arg cwd "$2" --arg tr "${3:-auto}" \
           '{hook_event_name:"PreCompact", trigger:$tr, session_id:$sid, cwd:$cwd, transcript_path:"/x/secret-transcript.jsonl", custom_instructions:"TRANSCRIPT TEXT"}'; }
 run() { local t0=$SECONDS
-  printf '%s' "$1" | bash "$CG" >"$TMP/out" 2>"$TMP/err"; RC=$?; SECS=$((SECONDS - t0))
+  printf '%s' "$1" | bash "${HOOK:-$CG}" >"$TMP/out" 2>"$TMP/err"; RC=$?; SECS=$((SECONDS - t0))
   OUT="$(cat "$TMP/out")"; ERR="$(cat "$TMP/err")"
-  printf '%s' "$1" | bash "$TMP/cg-base.sh" >"$TMP/base" 2>/dev/null; }
+  t0=$SECONDS; printf '%s' "$1" | bash "${BASE_HOOK:-$TMP/cg-base.sh}" >"$TMP/base" 2>/dev/null; BASE_S=$((SECONDS - t0)); }
+# within <s>: the hook took at most <s> seconds, plus twice what the hook without the logger took just after (0 at rest;
+# seconds on a loaded host, where 8 s read as a hang, 2026-12-27)
+within() { [ "$SECS" -le $(($1 + 2 * BASE_S)) ]; }
 same() { cmp -s "$TMP/out" "$TMP/base" && [ -s "$TMP/out" ]; }          # byte for byte, trailing newlines too
 errn() { wc -l < "$TMP/err" | tr -d ' '; }
 
 # 1. one line with exactly the seven fields; stdout byte for byte main's
 run "$(pre 7c1e-sid /home/jp/srv/plan.realm.watch manual)"
-[ "$RC" = 0 ] && same && ok "exit 0, stdout identical to main's hook" || bad "rc $RC or stdout differs: [$OUT] vs [$BASE]"
+[ "$RC" = 0 ] && same && ok "exit 0, stdout identical to main's hook" || bad "rc $RC or stdout differs: [$OUT] vs [$(cat "$TMP/base")]"
 [ "$(errn)" = 0 ] && ok "nothing on stderr when it works" || bad "stderr: $ERR"
 [ "$(wc -l < "$LOG" 2>/dev/null)" = 1 ] && ok "one line" || bad "lines: $(cat "$LOG" 2>&1)"
 L="$(tail -1 "$LOG")"
@@ -45,8 +50,11 @@ printf '%s' "$L" | jq -e --arg h "$HOST" '.event=="PreCompact" and .trigger=="ma
 printf '%s' "$L" | jq -e '.ts | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[+-][0-9]{2}:[0-9]{2}$")' >/dev/null && ok "ts carries its offset" || bad "ts: $L"
 grep -q -e TRANSCRIPT -e secret-transcript "$LOG" && bad "transcript text or path in the log" || ok "no transcript text or path"
 
-# 2. PostCompact adds nothing
-run '{"hook_event_name":"PostCompact"}'
+# 2. PostCompact adds nothing. Its texts have fallbacks for when the hook's 6 s budget runs out, so on a loaded host the
+#    two hooks said different things: here both run as copies with a 60 s budget (the budget is not what this case tests)
+for f in "$CG" "$TMP/cg-base.sh"; do sed 's/\[ "\$_b" -le 6500 \] || _b=6500/_b=60000/' "$f" > "$TMP/long-${f##*/}"; done
+[ "$(grep -l '_b=60000' "$TMP"/long-*.sh | wc -l)" = 2 ] || { echo "the long-budget copies kept their budget"; exit 2; }
+HOOK="$TMP/long-${CG##*/}" BASE_HOOK="$TMP/long-cg-base.sh" run '{"hook_event_name":"PostCompact"}'
 [ "$(wc -l < "$LOG")" = 1 ] && same && ok "PostCompact: no line, stdout unchanged" || bad "PostCompact wrote or changed: $(cat "$LOG")"
 
 # 3. hostile session id, trigger and cwd: data, one valid line, nothing run
@@ -68,13 +76,13 @@ rmdir "$LOG"
 # 5. the log path is a FIFO with no reader: no hang
 mkfifo "$LOG"
 run "$(pre s3 /tmp/f)"
-[ "$RC" = 0 ] && same && [ "$SECS" -le 6 ] && ok "log is a FIFO: no hang ($SECS s), same stdout" || bad "fifo: rc $RC secs $SECS"
+[ "$RC" = 0 ] && same && within 6 && ok "log is a FIFO: no hang ($SECS s), same stdout" || bad "fifo: rc $RC secs $SECS base $BASE_S"
 rm -f "$LOG"
 
 # 6. the lock path is a FIFO (the open blocks): the 3 s deadline ends it
 rm -f "$LOG.lock"; mkfifo "$LOG.lock"
 run "$(pre s4 /tmp/g)"
-[ "$RC" = 0 ] && same && [ "$SECS" -le 7 ] && ok "lock open blocks: deadline ends it ($SECS s)" || bad "lock fifo: rc $RC secs $SECS"
+[ "$RC" = 0 ] && same && within 7 && ok "lock open blocks: deadline ends it ($SECS s)" || bad "lock fifo: rc $RC secs $SECS base $BASE_S"
 [ "$(errn)" = 1 ] && grep -q "didn't finish" <<< "$ERR" && ok "deadline: one stderr line" || bad "deadline stderr: $ERR"
 rm -f "$LOG.lock"; mv "$LOG.keep" "$LOG"
 
@@ -153,7 +161,7 @@ ls "$TMP/st" | grep -q -e 'jsonl\.[A-Za-z0-9]\{6\}$' -e 'jsonl\.trim' && bad "TE
 # 13. the delay seam is inert outside tests
 : > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
 t0=$SECONDS; printf '%s' "$(pre s13 /tmp/d)" | env -u DREAMTEAM_TEST COMPACT_LOG_MAX=10 COMPACT_LOG_TEST_DELAY=5 DREAMTEAM_STATE="$TMP/st" bash "$ROOT/scripts/compaction-log.sh" >/dev/null 2>&1
-[ $((SECONDS - t0)) -le 2 ] && [ "$(wc -l < "$LOG")" = 10 ] && ok "delay ignored without DREAMTEAM_TEST" || bad "delay seam live outside tests: $((SECONDS - t0)) s"
+[ $((SECONDS - t0)) -lt 5 ] && [ "$(wc -l < "$LOG")" = 10 ] && ok "delay ignored without DREAMTEAM_TEST" || bad "delay seam live outside tests: $((SECONDS - t0)) s"
 
 # 14. a KILL's leftover trim file is cleared by the next trim
 : > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done; echo stale > "$LOG.trim.Ab12Cd"
