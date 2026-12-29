@@ -304,18 +304,18 @@ printf '# owner note \377\n%s\tr\377\t2026-13-45\top\n%s/bad\377name\tr\t2026-12
 out=$(status); grep -qx $'LISTED\t2' <<< "$out" && [ "$(printf '%s\n' "$out" | grep -c refused)" = 3 ] && ok || bad "the reader's view of the \\xff fixture: $out"
 helper remove "$P/r1" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && cmp -s "$LO" "$T/ff.expect" && [ -z "$(tmps)" ] && ok || bad "remove among \\xff rows: rc $rc, bytes: $(od -c "$LO" | head -4), temps: $(tmps)"
-# (2) an alias/canonical duplicate pair: two spellings, one resolved path. The alias (first) is the accepted record; either
-# spelling removes it and the refused canonical duplicate stays byte for byte
+# (2) an alias/canonical pair: two spellings, one resolved path. Since issue 377 F8 the alias (first) is refused as not canonical,
+# so the canonical line is the accepted record; either spelling removes it and the refused alias line stays byte for byte
 ln -s "$P/r1" "$P/alias"
-printf '%s\tfirst\t2026-12-10\top\n%s\tsecond\t2026-12-10\top\n' "$P/alias" "$R1" > "$T/al.orig"; printf '%s\tsecond\t2026-12-10\top\n' "$R1" > "$T/al.expect"
+printf '%s\tfirst\t2026-12-10\top\n%s\tsecond\t2026-12-10\top\n' "$P/alias" "$R1" > "$T/al.orig"; printf '%s\tfirst\t2026-12-10\top\n' "$P/alias" > "$T/al.expect"
 cp "$T/al.orig" "$LO"; out=$(status)
-grep -qx $'LISTED\t1' <<< "$out" && grep -q "line 2 refused: duplicate path" <<< "$out" && ok || bad "status on an alias/canonical pair: $out"
+grep -qx $'LISTED\t1' <<< "$out" && grep -q "line 1 refused: path is not canonical" <<< "$out" && ! grep -q "line 2 refused" <<< "$out" && ok || bad "status on an alias/canonical pair: $out"
 for spelling in "$P/r1" "$P/alias"; do
   cp "$T/al.orig" "$LO"; helper remove "$spelling" >/dev/null 2>&1; rc=$?
   [ "$rc" = 0 ] && cmp -s "$LO" "$T/al.expect" && [ -z "$(tmps)" ] && ok || bad "remove $spelling of an alias/canonical pair: rc $rc, left: $(cat "$LO"), temps: $(tmps)"
 done
 # (3) ONE reading: the alias resolves to r1 at the first resolution and to r2 at any later one. remove judges and deletes from
-# the same reading, so the alias record (accepted) goes and the canonical duplicate (refused by that reading) stays
+# the same reading, so the canonical record (accepted) goes and the alias (refused by that reading as not canonical) stays
 cp "$T/al.orig" "$LO"; rm -f "${T:?}/flip.count"
 DRV_REALPATH_FLIP="$P/alias"$'\t'"$R2" DRV_REALPATH_COUNT="$T/flip.count" env_ python3 -I "$T/drv2.py" "$PYLIB" remove "$P/r1" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && cmp -s "$LO" "$T/al.expect" && [ -z "$(tmps)" ] && ok || bad "remove deleted a record its first reading refused: rc $rc, left: $(cat "$LO")"
@@ -442,6 +442,40 @@ printf '#!/bin/sh\nexit 0\n' > "$RT/tests/test-unpushed-commits.sh"
 ( export PERTURB_ONLY="1 2" STUB_BASE_RC=1; runner ); rc=$?
 [ "$rc" = 1 ] && grep -q "BASELINE NOT GREEN" "$T/rn.out" && ! grep -q "^red " "$T/rn.out" && ok || bad "runner control: a red baseline did not abort (rc $rc): $(tail -2 "$T/rn.out")"
 rm -rf "${RT:?}"
+
+# --- issue 377 (follow-ups of the PR 375 review)
+# F8: a listed path must be canonical. A listed path that later became a symlink is REFUSED, never resolved again to excuse what it now points to.
+mk "$P/f8"; mk "$P/f8other"; RF8=$(realpath "$P/f8"); RO8=$(realpath "$P/f8other")
+printf '%s\tby decision\t2026-12-10\tjp\n' "$RF8" > "$LO"; printf 'no-remote\t%s\t1\t1700000000\n' "$RO8" > "$T/f8.findings"
+out=$(env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/f8.findings"); printf '%s\n' "$out" | grep -qx $'LISTED\t1' && ! printf '%s\n' "$out" | grep -q SUPPRESS && ok || bad "F8 control: a canonical line was not read, or excused another repo: $out"
+mv "$P/f8" "$P/f8moved"; ln -s "$P/f8other" "$P/f8"
+out=$(env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/f8.findings")
+! printf '%s\n' "$out" | grep -q SUPPRESS && printf '%s\n' "$out" | grep -q "line 1 refused: path is not canonical" && printf '%s\n' "$out" | grep -qx $'LISTED\t0' && ok || bad "F8: a listed path that became a symlink excused the repo it points to: $out"
+for spelled in "$P/./f8moved" "$P//f8moved" "$P/f8moved/" "$P/f8other/../f8moved"; do
+  printf '%s\tr\t2026-12-10\tjp\n' "$spelled" > "$LO"; out=$(status)
+  printf '%s\n' "$out" | grep -q "refused: path is not canonical" && ok || bad "F8: a non-canonical spelling ($spelled) was accepted: $out"
+done
+# add still takes a spelling that resolves inside the roots, and records the canonical path, which the reader then accepts
+rm -f "${LO:?}"; ln -s "$P/f8moved" "$P/f8alias"; helper add "$P/f8alias" "by decision" jp >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && awk -F '\t' -v p="$(realpath "$P/f8moved")" '$1==p {f=1} END{exit !f}' "$LO" && status | grep -qx $'LISTED\t1' && ok || bad "F8: add through an alias inside the roots did not record the canonical path (rc $rc): $(cat "$LO")"
+rm -f "${LO:?}"
+# (a) bundles_of anchors with \Z: a file whose name is a bundle name plus a newline is not a bundle (no false measurement warn, no date)
+mk "$P/zz"; RZ=$(realpath "$P/zz"); SZ="zz-$(printf %s "$RZ" | sha256sum | cut -c1-32)"; mkdir -p "$T/zb"; printf '%s\n' "$RZ" > "$T/zb/$SZ.path"
+: > "$T/zb/$SZ-20261215.bundle"$'\n'
+printf '%s\tr\t2026-12-10\tjp\n' "$RZ" > "$LO"; out=$(env_ python3 -I "$PYLIB" status "$T/zb" "$T/no-held" "$T/no-findings")
+printf '%s\n' "$out" | grep -q "not bundled: zz" && ! printf '%s\n' "$out" | grep -q "measurement failed" && ! printf '%s\n' "$out" | grep -q '^BUNDLED' && ok || bad "(a): a name ending in a newline was read as a bundle: $out"
+rm -f "${LO:?}"
+# no-bundle: a kind that excuses the AHEAD finding only, and is never bundled, so never "not bundled" or "stale"
+mk "$P/nb"; mk "$P/nb2"; RNB=$(realpath "$P/nb"); RNB2=$(realpath "$P/nb2")
+helper add --kind no-bundle "$P/nb" "shallow upstream clone, no local work" jp >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && awk -F '\t' -v p="$RNB" '$1==p && $5=="no-bundle" {f=1} END{exit !f}' "$LO" && ok || bad "no-bundle: add refused or wrote no kind column (rc $rc): $(cat "$LO")"
+helper add --kind no-bundle "$P/nb2" "no remote either" jp >/dev/null 2>&1
+printf 'ahead\t%s\t3\t1700000000\nno-remote\t%s\t1\t1700000000\n' "$RNB" "$RNB2" > "$T/nb.findings"
+out=$(env_ python3 -I "$PYLIB" status "$T/no-bundles" "$T/no-held" "$T/nb.findings")
+printf '%s\n' "$out" | grep -qx "SUPPRESS"$'\t'"ahead"$'\t'"$RNB" && ok || bad "no-bundle: the ahead finding was not excused: $out"
+! printf '%s\n' "$out" | grep -q "SUPPRESS.*$RNB2" && ok || bad "no-bundle: a NO-REMOTE finding was excused (that history would have no copy): $out"
+! printf '%s\n' "$out" | grep -qE "not bundled|stale bundle" && printf '%s\n' "$out" | grep -qx $'LISTED\t2' && ok || bad "no-bundle: a never-bundled repo was warned about as not bundled: $out"
+rm -f "${LO:?}"
 
 # Sen's rule: every deleting command on a variable path in these scripts, tests and probes is written with ${VAR:?}
 RG="$ROOT/tests/lib/rm_guard_check.py"; SR="${CLAUDE_PLUGIN_ROOT:-$ROOT}"
