@@ -24,7 +24,9 @@ M = [
     ("L16-marked-tickets-counted", 'if not l or l.startswith("mem "):\n            continue\n        w = re.match(r"who=(\\S+) ", l)',
      'if not l:\n            continue\n        w = re.search(r"who=(\\S+) ", l)'),
     ("L17-stale-ticket-counted", 'if st is None or (m.group(2) != "0" and st != m.group(2)):\n            continue\n', ''),
-    ("L18-cap-zero-steps-down", 'if [ "$LANECAP" -gt 1 ] && [ "$lr" -ge 1 ]', 'if [ "$lr" -ge 1 ]'),
+    # L18 (the step-down's LANECAP > 1 guard dropped) is retired as equivalent (Sen 12-29 12:44): the same test goes on to ask
+    # 1 <= lr < LANECAP, which already needs LANECAP >= 2, and the start-up check keeps LANECAP in 0-8. Both forms agree, and call
+    # lane_behind equally often, for every LANECAP 0-8 and lr 0-20; the guard only reads first. It survived on main too.
     ("L19-step-down-not-said", 'capnow=1; capwhy="cap 1 while another lane waits', 'capnow=1; capwhy="cap 1 (another lane'),
     # the lane lock: the cap check and the slot take are one step for a lane (incident 2026-12-26 20:0x)
     ("L20-claim-skipped", 'elif lane_claim "$@"; then break', 'elif true; then break'),
