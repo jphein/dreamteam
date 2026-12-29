@@ -32,3 +32,25 @@ An Oracle read of 4dd4f7ca (infra class) gave MERGE-WITH-ROWS. Every row is fixe
 **Checks:** the suite grows 22 → 38 rows. Results: 38/0 at the head; 26/12 on 4dd4f7ca's script, where every new row is red. Fix mutants, each red: restore a no-op; a fixed temp name; only ExecStart read; quotes not stripped; continuation not joined; last line lost; Unit= unchecked; Also= unchecked. One survivor: dropping the up-front directory check alone stays green, because `mv -T` and the backup copy each still refuse it (by hand: with both the check and `-T` gone, the backup copy refuses, the service is restored, rc 1). gpu1's real ~/.config/systemd/user was unchanged by the runs.
 
 **Not covered (still):** a real user manager; a symlinked `systemd/` dir in the tree (the tree is the repo or the plugin cache, trusted).
+
+## 12-29: the second read (drain-gpu1)
+
+An Oracle read of the fix at 63a9e2a5 gave DO-NOT-MERGE, on one confirmed bug: **a unit named twice** (`install x dreamteam-x.service`).
+- On the second pass, the backup `cp -P` went through the first pass's backup of a linked unit and wrote the new unit into the link's target. That could be the synced tree, since timers-ctl links units there.
+- On a failed reload, restore put the old copy back for the first entry, then found no backup for the second and removed it. Both old units were gone.
+
+The read also named a signal during placement as untested; the EXIT trap only removed the staging dir.
+
+**Fix:**
+- A name given twice is taken once.
+- A TERM, INT or HUP during placement puts the units placed so far back and exits 130.
+- A unit is recorded before its move, so the one a signal catches mid-move is put back too.
+- Restore removes a temp file the signal left.
+
+**Checks:**
+- Suite 38 → 41 rows: 41/0 at the head, 38/3 on 63a9e2a5.
+- The red is the read's own: the victim file overwritten, the unit dir emptied, the new service left after a TERM.
+- Mutants, each red: the name kept twice; no restore on a signal; the unit not recorded.
+- gpu1's real ~/.config/systemd/user listing: md5 a07912a3… before and after.
+
+**Still not covered:** a script with no .sh/.py extension (`bash %h/…/no-such-check` checks only /usr/bin/bash) and `Wants=`/`OnFailure=` in a timer, both noted by the read as low.

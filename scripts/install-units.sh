@@ -74,6 +74,7 @@ case "$verb" in
     bases=()
     for n in "$@"; do
       b=$(base_of "$n") || { echo "install-units: '$n' is not a unit name (letters, digits, dashes)" >&2; exit 22; }
+      case " ${bases[*]-} " in *" $b "*) continue ;; esac   # named twice: once (Oracle r2 on #700: a second pass wrote through a link)
       bases+=("$b")
     done
     stage=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/install-units.XXXXXX") || { echo "install-units: no staging dir" >&2; exit 1; }
@@ -114,23 +115,27 @@ case "$verb" in
     placed=()
     restore() {   # put every unit placed so far back as it was (the old file or link, or nothing); Oracle row on #700
       local t
+      [ -z "${tmp:-}" ] || rm -f -- "$tmp"   # a temp file a signal caught before its move
       for t in "${placed[@]}"; do
         if [ -e "$stage/old/$t" ] || [ -L "$stage/old/$t" ]; then mv -fT -- "$stage/old/$t" "$UD/$t"; else rm -f -- "$UD/$t"; fi
         echo "restored $UD/$t" >&2
       done
     }
+    trap 'echo "install-units: interrupted: the old units are put back" >&2; restore; exit 130' INT TERM HUP
     for b in "${bases[@]}"; do
       for ext in service timer; do
         t="$b.$ext"
         if [ -e "$UD/$t" ] || [ -L "$UD/$t" ]; then
           cp -P -- "$UD/$t" "$stage/old/$t" || { echo "install-units: cannot keep the old $UD/$t" >&2; restore; exit 1; }
         fi
+        placed+=("$t")   # before the move: a signal during it puts this one back too (its old copy, or nothing)
         tmp=$(mktemp "$UD/.$t.XXXXXX") \
           && { cp -- "$stage/$t" "$tmp" && mv -fT -- "$tmp" "$UD/$t" || { rm -f -- "$tmp"; false; }; } \
           || { echo "install-units: cannot place $UD/$t" >&2; restore; exit 1; }
-        placed+=("$t"); echo "placed  $UD/$t"
+        echo "placed  $UD/$t"
       done
     done
+    trap - INT TERM HUP
     if ! systemctl --user daemon-reload; then
       echo "install-units: daemon-reload failed: the old units are put back" >&2; restore
       systemctl --user daemon-reload || true; exit 1
