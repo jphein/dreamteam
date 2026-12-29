@@ -41,6 +41,8 @@
 #   there is a plain file (mode 100644). Anything else with --suite none is exit 2, the offending paths named; a tree
 #   that cannot be read whole is exit 3. "none.", "none (docs only)" and the like are held to the same; over 300
 #   changed files it is always exit 2.
+#   On a PR that touches a sensitive path (SENSITIVE_RE below) --gated-sha must also BE the head: a head that moved since
+#   the suite is exit 2 with both shas named, never a CI re-gate (Flow 08af72fa).
 #
 # The merge counts only when the API says so: a non-zero exit of the merge call, or an answer without merged:true,
 #   exits 3 and prints what GitHub said (same row). The head sha read from the API is that call's sha guard, so it
@@ -71,7 +73,8 @@
 # EXIT CODES
 #   0  merged (or, with --dry-run, would merge)
 #   1  not merged — the gate said no
-#   2  usage error (also --gated-sha without --gate-rc 0 --suite; --suite none on a PR that is not docs only)
+#   2  usage error (also --gated-sha without --gate-rc 0 --suite; --suite none on a PR that is not docs only;
+#      on a sensitive PR, once its file list is read, a --gated-sha that is not the head)
 #   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
 #   5  MERGED, but --delete-branch kept the branch: a PR stacked on it could not be retargeted (or the list not read)
@@ -180,12 +183,23 @@ fi
 # and failing closed the same way (r1 #3); a dry run then reads the head once more and refuses (exit 3) if it moved, and
 # names the head it checked (r1 #2). The REST reads and the merge are not atomic: a stamp deleted or edited after the
 # second read, or a push after a dry run's last read, is not seen by this run (a real merge is still pinned by sha=).
-# Limit, stated:
-# every agent posts as the same GitHub user, so the gate proves a stamp LINE exists at the head, not who wrote it; Sen's
-# own raven message (his words) is the evidence the lane cites when it posts the line. Merges that do not go through
-# this script (a cron's own `gh pr merge` of a data refresh) are outside it.
+# THE STAMP IS SIGNED (Flow 9358f391, Sen 2026-12-29; dt#835 r1 N2): every agent posts as the same GitHub user, so an
+# unsigned line proved nothing about who wrote it and any lane could stamp its own PR with plain gh. A stamp counts
+# only as the two lines scripts/lead-stamp --sen-stamp posts, and nothing else in the comment:
+#   sen-stamp: <the head's full sha40>
+#   sen-stamp-sig: v1 <token>
+# the token an SSHSIG (ssh-keygen -Y, namespace sen-stamp, principal lead-stamp@realm) over the exact bytes
+# "sen-stamp v1 <owner/repo, lower-cased>#<N> <sha40>", verified against $DREAMTEAM_STAMP_SIGNERS (default
+# scripts/lead-stamp.allowed_signers beside this script: the PUBLIC half of the lead's key; the private key lives on the
+# lead host only). A signature for another key, PR, repo or sha does not count. That file missing, unreadable or with
+# no key line fails closed (exit 3). An unsigned "sen-stamp: <sha>" (the old form) never counts; the refusal names it.
+# The prefix rule above is the old form's: a signed stamp names the full head.
+# Limit, stated: every session runs as the same Unix user, so whoever sets out to forge can read the key on the lead
+# host, or point this script at another signers file; the signature stops the accident and leaves evidence (the same
+# limit as lead-stamp's). Merges that do not go through this script (a cron's own `gh pr merge` of a data refresh)
+# are outside it.
 SENSITIVE_RE='(^|/)systemd/|\.(service|timer|socket|mount|path)$|(^|/)(hooks?)/|(^|/)scripts/vault|(^|/)vault[^/]*\.(sh|py)$|(^|/)\.github/(workflows|actions)/|(^|/)\.env($|\.)|(^|/)Caddyfile|(^|/)docker-compose[^/]*\.ya?ml$|\.tf$|(^|/)sudoers|(^|/)settings(\.local)?\.json$|(^|/)scripts/host/|(^|/)(secret|credential)[^/]*$'
-SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)tests/test-pr-merge-stamp\.sh\$"   # the enforcement scripts protect themselves (xreview #457 r2)
+SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)tests/test-pr-merge-stamp\.sh\$|(^|/)scripts/lead-stamp\.allowed_signers\$"   # the enforcement scripts protect themselves (xreview #457 r2)
 # Repo-scoped paths (Flow 6ea8e0bf, Sen 2026-12-19 20:2x option B, 20:3x go/ only). In jphein/lexicon.realm.watch every
 # change under go/ is a schema/validator path: the validator and the schema, and the catalog loaders the validator
 # depends on (a file-name filter would miss those and any renamed file). Every merge through this script needs a stamp
@@ -200,14 +214,22 @@ if [ "${repo,,}" = jphein/lexicon.realm.watch ]; then SENSITIVE_RE="$SENSITIVE_R
 # metadata read and this read cannot show another revision; the compare endpoint lists at most 300 files). Above 300 the PR files endpoint
 # is the only complete list (3000 cap), and the head is re-read afterwards and must not have moved. Over 3000, or any unreadable answer,
 # refuses (xreview #457 r1-r3).
+read_nchanged() {
 nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
+}
 # why gh refused, for the refusal line: its first stderr line, control characters turned to spaces, at most 200 chars (friction
 # L844, Flow c55f3ece: a rate limit, a 404 and a bad token all read "cannot read the file list"). Still fail closed.
 lerr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the file list read (fails closed)" >&2; exit 3; }
+# every exit from here to its removal below removes it too: the refresh added exits in this window and each one left a
+# pr-merge.XXXXXX behind (cb11, 2026-12-29). The trap ends where the file does.
+trap 'rm -f -- "$lerr_f"' EXIT
 lerr() { local w; w=$(head -n 1 "$lerr_f" 2>/dev/null | tr -c '[:print:]' ' ' | cut -c1-200 | sed 's/ *$//'); rm -f "$lerr_f"; [ -n "${w// /}" ] && printf ': %s' "$w"; return 0; }
+# read_files: sets $files, or returns 1 when the compare (up to 300 files) is not a file array of exactly $nchanged
+# named files; the caller decides. Over 300 it refuses by itself, as before.
+read_files() {
 if [ "$nchanged" -le 300 ]; then
   # ONE request, validated and read by one jq program (xreview #585 r1+r2). The compare endpoint lists the whole
   # diff (at most 300 files) on its first page; --paginate pages the COMMITS, and a later page carries no .files
@@ -216,14 +238,47 @@ if [ "$nchanged" -le 300 ]; then
   # non-empty string filename (and previous_filename, when present, a non-empty string); any other shape is a jq
   # error and refuses. A probe and a second read would be two answers: the one validated must be the one used.
   files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>"$lerr_f") \
-    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)$(lerr)" >&2; exit 3; }
+    || return 1
 else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>"$lerr_f") \
     || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)$(lerr)" >&2; exit 3; }
   head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
-  [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
+  [ "$head2" = "$headsha" ] || { rm -f "$lerr_f"; echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
-rm -f "$lerr_f"; unset -f lerr
+}
+# A STALE COUNT (friction line 1288, car-coop#28 2026-12-26): a PR stacked on another keeps the changed_files of its old
+# base after that one merges (68 there, while the compare by sha listed 29), so a stamped PR was refused. When the
+# validated read fails, the compare's own count is asked for; only a readable count that differs from changed_files
+# leads to ONE refresh: a PATCH of the PR's base to the base it already has, which makes GitHub count again (measured on
+# #28). Then the head must not have moved, changed_files is read again and the same validated read runs once more; any
+# failure there refuses as before. The count probe only decides whether to refresh: the list judged is still the one
+# the validating read returned. A dry run writes nothing: it refuses and names the refresh command.
+# The PATCH is a write made BEFORE the stamp check below (Oracle N2, dreamteam#810): an unstamped stale PR is refreshed
+# and then refused. It is a pull_request "edited" event: it can start workflows on edited, notify, or dismiss approvals
+# where a repo dismisses on edit; the stamp gate reads no reviews, so it is not weakened. The base is read again just
+# before it and a PR retargeted since the first read is refused, never PATCHed back (Oracle N1).
+read_nchanged
+if ! read_files; then
+  cmp_n=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq '.files | if type == "array" then length else error("no file array") end' 2>/dev/null) || cmp_n=""
+  if ! [[ "$cmp_n" =~ ^[0-9]+$ ]] || [ "$cmp_n" = "$nchanged" ]; then
+    echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)$(lerr)" >&2; exit 3
+  fi
+  refresh="gh api -X PATCH repos/$repo/pulls/$pr -f base=$base"
+  if [ "$DRY" -eq 1 ]; then
+    echo "NOT MERGED: $repo#$pr says $nchanged changed files, the compare of ${headsha:0:8} lists $cmp_n: GitHub's count looks stale (a stacked PR whose base merged). A real run refreshes it once; by hand: $refresh" >&2; exit 3
+  fi
+  # Oracle N1 (dreamteam#810): $base was read at the top; a PR retargeted since then must not be PATCHed back to it.
+  base2=$("$GH" api "repos/$repo/pulls/$pr" --jq .base.ref 2>/dev/null) || base2=""
+  [ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted ($base -> ${base2:-unreadable}) since it was read; not refreshing it back (fails closed)" >&2; exit 3; }
+  echo "file count: $repo#$pr says $nchanged changed files, the compare of ${headsha:0:8} lists $cmp_n; refreshing the PR (PATCH base=$base, the base it has) and reading again"
+  now=$("$GH" api -X PATCH "repos/$repo/pulls/$pr" -f "base=$base" --jq '.base.ref' 2>/dev/null) || now=""
+  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh $repo#$pr ($refresh); the stamp gate fails closed" >&2; exit 3; }
+  head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
+  [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh (fails closed)" >&2; exit 3; }
+  read_nchanged
+  read_files || { echo "NOT MERGED: still not a complete file list of $repo#$pr at ${headsha:0:8} after a refresh (changed_files now $nchanged; the stamp gate fails closed)$(lerr)" >&2; exit 3; }
+fi
+rm -f "$lerr_f"; unset -f lerr; trap - EXIT
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 # --suite none (Flow fb20a266): only a docs-only PR with no executable file has no suite to run. By name: Markdown,
 # reStructuredText or AsciiDoc anywhere, plain text and pictures under docs/. Not .txt elsewhere (requirements.txt), not
@@ -258,25 +313,58 @@ if [[ "${SUITE,,}" =~ ^[^a-z0-9]*none([^a-z0-9]|$) ]]; then   # "none.", "none (
   fi
   SUITE="none (docs only)"
 fi
+# And the line counts for the head it ran on only (review of dt#799, round 2): a push after the suite moved the head, and
+# the line for the old one satisfied the rule above while CI re-gated the new one.
+if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then
+  echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths, and its full-suite line is for another head:" >&2
+  printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
+  echo "  the suite ran at $GATED_SHA; the head is now $headsha" >&2
+  echo "  run the full suite at the head, then: $0 --gated-sha $headsha --gate-rc 0 --suite \"<the full suite command>\" [--ran-on HOST] $repo $pr" >&2
+  exit 2
+fi
 # stamp_at_head: stamped=1 when an OWNER or MEMBER comment's whole body is a stamp at the head; returns 1 when the
 # comments cannot be read (gh's exit: a failing page, or a page its --jq refuses), and nothing in them is believed.
 # In [[ =~ ]] the ^ and $ anchor the whole body (no REG_NEWLINE), and $( ) has already dropped trailing newlines.
-STAMP_RE='^sen-stamp: ?([0-9a-fA-F]{7,40})[[:space:]]*$'
+STAMP_RE='^sen-stamp: ?([0-9a-fA-F]{7,40})[[:space:]]*$'   # the OLD, unsigned form: named in the refusal, never counted
+SIGNED_RE=$'^sen-stamp: ([0-9a-f]{40})\r?\nsen-stamp-sig: v1 ([A-Za-z0-9+/]{100,2000}={0,2})[[:space:]]*$'
+SIGNERS="${DREAMTEAM_STAMP_SIGNERS:-$(dirname "${BASH_SOURCE[0]}")/lead-stamp.allowed_signers}"
+# sig_ok <sha40> <token>: 0 when the token is the lead key's signature over THIS repo and PR at that sha
+sig_ok() {
+  local d rc
+  d=$(mktemp -d) || return 1
+  { printf -- '-----BEGIN SSH SIGNATURE-----\n'; printf '%s' "$2" | fold -w 70; printf '\n-----END SSH SIGNATURE-----\n'; } > "$d/s.sig"
+  printf 'sen-stamp v1 %s#%s %s' "${repo,,}" "$pr" "$1" \
+    | timeout 30 ssh-keygen -Y verify -f "$SIGNERS" -I lead-stamp@realm -n sen-stamp -s "$d/s.sig" >/dev/null 2>&1
+  rc=$?
+  rm -rf -- "$d"
+  return "$rc"
+}
 stamp_at_head() {
   local cm b64 body sha
-  stamped=0
+  stamped=0; unsigned=0; badsig=0
   cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq 'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end' 2>/dev/null) \
     || return 1
   while IFS= read -r line; do
     # r3 #1: only the filter's two shapes; an empty answer is one empty line here, so it is unreadable, never "no stamp"
     case "$line" in page) continue ;; c*) b64=${line#c} ;; *) return 1 ;; esac
     body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr '\0' '?')
-    [[ $body =~ $STAMP_RE ]] || continue
-    sha=${BASH_REMATCH[1],,}
-    case "$headsha" in "$sha"*) stamped=1; return 0 ;; esac
+    if [[ $body =~ $SIGNED_RE ]]; then
+      sha=${BASH_REMATCH[1]}
+      [ "$sha" = "${headsha,,}" ] || continue
+      if sig_ok "$sha" "${BASH_REMATCH[2]}"; then stamped=1; return 0; fi
+      badsig=1
+    elif [[ $body =~ $STAMP_RE ]]; then
+      sha=${BASH_REMATCH[1],,}
+      case "${headsha,,}" in "$sha"*) unsigned=1 ;; esac
+    fi
   done <<< "$cm"
   return 0
 }
+# the signers file first: none, unreadable or with no key line, and no stamp can be believed (fail closed)
+if [ ! -f "$SIGNERS" ] || [ ! -r "$SIGNERS" ] || ! grep -q '^[^#[:space:]]' "$SIGNERS" 2>/dev/null; then
+  echo "NOT MERGED: the stamp's allowed_signers file $SIGNERS is missing, unreadable or has no key line: no sen-stamp can be verified (the stamp gate fails closed)" >&2
+  exit 3
+fi
 stamp_at_head \
   || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 if [ "$stamped" != 1 ]; then
@@ -286,7 +374,9 @@ if [ "$stamped" != 1 ]; then
   else
     echo "NOT MERGED: $repo#$pr has no Sen stamp at its head ${headsha:0:8}: every merge through this script needs one, --gated-sha included (Flow 696adf23)" >&2
   fi
-  echo "  Sen stamps or rules on the head; then post a comment whose whole text is  sen-stamp: $headsha  (scripts/lead-stamp --sen-stamp does this); cite his message in a comment of its own. A push voids it." >&2
+  [ "$unsigned" = 1 ] && echo "  An unsigned 'sen-stamp:' line at this head does not count (Flow 9358f391): only the lead's signed stamp does." >&2
+  [ "$badsig" = 1 ] && echo "  A signed sen-stamp at this head did not verify against $SIGNERS (another key, PR or repo, or a changed token)." >&2
+  echo "  Sen stamps or rules on the head; then the LEAD runs  scripts/lead-stamp $repo#$pr --sen-stamp --mail <lane@host>  (two lines: the stamp and its signature; a hand-typed line never counts). A push voids it." >&2
   exit 4
 fi
 if [ -n "$hits" ]; then
