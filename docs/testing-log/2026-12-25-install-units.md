@@ -91,3 +91,5 @@ An Oracle read of 859bbc65 gave MERGE-WITH-ROWS. It confirmed all three round-3 
 - Mutants, each red: restore's own ignore removed; keep never set; the EXIT trap ignoring keep; the move's result unchecked; no `tmp=` init; `reloaded` never set.
 - One survivor: removing the handler's own ignore. restore ignores signals on its first line, so that leaves only the handler's single echo uncovered. Both ignores are kept as defence in depth.
 - gpu1's real ~/.config/systemd/user listing: md5 24c9a021… before and after.
+
+**The reader's delta confirmation (12-29, 859bbc65 → 3b5dd543): CONFIRMED,** both r4 rows closed. One low row, fixed in the next commit: deleting `keep=0` stayed green (under `set -u` the EXIT trap then fails and the stage is never removed), because no test checked that the stage goes, and the suite staged in the real runtime dir. The suite now stages under `$T/rt` and asserts it is empty after a good install: 47/0, and the keep=0 mutant goes red (46/1). The reader's mutant run had left 34 fake-unit staging dirs in /run/user/1000 (07:28–07:29); they were removed by that time window, and the suite no longer writes there.

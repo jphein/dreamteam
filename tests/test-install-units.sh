@@ -13,7 +13,7 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 [ -f "$IU" ] || { fail "scripts/install-units.sh does not exist"; echo "---"; echo "$PASS passed, $FAIL failed"; exit 1; }
 
 fresh() {
-  rm -rf "$T/root" "$T/home" "$T/bin" "$T/log"; mkdir -p "$T/root/systemd" "$T/home/Projects/dreamteam/scripts" "$T/bin" "$T/home/.config"
+  rm -rf "$T/root" "$T/home" "$T/bin" "$T/log" "$T/rt"; mkdir -p "$T/root/systemd" "$T/home/Projects/dreamteam/scripts" "$T/bin" "$T/home/.config" "$T/rt"
   : > "$T/log"
   printf '#!/bin/sh\necho ok\n' > "$T/home/Projects/dreamteam/scripts/x-check.sh"
   printf '[Unit]\nDescription=CHECK x\n[Service]\nType=oneshot\nExecStart=/usr/bin/bash %%h/Projects/dreamteam/scripts/x-check.sh\n' > "$T/root/systemd/dreamteam-x.service"
@@ -36,7 +36,7 @@ exit 0
 EOS
   chmod +x "$T/bin/systemctl" "$T/bin/systemd-analyze"; rm -f "$T/enable-fails" "$T/verify-fails"
 }
-iu() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" CLAUDE_PLUGIN_ROOT="$T/root" PATH="$T/bin:$PATH" bash "$IU" "$@" > "$T/out" 2>&1; }
+iu() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR_IU:-$T/rt}" CLAUDE_PLUGIN_ROOT="$T/root" PATH="$T/bin:$PATH" bash "$IU" "$@" > "$T/out" 2>&1; }   # the stage under $T/rt, never the real runtime dir
 UD="$T/home/.config/systemd/user"
 
 # 1. install: both files copied (regular files equal to the tree's), verified first, reload, enable --now, next fire said
@@ -118,6 +118,7 @@ iu install x y; rc=$?
 fresh; mkdir -p "$UD"; printf 'old timer\n' > "$UD/dreamteam-x.timer"; iu install x; rc=$?
 [ "$rc" = 0 ] && cmp -s "$UD/dreamteam-x.timer" "$T/root/systemd/dreamteam-x.timer" && ! ls -A "$UD" | grep -q '^\.' \
   && pass "8 control: a good install replaces the old unit and leaves no backup or temp file behind" || fail "8 good: rc $rc $(ls -la "$UD")"
+[ -z "$(ls -A "$T/rt")" ] && pass "8 control: the staging dir is removed after a good install (Oracle on #700 3b5dd543)" || fail "8 stage left: $(ls -A "$T/rt")"
 
 # 9. a timer that starts another unit, or Also= in either file: refused (enable would reach past the pair)
 fresh; printf 'Unit=dbus.service\n' >> "$T/root/systemd/dreamteam-x.timer"; iu install x; rc=$?
@@ -212,7 +213,7 @@ src=\${@: -2:1}
 case "\$src" in */old/*dreamteam-x.service) exit 1 ;; esac
 exec /usr/bin/mv "\$@"
 EOS
-chmod +x "$T/bin/mv"; XDG_RUNTIME_DIR="$T/rt" iu install x; rc=$?
+chmod +x "$T/bin/mv"; iu install x; rc=$?
 kept=$(grep -o 'kept at [^ ]*' "$T/out" | head -1 | cut -c9-)
 [ "$rc" != 0 ] && [ -n "$kept" ] && [ "$(cat "$kept" 2>&1)" = 'old service' ] && [ "$(cat "$UD/dreamteam-x.timer" 2>&1)" = 'old timer' ] \
   && pass "12 an old copy that cannot be moved back is kept and named, not deleted" || fail "12 kept: rc $rc kept=[$kept] out=[$(tr '\n' '|' < "$T/out")]"
