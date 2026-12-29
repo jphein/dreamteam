@@ -145,5 +145,46 @@ iu install x; rc=$?
 [ "$rc" != 0 ] && [ "$(cat "$UD/dreamteam-x.service")" = 'old service' ] && [ "$(cat "$UD/dreamteam-x.timer")" = 'old timer' ] && ! grep -q 'daemon-reload\|enable' "$T/log" \
   && pass "10 a TERM during placement: the units placed so far are put back, no reload" || fail "10 TERM: rc $rc svc=[$(cat "$UD/dreamteam-x.service")] $(ls -A "$UD" | tr '\n' ' ')"
 
+# 11. Oracle r3 on #700 (12-29): a second signal while the old units are put back, a TERM during daemon-reload, and a
+# tmp from the environment never delete what was there before. Each TERM stub fires once (a marker file in $T/mk).
+mk() { rm -rf "${T:?}/mk"; mkdir -p "$T/mk"; }
+olds() { mkdir -p "$UD"; printf 'old service\n' > "$UD/dreamteam-x.service"; printf 'old timer\n' > "$UD/dreamteam-x.timer"; }
+fresh; mk; olds
+cat > "$T/bin/mv" <<EOS
+#!/bin/bash
+for a; do last=\$a; done
+src=\${@: -2:1}
+case "\$src" in
+  */old/*) [ -e "$T/mk/t2" ] || { : > "$T/mk/t2"; kill -TERM "\$PPID"; sleep 1; } ;;
+  *) case "\$last" in */dreamteam-x.timer) [ -e "$T/mk/t1" ] || { : > "$T/mk/t1"; kill -TERM "\$PPID"; sleep 1; } ;; esac ;;
+esac
+exec /usr/bin/mv "\$@"
+EOS
+chmod +x "$T/bin/mv"; iu install x; rc=$?
+[ "$rc" != 0 ] && [ -e "$T/mk/t2" ] && [ "$(cat "$UD/dreamteam-x.service" 2>&1)" = 'old service' ] && [ "$(cat "$UD/dreamteam-x.timer" 2>&1)" = 'old timer' ] \
+  && pass "11 a second TERM while the old units are put back: both old units stay" || fail "11 double TERM: rc $rc svc=[$(cat "$UD/dreamteam-x.service" 2>&1)] timer=[$(cat "$UD/dreamteam-x.timer" 2>&1)]"
+fresh; mk; olds
+cat > "$T/bin/systemctl" <<EOS
+#!/bin/bash
+echo "systemctl \$*" >> "$T/log"
+case " \$* " in
+  *" daemon-reload "*) [ -e "$T/mk/r1" ] || { : > "$T/mk/r1"; kill -TERM "\$PPID"; sleep 1; } ;;
+esac
+exit 0
+EOS
+iu install x; rc=$?
+[ "$rc" != 0 ] && [ "$(cat "$UD/dreamteam-x.service" 2>&1)" = 'old service' ] && [ "$(cat "$UD/dreamteam-x.timer" 2>&1)" = 'old timer' ] \
+  && ! grep -q 'enable' "$T/log" && [ "$(grep -c 'daemon-reload' "$T/log")" = 2 ] \
+  && pass "11 a TERM during daemon-reload: the old units are put back and loaded again, nothing enabled" || fail "11 reload TERM: rc $rc svc=[$(cat "$UD/dreamteam-x.service" 2>&1)] log=[$(tr '\n' '|' < "$T/log")]"
+fresh; mk; olds; printf 'precious\n' > "$T/mk/precious"
+cat > "$T/bin/cp" <<EOS
+#!/bin/bash
+[ "\$1" = -P ] && { [ -e "$T/mk/c1" ] || { : > "$T/mk/c1"; kill -TERM "\$PPID"; sleep 1; }; }
+exec /usr/bin/cp "\$@"
+EOS
+chmod +x "$T/bin/cp"; tmp="$T/mk/precious" iu install x; rc=$?
+[ "$rc" != 0 ] && [ -e "$T/mk/c1" ] && [ "$(cat "$T/mk/precious" 2>&1)" = precious ] && [ "$(cat "$UD/dreamteam-x.service" 2>&1)" = 'old service' ] \
+  && pass "11 tmp set in the environment and a TERM at the first backup: that file is not removed" || fail "11 env tmp: rc $rc precious=[$(cat "$T/mk/precious" 2>&1)]"
+
 echo "---"; echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
