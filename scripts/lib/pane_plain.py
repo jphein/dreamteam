@@ -310,7 +310,7 @@ def tasks(text):
     box and a pane with no frame never match."""
     raws = text.split("\n")
     wholes = [split_line_plain(r) for r in raws]
-    box = box_index(wholes)
+    box = box_index(wholes, raws)          # raws too: a sent echo is never the box (dreamteam#502)
     if box is None:
         box = hint_box(raws, wholes)
     if box is None:
