@@ -107,7 +107,8 @@
 #   small class has HEAVY_RUN_SMALL_SLOTS slots, else this host's entry in HEAVY_RUN_HOST_SMALL_SLOTS (default
 #   "serialhub=2"), else 1; 1 or 2, else 22. A small job starts BESIDE a running one only while the 1-min load is under the
 #   core count; else it waits for the running one, as with one slot. The rule is about the second job, not the second lock:
-#   with slot 2 held and slot 1 free it is the same. A job that runs alone never asks (the ADMISSION CAP still does). The
+#   with slot 2 held and slot 1 free it is the same, and
+#   with both free at a high load only the oldest waiter starts. A job that runs alone never asks (the ADMISSION CAP still does). The
 #   load is read at each look, under the queue lock, and between looks by the head of the line at most every 5 s; one that
 #   cannot be read counts as high. HEAVY_RUN_LOADAVG and HEAVY_RUN_NPROC are the meter's seams. The load lags: two jobs
 #   that start within a minute of each other are judged on the load before them, and two is the most there can be. An older copy knows
@@ -857,7 +858,9 @@ lowload() {   # the 1-min load is a number under the core count (builtins only: 
   local l=""; { read -r l _ < "${HEAVY_RUN_LOADAVG:-/proc/loadavg}"; } 2>/dev/null
   [[ "$l" =~ ^([0-9]{1,6})(\.[0-9]+)?$ ]] && [ "$((10#${BASH_REMATCH[1]}))" -lt "$CORES" ]   # whole cores: 7.99 is under 8, 8.00 is not
 }
-shut() { [ "$CLASS" = small ] && [ "$SLOTS" -gt 1 ] && [ "$(nfree)" -lt "$SLOTS" ] && ! lowload; }   # a small job runs and the load keeps a second one out
+shut() {   # [live tickets ahead]: the load keeps this small job out: one runs, or an older waiter is due the one start a high load allows
+  [ "$CLASS" = small ] && [ "$SLOTS" -gt 1 ] && ! lowload && { [ "${1:-0}" != 0 ] || [ "$(nfree)" -lt "$SLOTS" ]; }
+}
 SHUTSAYS="a second small job starts only while the 1-min load is under the ${CORES:-0} cores"
 slotlock() { if [ "$1" = 1 ]; then printf '%s' "$LOCK"; else printf '%s.%s' "$LOCK" "$1"; fi; }
 for ((k = 2; k <= SLOTS; k++)); do
@@ -876,7 +879,7 @@ nfree() {   # how many slots are free now (a look: each lock tried and let go at
 take() {    # with $1 live tickets ahead: take a slot only while more than $1 are free; its lock moves to fd 9
   local k fd
   [ "$(nfree)" -gt "$1" ] || return 1
-  ! shut || return 1
+  ! shut "$1" || return 1
   for ((k = 1; k <= SLOTS; k++)); do
     exec {fd}>>"$(slotlock "$k")" || continue
     if flock -n "$fd"; then exec 9>&"$fd" {fd}>&-; SLOT=$k; return 0; fi
@@ -1216,7 +1219,7 @@ if [ "${PROBE:-0}" = 1 ]; then   # is this host free? no live ticket queued AND 
   ME=99999999999999999999; scan; n=$AHEAD
   if [ "$SLOTS" -gt 1 ]; then f=$(nfree)
     [ "$f" -gt "$n" ] || { echo "heavy-run: busy: $(says "$n")"; exit 75; }
-    ! shut || { echo "heavy-run: busy: $(says "$n"); $SHUTSAYS"; exit 75; }
+    ! shut "$n" || { echo "heavy-run: busy: $(says "$n"); $SHUTSAYS"; exit 75; }
     if underfloor; then echo "heavy-run: busy: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB$MEMW"; exit 75; fi
     echo "heavy-run: free ($f of $SLOTS slots)"; exit 0
   fi
@@ -1302,7 +1305,7 @@ nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at mos
 }
 qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds plus a jitter of up to half of it (the header: THE WAIT COSTS NO CPU)
   local l us end_us rem slice k fd t0 rc j=0 dead=0 kept=0 idle=0
-  ! shut || kept=1   # the load keeps us out: a free slot is not ours to take, so wait on the held one (see A SECOND SMALL SLOT)
+  ! shut "$1" || kept=1   # the load keeps us out: a free slot is not ours to take, so wait on the held one (see A SECOND SMALL SLOT)
   l=$(left_us); [ "$l" -gt 0 ] || return 0
   us=$(( QPOLL * 1000000 + ( (RANDOM * 32768 + RANDOM) % (QPOLL * 500000 + 1) ) ))
   [ "$us" -gt "$l" ] && us=$l
@@ -1406,12 +1409,12 @@ while :; do
   else flock -u "$QFD"
   fi
   if [ "$said" = 0 ]; then
-    last=$(says "$n"); ! shut || last="$last; $SHUTSAYS"
+    last=$(says "$n"); ! shut "$n" || last="$last; $SHUTSAYS"
     if [ "$WAIT" -eq 0 ]; then echo "heavy-run: busy: $last; not waiting (--wait 0)" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; fi
     if [ "$SLOTS" = 1 ]; then echo "heavy-run: waiting up to ${WAIT}s (one $CLASS job per host): $last" >&2
     else echo "heavy-run: waiting up to ${WAIT}s ($SLOTS $CLASS jobs at once on this host): $last" >&2; fi; said=1
   else
-    now=$(says "$n"); ! shut || now="$now; $SHUTSAYS"
+    now=$(says "$n"); ! shut "$n" || now="$now; $SHUTSAYS"
     [ "$now" != "$last" ] && { echo "heavy-run: still waiting: $now" >&2; last=$now; }
   fi
   before_dl || break
