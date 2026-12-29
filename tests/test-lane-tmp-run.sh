@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# scripts/lane-tmp-run.sh: a job gets a PRIVATE TMPDIR (and PYTHONPYCACHEPREFIX) under the lane's cache on disk, never a
+# scripts/lane-tmp-run.sh: a job gets a PRIVATE TMPDIR (and PYTHONDONTWRITEBYTECODE=1) under the lane's cache on disk, never a
 # RAM-backed /tmp, and the directory is removed on every way out. On the lead host /tmp is a 512 MB tmpfs: mutant and
 # gate runs left 27 directories of 10-25 MB each there, and test runs about 1,600 more; it failed a backup (2026-12-20).
-# Covers: the job's TMPDIR, PYTHONPYCACHEPREFIX and LANE_TMP sit under the base and are gone after success, failure and a
+# Covers: the job's TMPDIR and LANE_TMP sit under the base (no bytecode, no prefix of ours: Flow 2467f0f1, case 1b) and are gone after success, failure and a
 # job killed by a signal; the job's exit status is passed through; TERM, INT and HUP to the wrapper remove the directory
 # and kill the job; the job starts with SIGINT and SIGQUIT at their default (an async job in bash would ignore them); a
 # tmpfs base is refused (78) unless allowed, and the command never runs; a base that cannot be made is 70; no command is
