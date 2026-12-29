@@ -20,7 +20,10 @@
 #   • no unit path in the user dir is a directory.
 #   Then each file is placed as a regular file (a mktemp file + mv -T, never a link into a synced tree, never written
 #   through a link), systemctl --user daemon-reload, enable --now the TIMER only (the oneshot service is started by
-#   it), and the next fire is printed. A failed placement or reload puts every unit placed so far back as it was.
+#   it), and the next fire is printed. A failed placement or reload, or an INT/TERM/HUP from the first backup until
+#   the reload succeeds, puts every unit placed so far back as it was (and reloads again if the reload had begun);
+#   once the put-back starts, further signals are ignored. The enable step is not covered: units placed and loaded
+#   but not enabled is a valid state, said on stderr, and a rerun finishes it.
 # check: each dreamteam-*.service/.timer in the user unit dir (a file or a link) is compared, by content, with the
 #   tree's systemd/ copy: "ok", "differs" or "no tree copy" per unit.
 # Exit: 0 done (check: all equal) · 1 a step failed (check: one differs or has no tree copy) · 3 refused (nothing
@@ -112,16 +115,20 @@ case "$verb" in
       if [ -d "$UD/$b.$ext" ]; then echo "install-units: REFUSED: $UD/$b.$ext is a directory" >&2; exit 3; fi
     done; done
     mkdir -p "$UD" "$stage/old" || { echo "install-units: cannot create $UD" >&2; exit 1; }
-    placed=()
-    restore() {   # put every unit placed so far back as it was (the old file or link, or nothing); Oracle row on #700
+    placed=(); tmp=""; reloaded=0   # tmp is ours alone: a tmp from the environment is never removed (Oracle r3 on #700)
+    restore() {   # put every unit placed so far back as it was (the old file or link, or nothing), once; Oracle rows on #700
       local t
-      [ -z "${tmp:-}" ] || rm -f -- "$tmp"   # a temp file a signal caught before its move
+      trap '' INT TERM HUP   # a second signal must not re-run this: its second pass would rm a unit just put back
+      [ -z "$tmp" ] || rm -f -- "${tmp:?}"   # a temp file a signal caught before its move
+      tmp=""
       for t in "${placed[@]}"; do
-        if [ -e "$stage/old/$t" ] || [ -L "$stage/old/$t" ]; then mv -fT -- "$stage/old/$t" "$UD/$t"; else rm -f -- "$UD/$t"; fi
+        if [ -e "$stage/old/$t" ] || [ -L "$stage/old/$t" ]; then mv -fT -- "$stage/old/$t" "${UD:?}/$t"; else rm -f -- "${UD:?}/$t"; fi
         echo "restored $UD/$t" >&2
       done
+      placed=()
     }
-    trap 'echo "install-units: interrupted: the old units are put back" >&2; restore; exit 130' INT TERM HUP
+    trap 'trap "" INT TERM HUP; echo "install-units: interrupted: the old units are put back" >&2; restore
+          [ "$reloaded" = 0 ] || systemctl --user daemon-reload || true; exit 130' INT TERM HUP
     for b in "${bases[@]}"; do
       for ext in service timer; do
         t="$b.$ext"
@@ -135,11 +142,13 @@ case "$verb" in
         echo "placed  $UD/$t"
       done
     done
-    trap - INT TERM HUP
+    tmp=""
+    reloaded=1   # the trap stays armed through the reload: a signal here puts the old units back and reloads them
     if ! systemctl --user daemon-reload; then
       echo "install-units: daemon-reload failed: the old units are put back" >&2; restore
       systemctl --user daemon-reload || true; exit 1
     fi
+    trap - INT TERM HUP
     rc=0
     for b in "${bases[@]}"; do
       if systemctl --user enable --now "$b.timer" >/dev/null 2>&1; then

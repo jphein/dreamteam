@@ -54,3 +54,24 @@ The read also named a signal during placement as untested; the EXIT trap only re
 - gpu1's real ~/.config/systemd/user listing: md5 a07912a3… before and after.
 
 **Still not covered:** a script with no .sh/.py extension (`bash %h/…/no-such-check` checks only /usr/bin/bash) and `Wants=`/`OnFailure=` in a timer, both noted by the read as low.
+
+## 12-29: the third read (drain-gpu1)
+
+An Oracle read of 1d8487f2 gave DO-NOT-MERGE, on three signal-path bugs:
+- **A second signal during the put-back** re-ran restore. Its second pass found no backup for a unit it had just moved back, and removed it. A TERM while placing the timer, then a TERM while restore moved the old service back, left the old service deleted.
+- **restore removed `$tmp`**, and `$tmp` could come from the environment before the first placement. A TERM at the first backup removed whatever file that named.
+- **The trap was disarmed before daemon-reload.** A TERM during the reload left the new units placed and the backups deleted with the staging dir.
+
+**Fix:**
+- The trap ignores INT, TERM and HUP first thing, and restore does too, so the put-back runs once. restore also empties its list at the end.
+- `tmp` is set empty before the trap is armed. Every removal in restore uses `${UD:?}` and `${tmp:?}`.
+- The trap stays armed through daemon-reload, and is disarmed only after a successful reload. A signal during the reload puts the old units back and reloads again.
+- The header now says the enable step is not covered: units placed and loaded but not enabled is a valid state, said on stderr, and a rerun finishes it.
+
+**Checks:**
+- Suite 41 → 44 rows: 44/0 at the head, 41/3 on 1d8487f2.
+- The red is the read's own: the old service gone after a double TERM; the new service left after a TERM during the reload; the environment's file removed.
+- Each TERM stub fires once, through a marker file.
+- Mutants, each red: no signal ignore; no `tmp=` init; disarmed before the reload; no reload in the trap; `reloaded` never set.
+- One survivor, equivalent: dropping the `placed=()` reset. Once restore starts, signals are ignored and restore is called at most once, so the reset is belt and braces.
+- gpu1's real ~/.config/systemd/user: no entry changed since 12-27 08:12 (`ls -la --time-style=full-iso`). The listing md5 is 24c9a021… before and after these runs; the earlier a07912a3… used a different listing form.
