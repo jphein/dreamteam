@@ -302,6 +302,27 @@ fresh; dfx 524288 104858 20; run >/dev/null; l=$(line)
 case "$l" in *"biggest: writer?log 20"?"K (2)"*) ok "two names that escape alike: 200K (2), not 400K" ;; *) bad "collision: $l" ;; esac
 case "$l" in *"du sees 20"?"K)"*) ok "collision: du sees 200K" ;; *) bad "collision du sees: $l" ;; esac
 
+# 11. what the biggest shape holds (Sen 2026-12-29 10:17): tmp* names no writer, the files inside its dirs do.
+# Two leaking writers under one shape, one big and few, one small and many; a third signature with 3+ files gets +~;
+# the biggest signature by SIZE is named first, each with its count; a shape that is not the top one is not opened.
+rm -rf "$T/tmp"; mkdir -p "$T/tmp"
+for i in 1 2; do d="$T/tmp/tmpbig0000$i"; mkdir "$d"; head -c 204800 /dev/zero > "$d/f.md"; echo '{}' > "$d/e.json"; done
+for i in 1 2 3 4; do d="$T/tmp/tmpsml0000$i"; mkdir "$d"; echo x > "$d/next.sh"; done
+d="$T/tmp/tmpmany0001"; mkdir "$d"; for f in a b c; do echo x > "$d/$f"; done
+mkdir "$T/tmp/tmpempt0001"
+mkdir "$T/tmp/other-x7Kq2"; head -c 20480 /dev/zero > "$T/tmp/other-x7Kq2/zz.secret-name"
+fresh; dfx 524288 104858 20; run >/dev/null; l=$(line)
+case "$l" in *"biggest: tmp* "*"(8), "*) ok "holds: the shape is tmp* with its 8 entries" ;; *) bad "holds shape: $l" ;; esac
+case "$l" in *"; tmp* holds: e.json+f.md 40"?"K (2), next.sh "*"K (4) · "*) ok "holds: the two biggest signatures by size, counts beside" ;; *) bad "holds: $l" ;; esac
+case "$l" in *"a+b+~"*|*"(empty)"*) bad "holds: a third signature named: $l" ;; *) ok "holds: two signatures only" ;; esac
+case "$l" in *"zz.secret-name"*) bad "holds: a shape that is not the top one was opened: $l" ;; *) ok "holds: only the top shape is opened" ;; esac
+rm -rf "$T/tmp/tmpbig00001" "$T/tmp/tmpbig00002" "$T/tmp/tmpsml0000"* "$T/tmp/other-x7Kq2"
+fresh; run >/dev/null; l=$(line)
+case "$l" in *"tmp* holds: a+b+~ "*"(1), (empty) "*"(1)"*) ok "holds: 3+ names end +~, an empty dir is (empty)" ;; *) bad "holds +~/empty: $l" ;; esac
+rm -rf "$T/tmp"; mkdir -p "$T/tmp"; head -c 102400 /dev/zero > "$T/tmp/plain.log"
+fresh; run >/dev/null; l=$(line)
+case "$l" in *"plain.log holds: (file) "*"(1)"*) ok "holds: a file entry is (file)" ;; *) bad "holds file: $l" ;; esac
+
 # 10. bad argument
 DREAMTEAM_CHECKS_DIR="$T/checks" DREAMTEAM_TMP_PATH="$T/tmp" DREAMTEAM_TMP_DF_FILE="$T/df" bash "$S" --nope >/dev/null 2>&1; rc=$?
 [ $rc = 22 ] && ok "a bad argument exits 22" || bad "bad arg rc=$rc"
