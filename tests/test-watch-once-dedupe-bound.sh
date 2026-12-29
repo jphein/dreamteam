@@ -61,7 +61,7 @@ suite stall stall
 [ "$(cat "$T/stall.rc")" != 0 ] && ok "3: a run killed at the bound fails the suite" || bad "3: a run killed at the bound fails the suite" "rc 0"
 grep -qE '^TIMEOUT: .*rc 124' "$T/stall.out" && ok "4: the killed run is named a TIMEOUT (rc 124)" || bad "4: the killed run is named a TIMEOUT (rc 124)" "$(grep -E '24:' "$T/stall.out" | head -2)"
 grep -E '^FAIL: 24' -A2 "$T/stall.out" | grep -q 'timed out' && ok "5: case 24's failure says its run timed out, not that it printed nothing" || bad "5: case 24's failure says its run timed out" "$(grep -E '^FAIL: 24' -A2 "$T/stall.out")"
-kept_rc=$(grep -rlx 124 "$T/stall.keep" --include='*.rc' 2>/dev/null | head -1)
+kept_rc=$(grep -rlx 124 "$T/stall.keep" --include='*.rc' 2>/dev/null | sed -n 1p)
 [ -n "$kept_rc" ] && [ -f "${kept_rc%.rc}.err" ] && ok "6: the killed run's rc (124) and err outlive the suite's temp dir" || bad "6: the killed run's rc and err are kept" "$(ls -R "$T/stall.keep" | head -5)"
 
 # 7-9. empty: the watch ends with no line: an empty result, not a timeout
