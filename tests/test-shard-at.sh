@@ -78,7 +78,11 @@ printf '%s\n' tests/test_a.py > "$L/shard-1.txt"
 SHARD_AT_METER='echo first; echo "payload=1 cpu=0 load=2.50"' run "$BASE" 1
 grep -qx "meter before: payload=1 cpu=0 load=2.50" "$T/out" && ok "5: meter line is the command's last line" || bad "5: $(grep '^meter' "$T/out")"
 run "$BASE" 1
-grep -qx "meter before: none" "$T/out" && ok "5: no meter command says none" || bad "5: $(grep '^meter' "$T/out")"
+# 5b: with no meter command the line still carries the host load and says why the meter is missing. On 12-25 the
+#     meter was set in front of heavy-run --detach, which forwards only PATH and HEAVY_RUN_* into the unit, so three
+#     mempalace 769 runs on gpu1 logged "meter before: none" and no load at all (Sen 20:3x: an instrument gap)
+grep -qE '^meter before: none \(SHARD_AT_METER unset: heavy-run --detach does not forward it; set it inside the command: -- env SHARD_AT_METER=\.\.\. bash shard-at\.sh\) loadavg [0-9.]+ [0-9.]+ [0-9.]+$' "$T/out" \
+  && ok "5b: no meter command says none, why, and the host load" || bad "5b: $(grep '^meter' "$T/out")"
 
 # 6: back on the branch at the end
 [ "$(git -C "$C" branch --show-current)" = fix/x ] && [ "$(git -C "$C" rev-parse HEAD)" = "$HEADSHA" ] \

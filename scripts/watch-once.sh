@@ -26,6 +26,9 @@
 # saves its state, and the next watch replays the journal and prints the same line again (three wakes in two minutes on
 # 12-18 21:08). State: "<epoch> <first 32 hex of sha256 of the line>" per line in $SEN_WATCH_STATE/watch-once-seen.
 # When in doubt, PRINT: an unreadable or unwritable state file never silences a line (one stderr note).
+# AGENTS PANES (Sen 12-25 20:40): sen-sweep's "[sweep] pane <lane>/agents %N: ctx N% (not the lane's own pane %M: no
+# /compact here)" is information, not an event: it goes once per pane+value to $SEN_WATCH_STATE/watch-once-agents.log
+# and never ends the watch. The lane's own pane line (and any other shape) is unchanged.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-sen}"
@@ -79,6 +82,12 @@ seen_recently() {
   # /compact held (busy)" came back as 84, 85, 86 and woke the lead nine times). Its KEY folds the context number
   # of "pane <lane>: ctx N% " (at the start of the line only) and a trailing "(tried N min ago)"; the line that is PRINTED is untouched. Another lane, another outcome or another pane id still makes a new key.
   case "$key" in
+    # TOOLING-FRICTION L753 (12-19 09:53): a CHECK quota-resume warn carries a countdown ("seat wall: tried N min ago, next try in M
+    # min") that changes every run, so the identical-line window never matched and the lead was re-woken every 2 min for one unchanged
+    # state. The KEY folds those two numbers; the line that is PRINTED is untouched. Another seat, outcome or count is another line.
+    # Both name forms (check_name in scripts/lib/check-line.sh: quota-resume on the lead host, quota-resume-<host> elsewhere), and the
+    # non-seat wall's "waits N s" countdown too.
+    *"CHECK quota-resume "*|*"CHECK quota-resume-"*) key=$(printf '%s' "$key" | sed -E 's/tried [0-9]+ min ago/tried N min ago/g; s/next try in [0-9]+ min/next try in M min/g; s/waits [0-9]+ s/waits N s/g') ;;
     "[sweep] "*) key=$(printf '%s' "$key" | sed -E 's/^(\[sweep\] pane [^:]*: ctx )[0-9]+(% )/\1N\2/; s/^(\[sweep\] pane [^:]*: ctx N% → \/compact held \(tried )[0-9]+( min ago\))$/\1N\2/') ;;
   esac
   h=$(printf '%s' "$key" | sha256sum | cut -c1-32)
@@ -330,12 +339,39 @@ note_summary() {
   local n out=""; for n in "${!NOTE_CT[@]}"; do out="$out $n x${NOTE_CT[$n]}"; done
   echo "watch-once: $note_total helper note line(s) (${out# }) went to stderr; none ended the watch" >&2
 }
+# AGENTS PANES: a subagent pane's context reading (the sweep's note for a lane's /agents pane) came to the lead as THE
+# event, the same pane and value 8 times in 40 min on 12-25, each a no-op plus a relaunch (Sen 20:40). Matched WHOLE,
+# from the start of the line, in the exact shape sen-sweep.sh writes; a line that quotes it or another agents-pane
+# outcome is still an event. Its key is "<lane>/agents %N N%"; the log line is "epoch TAB key TAB line", written only
+# for a key not already in the log, so a pane at the same value is logged once, across runs. An unwritable log is said
+# once per run on stderr; the reading still does not end the watch (it was never an action for the lead).
+AGENTS_RE='^\[sweep\] pane ([^ :]+/agents %[0-9]+): ctx ([0-9]+)% \(not the lane.s own pane %[0-9]+: no /compact here\)$'
+AGENTS_LOG="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}/watch-once-agents.log"
+agents_total=0; agents_new=0; agents_warned=0
+agents_pane_line() {   # 0 when the line is a subagent pane's ctx reading (logged once per pane+value)
+  [[ $1 =~ $AGENTS_RE ]] || return 1
+  local key="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}%"
+  agents_total=$((agents_total + 1))
+  grep -qsF -- "	$key	" "$AGENTS_LOG" && return 0
+  if printf '%s\t%s\t%s\n' "$(date +%s)" "$key" "$1" >> "$AGENTS_LOG" 2>/dev/null; then
+    agents_new=$((agents_new + 1))
+  elif [ "$agents_warned" = 0 ]; then
+    agents_warned=1
+    echo "watch-once: cannot write $AGENTS_LOG; the agents-pane reading is still not an event: $1" >&2
+  fi
+  return 0
+}
+agents_summary() {
+  [ "$agents_total" -gt 0 ] || return 0
+  echo "watch-once: $agents_total agents-pane reading(s) ($agents_new new) went to $AGENTS_LOG; none ended the watch" >&2
+}
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 while IFS= read -r line <&3; do
   [ -z "$line" ] && continue
   muted_line "$line" && continue
   host_muted_line "$line" && continue
   helper_note "$line" && continue
+  agents_pane_line "$line" && continue
   case "$line" in
     "[plan-chat] [plan-chat · plan-chat system · "*" · msg "*" · ask "*)   # a card echo's head (a lane-note, a move …)
       frame=${line#*" · msg "}; frame=${frame%%" "*}; [[ $frame =~ ^[0-9]+$ ]] || frame=
@@ -358,8 +394,6 @@ while IFS= read -r line <&3; do
     *"from=agent@familiar: [raven "*"] status.realm.watch RECOVERY: "*) continue ;;  # status-page recovery notices (the failures still come through); 12-15 18:4x
     *"[squire] STOP-STANDS "*|*"[squire] SWEEP "*": Squire's result read ("*) continue ;;  # Steward bookkeeping; the NEEDS-JP line itself still comes through raven
     *"QUESTION on screen:"*"PreToolUse:AskUserQuestion hook error"*) continue ;;  # a blocked AskUserQuestion's error line in scrollback, not an open dialog (friction 8900a21); REMOVE when the sweep detector is fixed
-    *"[check-fail] CHECK fleetwatch-run fail"*"hosts not read: jphein at "*) continue ;;  # known: jphein starved by wp-cron (ubox0 07:23); realmwatch timeout+retry row; REMOVE when fixed
-    *"[check-fail] CHECK fleetwatch-run fail"*"outside-facing hosts not read: … at "*) continue ;;  # known: ocloud2 not read (12-18; realmwatch cuts the host list to "…", so this also hides any other outside-facing host not read meanwhile); REMOVE when realmwatch names the hosts instead of "…" (TOOLING-FRICTION 2026-12-17 18:09 row, owner realmwatch; dt#493 closed 12-25, its judge is gone)
     *"[check-fail] CHECK sigil-coverage fail"*|*"[check-fail] CHECK none-yet-rules fail"*) continue ;;  # known daily repeats, owned rows
   esac
   # a backlog-worker row's order or due nudge (~40 a night; the order nudge carries the same note, Flow a6476dcb); the
@@ -391,6 +425,7 @@ host_mute_end
 muted_summary
 hmuted_summary
 note_summary
+agents_summary
 [ "$said" = 1 ] && exit 0
 echo "watch-once: the $mode watch ended with no event line" >&2
 exit 1
