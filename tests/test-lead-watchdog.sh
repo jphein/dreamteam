@@ -47,7 +47,8 @@ PY
 # ROW (Sen 2026-12-15 03:38): a PRIVATE tmux socket per run, so two suites at once (or a run beside a live `lwtest`) never
 # share a server, a session or a pane. A fixed -L name made a second suite's sessions collide with the first's.
 LW="lwtest-$$"
-trap 'tmux -L $LW kill-server 2>/dev/null; reap_stubs; rm -rf "$T"' EXIT
+RS=""
+trap 'tmux -L $LW kill-server 2>/dev/null; reap_stubs; [ -z "$RS" ] || rm -rf -- "$RS"; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/state" "$T/checks" "$T/leadcwd"
 # The stub writes claude.args FIRST and claude.starts LAST, with a fixed 0.3 s gap after claude.args (Flow dbac72ef): a
 # check that waits on claude.args and then reads any other claude.* file fails every run, not only on a loaded host.
@@ -256,17 +257,26 @@ grep -q "the lead's id ${S8} is in the command line of [0-9]*(claude-wrap), outs
   && ok "a process NOT named claude carrying the id as --session=<id>: it is the lead, nothing typed" || bad "another name / argument form: $out"
 fresh ""; sess_file; ( cd "$T" && setsid "$T/bin/claude-wrap" "prefix${SID}suffix" > /dev/null 2>&1 < /dev/null & ); sleep 0.8; out=$(run)
 grep -q "the lead's id ${S8} is in the command line of" <<<"$out" && typed_nothing && ok "…the id anywhere inside an argument counts too" || bad "id inside an argument: $out"
-# host-wide is not uid-wide: needs a second user, so only where sudo works without a password
-if sudo -n true 2>/dev/null; then
-  fresh ""; sess_file; sudo -n -u nobody setsid bash -c 'sleep 25; :' lw-other "--resume=$SID" > /dev/null 2>&1 < /dev/null &
+# host-wide is not uid-wide: needs a second user (nobody), reached through tests/lib/second-user.sh: the root tool
+# test-foreign-uid, or plain sudo while the host allows it; neither, and the two cases are skipped with the reason
+. "$here/tests/lib/second-user.sh"
+if second_user_pick; then
+  fresh ""; sess_file; second_user_hold "$SID" 25 > /dev/null 2>&1 < /dev/null &
   sleep 1.2; out=$(run)
   grep -q "the lead's id ${S8} is in the command line of" <<<"$out" && typed_nothing && ok "a process of ANOTHER USER carrying the id counts: nothing typed" || bad "another user's process: $out"
-  sudo -n pkill -u nobody -f -- "lw-other --resume=$SID" 2>/dev/null; sleep 0.3
-  fresh ""; sess_file; chmod 644 "$T/state/lead.session"; sudo -n chown nobody "$T/state/lead.session"; sleep 0.6; out=$(run)
-  grep -q 'no valid lead.session (lead.session is not owned by this user)' <<<"$out" && typed_nothing && ok "record: a file owned by another user → fail, nothing typed" || bad "foreign-owned record: $out"
-  rm -f "$T/state/lead.session"
+  second_user_release "$SID" > /dev/null 2>&1; sleep 0.3
+  # the record given away sits in a state dir from second_user_dir (the tool takes files only in the runtime dir)
+  if RS=$(second_user_dir 2>"$T/rs.why"); then
+    fresh ""; sess_file; mv "$T/state/lead.session" "$RS/lead.session"; chmod 644 "$RS/lead.session"
+    second_user_chown "$RS/lead.session" > /dev/null; sleep 0.6; out=$(LEAD_WATCHDOG_STATE="$RS" run)
+    grep -q 'no valid lead.session (lead.session is not owned by this user)' <<<"$out" && [ ! -e "$T/claude.args" ] && [ ! -s "$RS/lead-watchdog.relaunches" ] \
+      && ok "record: a file owned by another user → fail, nothing typed" || bad "foreign-owned record: $out"
+    rm -rf -- "$RS"; RS=""
+  else
+    echo "skip the foreign-owned record case: $(cat "$T/rs.why")"
+  fi
 else
-  echo "skip the two second-user cases: no passwordless sudo here"
+  echo "skip the two second-user cases: $SECOND_USER_WHY"
 fi
 # a lead that starts BETWEEN the first check and the act: the hook runs before every gate and starts one on call N
 cat > "$T/bin/hook" <<EOF
