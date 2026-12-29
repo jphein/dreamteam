@@ -58,7 +58,7 @@ M = {
  "M34 empty list answer accepted":      (G, '    && [ -n "$list" ] \\\n', ''),
  "M35 list answer's shape unchecked":   (G, 'then "page", (.[] | [.number, .base.ref] | @tsv) else error("unexpected pulls answer") end', 'then "page", (.[] | [.number, .base.ref] | @tsv) else "page" end'),
  "M36 kept branch exits 0":             (G, '    XRC=5\n', ''),
- "M37 retargeted to a literal main":    (G, '-f "base=$base" --jq \'.base.ref\'', '-f "base=main" --jq \'.base.ref\''),
+ "M37 retargeted to a literal main":    (G, 'pulls/$n" -f "base=$base" --jq \'.base.ref\'', 'pulls/$n" -f "base=main" --jq \'.base.ref\''),
  "M38 cascade calls it a failed merge": ("scripts/cascade.sh", 'if [ "$mrc" -eq 5 ]; then', 'if false; then'),
  # Flow fb20a266 (2026-12-27; 343a0ea8 before it): every --gated-sha needs --gate-rc 0 --suite; --suite none is docs only
  "M39 --gated-sha alone merges":           (G, 'if [ -n "$GATED_SHA" ] && { [ "$HAS_RC" != 1 ] || [ "$HAS_SUITE" != 1 ]; }; then', 'if false; then'),
@@ -87,6 +87,16 @@ M = {
  "M60 a suite line for another head passes": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if false; then'),
  "M61 every moved head refused":             (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" != "$headsha" ]; then'),
  "M62 a dry run lets it pass":               (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ] && [ "$DRY" -eq 0 ]; then'),
+ # friction line 1288 (car-coop#28): a stale changed_files is refreshed once, by a PATCH of the base to itself
+ "M63 the refresh PATCH dropped":          (G, 'now=$("$GH" api -X PATCH "repos/$repo/pulls/$pr" -f "base=$base" --jq \'.base.ref\' 2>/dev/null) || now=""\n  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh', 'now=$base\n  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh'),
+ "M64 head not re-read across refresh":    (G, '[ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh', 'true || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh'),
+ "M65 a dry run refreshes too":            (G, 'if [ "$DRY" -eq 1 ]; then\n    echo "NOT MERGED: $repo#$pr says', 'if false; then\n    echo "NOT MERGED: $repo#$pr says'),
+ "M66 any failed read refreshes":          (G, 'if ! [[ "$cmp_n" =~ ^[0-9]+$ ]] || [ "$cmp_n" = "$nchanged" ]; then', 'if false; then'),
+ "M67 no validated read after refresh":    (G, '  read_files || { echo "NOT MERGED: still not', '  true || { echo "NOT MERGED: still not'),
+ # dreamteam#810 Oracle N1: the base is read again before the refresh; a retargeted PR is refused, never PATCHed back
+ "M68 base not re-read before refresh":    (G, '[ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted', 'true || { echo "NOT MERGED: $repo#$pr was retargeted'),
+ # cb11 (2026-12-29): every exit between the file list's temp file and its removal removes it (run.sh refuses a leftover)
+ "M69 the temp file's EXIT trap dropped":  (G, "trap 'rm -f -- \"$lerr_f\"' EXIT\n", ''),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
@@ -131,6 +141,10 @@ red=0 problems=0 n=0
 names="$(python3 -B "$WORK/apply.py" --list)" && [ -n "$names" ] || { echo "MUTANT LIST: unreadable or empty; nothing was judged"; exit 2; }
 # an argument is a regex: judge only the mutants whose name matches it (so shards can run side by side)
 [ $# -eq 0 ] || names="$(grep -E -- "$1" <<<"$names")" || { echo "MUTANT LIST: no name matches '$1'; nothing was judged"; exit 2; }
+# PERTURB_ONLY=<ERE> reruns only the mutants whose name matches (the whole list takes ~25 min on a loaded host)
+if [ -n "${PERTURB_ONLY:-}" ]; then
+  names="$(grep -E -- "$PERTURB_ONLY" <<<"$names")" || { echo "PERTURB_ONLY: no mutant matches '$PERTURB_ONLY'; nothing was judged"; exit 2; }
+fi
 while IFS= read -r name; do
   n=$((n+1)); mk
   why="$(python3 -B "$WORK/apply.py" "$WORK/t" "$name")"; arc=$?
