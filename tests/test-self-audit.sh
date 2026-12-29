@@ -147,6 +147,15 @@ unreadable noname 'echo "FAILED: 1/40 suites — "; exit 1'
 unreadable punctname 'echo "FAILED: 1/40 suites — ;;;"; exit 1'
 unreadable namecount 'echo "FAILED: 2/40 suites — test-a.sh"; exit 1'
 unreadable hugecount 'echo "FAILED: 1/9999999999999999999999 suites — test-x.sh"; exit 1'
+# a shard of the gate is never the suite result (Oracle r1 on dreamteam#802): its own last line is fail, named as a shard,
+# never "suites n/n"; and a caller's RUN_SHARD never reaches the audit's run.sh (the stub below plays the old run.sh, which
+# ended a shard with the full gate's line)
+R=$(mkroot shardline 'echo "SHARD a-g PASS (21/21 of 157 suites)"; exit 0'); audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit fail · suites: shard a-g only (21/21 of 157), not the full gate, "* ]] \
+  && ok "a shard's line: fail, named as shard a-g only, not the full gate" || bad "shard line: '$L'"
+R=$(mkroot shardenv 'if [ -n "${RUN_SHARD+x}" ]; then echo "ALL SUITES PASS (1/1)"; else echo "ALL SUITES PASS (40/40)"; fi; exit 0')
+RUN_SHARD=q audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "a caller's RUN_SHARD never reaches the audit's run.sh (suites 40/40)" || bad "RUN_SHARD passed through: '$L'"
 # leading zeros are decimal, never a shell octal abort: published, exit 0
 R=$(mkroot octal 'echo "FAILED: 1/09 suites — test-x.sh"; exit 1'); audit "$R"; L=$(line "$R")
 [ "$(cat "$R/rc")" = 0 ] && [[ "$L" == "CHECK dreamteam-audit fail · suites 8/9, failing test-x.sh, "* ]] \
