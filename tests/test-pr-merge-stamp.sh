@@ -296,7 +296,7 @@ COMMENTS_FAIL_AT=1 run; [ "$rc" = 0 ] && merged && grep -q "read again" <<<"$out
 COMMENTS_FAIL_AT=2 run; [ "$rc" = 0 ] && merged && ok "a one-off failure of the read before the merge is read again and merges" || bad "retry second [$rc $out]"
 COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 2 ] && ok "a read that keeps failing is tried twice, then exit 3, no merge" || bad "retry bounded [$rc reads $(cat "$t/creads" 2>/dev/null)]"
 COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 3 ] && ok "a pre-merge read that keeps failing: one retry, exit 3, no merge (#703)" || bad "retry bounded 2nd [$rc reads $(cat "$t/creads" 2>/dev/null) $out]"
-for v in 99999 31 abc -1 007x; do DREAMTEAM_PR_READ_RETRY_S=$v COMMENTS_FAIL_AT=1 runq; [ "$rc" = 0 ] && merged && grep -q "read again in 3 s" <<<"$out" && ok "a pause of [$v], not 0-30 whole seconds, is the 3 s default (#703: never a long stall)" || bad "retry clamp $v [$rc $out]"; done
+for v in 99999 31 abc -1 007x 18446744073709551615; do DREAMTEAM_PR_READ_RETRY_S=$v COMMENTS_FAIL_AT=1 runq; [ "$rc" = 0 ] && merged && grep -q "read again in 3 s" <<<"$out" && ok "a pause of [$v], not 0-30 whole seconds, is the 3 s default (#703: never a long stall)" || bad "retry clamp $v [$rc $out]"; done
 DREAMTEAM_PR_READ_RETRY_S=08 COMMENTS_FAIL_AT=1 runq; [ "$rc" = 0 ] && merged && grep -q "read again in 8 s" <<<"$out" && ok "a pause of 08 is 8 s (base 10, not octal)" || bad "retry 08 [$rc $out]"
 # r2 #5: a gate that deletes the stamp (as a comment deleted during a long CI gate would): the second read must see it
 printf '#!/bin/sh\n: > "$T/comments"\nexit 0\n' > "$t/gate-del"; chmod +x "$t/gate-del"
