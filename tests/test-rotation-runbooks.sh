@@ -280,5 +280,58 @@ chk "lead rollback: only the lead's session is left" "$(sessions)" "leadx "
 chk "lead rollback: the record names the old id" "$(sed -n 's/^session=//p' "$T/state/lead.session")" "$OLD"
 [ ! -e "$T/state/lead-watchdog.off" ] && ok "lead rollback: the watchdog's off switch is gone" || bad "lead rollback: the watchdog's off switch is gone"
 
+# 5 the lead's rotation from its first step, as written: the new session is started by the runbook's own step 3, on the
+# lead's own model, beside the old lead. `claude` is a stand-in that does what its handoff asks (writes the nonce) and
+# the scope runner runs its command in place. Nothing below names how step 3 starts the session.
+LM=$(sed -n 's/^readonly LEAD_MODEL_DEFAULT=\([a-z0-9.-]*\)$/\1/p' "$HERE/scripts/lead-launch.sh")
+[ -n "$LM" ] && ok "control: the lead's default model was read" || bad "control: the lead's default model was read"
+cat > "$T/bin/claude" <<'EOS'
+#!/bin/bash
+{ echo "args=$*"; echo "cwd=$PWD"; echo "from=${AGENT_MAIL_FROM-unset}"; echo "state=${LEAD_WATCHDOG_STATE-unset}"
+  echo "envf=${LEAD_LAUNCH_ENV-unset}"; echo "real=${ROT_REAL-unset}"; } > "$ROT_OUT/claude.log"
+sid=""; prev=""; for a in "$@"; do [ "$prev" != --session-id ] || sid=$a; prev=$a; done
+printf '{"kind":"interactive","pid":%s,"sessionId":"%s","cwd":"%s","procStart":"1"}' "$$" "$sid" "$PWD" > "$DREAMTEAM_CLAUDE_SESSIONS/$$.json"
+read -r _ _ nonce _ ack < <(grep -ohE 'Write exactly [0-9a-f]+ into [A-Za-z0-9_./-]+' scratch/lead/HANDOFF.md)
+[ -z "$ack" ] || printf '%s\n' "$nonce" > "$ack"
+sleep 600 & wait
+EOS
+cat > "$T/bin/scope-run" <<EOS
+#!/bin/bash
+echo "\$*" >> "$T/scope.log"
+while [ "\$#" -gt 0 ]; do case "\$1" in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done
+exec "\$@"
+EOS
+chmod +x "$T/bin/claude" "$T/bin/scope-run"
+export ROT_OUT="$T" LEAD_SCOPE_RUN="$T/bin/scope-run" LEAD_LAUNCH_ENV="$T/env.sh" AGENT_MAIL_FROM=sen
+printf 'export ROT_REAL=yes PATH="%s:$PATH"\n' "$T/bin" > "$T/env.sh"
+LR="$HERE/docs/LEAD-ROTATION.md"
+lead_up() {   # the old lead in its pane, its record, and a handoff of its own from before
+  fresh; rm -rf "$T/state/"* "$T/claude.log" "$T/scope.log" "$T/work/scratch"; mkdir -p "$T/work/scratch/lead"
+  printf 'the old handoff\n' > "$T/work/scratch/lead/HANDOFF.md"; start leadx "$OLD"
+  printf 'session=%s\npane=leadx:0.0\ncwd=%s\nlaunch=bash /x/lead-launch.sh\n' "$OLD" "$T/work" > "$T/state/lead.session"; chmod 600 "$T/state/lead.session"
+}
+# lead_steps <step>…: the setup block and those steps in ONE shell in the lead's pane, as the old lead runs them, then
+# the rollback when the last word is "back". Step 4's wait of 5 s a look is 0.5 s here.
+lead_steps() {
+  local s text; text=$(block "$LR" '## The procedure')
+  for s in "$@"; do
+    if [ "$s" = back ]; then text+=$'\n'$(block "$LR" '## Rolling back'); else text+=$'\n'$(step "$LR" "$s."); fi
+  done
+  (cd "$HERE" && TMUX_PANE=$(tmux display -p -t leadx:0.0 '#{pane_id}') LEAD_MODEL=$LM bash -c "sleep() { command sleep 0.5; }
+$text") >"$T/out" 2>&1
+}
+said() { grep -c -- "$1" "$T/out"; }
+got() { sed -n "s/^$1=//p" "$T/claude.log" 2>/dev/null; }
+rec_lead() { sed -n 's/^session=//p' "$T/state/lead.session"; }
+
+lead_up; lead_steps 2 3 4
+chk "lead step 3: the new session is started, beside the old lead" "$(sessions)" "lead-next leadx "
+case " $(got args) " in *" --model $LM "*) ok "lead step 3: it runs on the lead's own model" ;; *) bad "lead step 3: it runs on the lead's own model (args '$(got args)'; $(tail -1 "$T/out"))" ;; esac
+chk "lead step 4: it answered, and runs the id the probe read" "$(said '^lead-next runs the new id$')/$(said '^new pane %')" "1/1"
+nid=$(sid_at lead-next:0.0); [ -n "$nid" ] && [ "$nid" != "$OLD" ] && ok "lead step 3: its id is a new one" || bad "lead step 3: its id is a new one (got '$nid')"
+chk "lead step 3: the old lead is untouched, and still the lead" "$(sid_at leadx:0.0)/$(rec_lead)" "$OLD/$OLD"
+chk "lead step 3: its mail carries the lead's name" "$(got from)" sen
+chk "lead step 3: it has the lead's directory, state directory and environment" "$(got cwd)|$(got state)|$(got envf)|$(got real)" "$T/work|$T/state|$T/env.sh|yes"
+
 echo "rotation-runbooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
