@@ -58,7 +58,12 @@ esac
 FAKE
 printf '#!/bin/sh\nexit 0\n' | tee "$t/gate" > "$t/lgs"; chmod +x "$t/gh" "$t/gate" "$t/lgs"   # a poster that works: /bin/true run by bash is exit 126
 export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
-run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+# every run gets an empty TMPDIR of its own, and whatever it leaves there is counted (Flow 93fd8b97: the head-moved
+# refusal left one pr-merge.XXXXXX per suite run, and tests/run.sh failed the suite for it on cb11's n-r ticket)
+leaks=""
+run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved"; rm -rf "$t/tmp"; mkdir "$t/tmp"
+  out=$(TMPDIR="$t/tmp" bash "$M" "$@" o/r 7 2>&1); rc=$?
+  left=$(ls -A "$t/tmp"); [ -z "$left" ] || leaks="$leaks [${*:-no args} rc=$rc: $(printf '%s' "$left" | tr '\n' ' ')]"; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
@@ -122,6 +127,7 @@ printf 'src/app.py\nsystemd/x.service\n' > "$t/files"; : > "$t/comments"; CHANGE
 [ "$rc" = 4 ] && grep -q '/pulls/7/files' "$t/calls" && ok "over 300 files the complete PR file list is used and a sensitive path still needs a stamp (xreview #457 r3)" || bad "big-sensitive [$rc]"
 printf 'src/app.py\n' > "$t/files"; printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"; CHANGED=301 run; [ "$rc" = 0 ] && ok "an ordinary PR over 300 files, stamped, merges" || bad "big-ordinary [$rc]"
 CHANGED=301 HEAD2=ffffffffffffffffffffffffffffffffffffffff run; [ "$rc" = 3 ] && ! merged && ok "over 300 files, a head that moved during the read fails closed" || bad "big-moved [$rc]"
+[ -z "$left" ] && ok "... and that refusal removes its temp file (Flow 93fd8b97)" || bad "big-moved left in TMPDIR: $left"
 printf 'scripts/vault-x.sh\n' > "$t/files"; printf -- '- Example:\n\n    ```\n    sen-stamp: abc1234\n    ```\n' > "$t/comments"; run
 [ "$rc" = 4 ] && ok "a stamp inside an indented fence (a list item) is refused (xreview #457 r3)" || bad "indented-fence [$rc]"
 printf 'src/app.py\n' > "$t/files"; : > "$t/comments"; run
@@ -315,5 +321,6 @@ run; [ "$rc" = 0 ] && merged && ok "a sensitive PR without --gated-sha goes thro
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"
 run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 0 ] && merged && ok "an ordinary PR merges on the gated head with its suite line" || bad "plain-gated [$rc $out]"
 
+[ -z "$leaks" ] && ok "no run leaves a temp file in its TMPDIR (Flow 93fd8b97)" || bad "temp files left behind:$leaks"
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"
