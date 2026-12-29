@@ -935,6 +935,7 @@ o=$(RP outstanding 2>/dev/null); n=$(grep -c "$(basename "$b")" "$TMP/reaped.log
   && pass "P3: a started record whose process is gone is reaped by the next gate read, with one log line naming it" || fail "P3 dead: out=[$o] file=$([ -e "$b" ] && echo y || echo n) lines=$n log=[$(tail -2 "$TMP/reaped.log" 2>/dev/null)]"
 o=$(RP outstanding 2>/dev/null); n=$(grep -c "$(basename "$b")" "$TMP/reaped.log" 2>/dev/null)
 [ "$n" = 1 ] && pass "P3b: one line per reaped record (a second read adds none)" || fail "P3b lines=$n"
+RP add 200 90 s-p luna --id b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 >/dev/null 2>&1 && fail "P3c: a reaped record's id should not be added again" || pass "P3c: a reaped record's id goes into the seen-set, like a release (a replayed add is refused)"
 kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
 # P4 a pid reused by another process (a different start time): reaped, the reason named
 fresh_resv; rm -f "$TMP/reaped.log"; fakestat 4242 777777
@@ -948,6 +949,12 @@ o=$(RPF outstanding 2>/dev/null)
 fresh_resv; fakestat 4343 5555
 d=$(RPF add 250 90 s-p luna --id d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4); RPF start s-p luna --agent ag-p5 --pid 4343 >/dev/null 2>&1
 o=$(RPF outstanding 2>/dev/null); [ -e "$d" ] && [ "$o" = "250 1" ] && pass "P5: the same pid with the same start time is kept" || fail "P5: out=[$o]"
+# P5b a comm holding ") " cannot shift the fields: the start time is read after the LAST ")"
+fakestat 4646 3141; printf '4646 (a) b) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 3141 1000 100 18446744073709551615\n' > "$FP/4646/stat"
+k=$(RPF add 250 90 s-p nyx --id 9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a); RPF start s-p nyx --agent ag-p5b --pid 4646 >/dev/null 2>&1
+read -r _m _e _s _t _st _i _a kpid kstart _x < "$k" 2>/dev/null; RPF outstanding >/dev/null 2>&1
+[ "${kstart:-}" = 3141 ] && [ -e "$k" ] && pass "P5b: a comm with \") \" in it: the start time is read after the last \")\" (3141), the record kept" || fail "P5b comm: rec=[$kpid $kstart] file=$([ -e "$k" ] && echo y || echo n)"
+RPF stop s-p nyx --agent ag-p5b >/dev/null 2>&1
 # P6 an unreadable stat (the pid's entry is there, its stat cannot be read): kept, counted, reported
 chmod 000 "$FP/4343/stat"; rm -f "$TMP/kept.log"
 if [ "$(id -u)" != 0 ]; then

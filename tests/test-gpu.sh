@@ -252,6 +252,13 @@ both "300 $((nowr + 60)) s-a morpheus 0 0123456789abcdef0123456789abcdef bad/age
 both "300 $((nowr + 60)) s-a morpheus 0 0123456789abcdef0123456789abcdef ag-1 extra" ERR "an eight-field record is an error for both"
 both "300 $((nowr + 60)) $(printf 'x%.0s' $(seq 1 129)) morpheus 0 - -" ERR "a 129-char session is an error for both (#289 r2-5: the 128-char token bound)"
 both "300 1234567890123 s-a morpheus 0 - -" ERR "a 13-digit expiry is an error for both (#289 r2-5: the 12-digit epoch bound)"
+# Flow 8b609761: a started record may carry the agent's pid and its start time (fields 8 and 9); this shell is the live
+# process, so the helper's reap keeps it, and both read the same nine fields
+mest=$(s=$(cat /proc/$$/stat); s=${s##*) }; set -- $s; printf '%s' "${20}")
+both "500 $((nowr - 10)) s-a morpheus $nowr 0123456789abcdef0123456789abcdef ag-1 $$ $mest" 500 "a nine-field started record (pid and start time) counts in both"
+both "500 $((nowr - 10)) s-a morpheus $nowr 0123456789abcdef0123456789abcdef ag-1 $$" ERR "a pid without its start time is an error for both"
+both "500 $((nowr - 10)) s-a morpheus $nowr 0123456789abcdef0123456789abcdef ag-1 $$ x9" ERR "a non-numeric start time is an error for both"
+both "500 $((nowr - 10)) s-a morpheus $nowr 0123456789abcdef0123456789abcdef ag-1 $$ $mest extra" ERR "a ten-field record is an error for both"
 rm -rf "$rl"; mkdir -p "$rl"; printf '300 %s s-a morpheus 0 - -\n' "$((nowr + 60))" > "$rl/1-1-1"; echo garbage > "$rl/2-2-2.expired"
 p=$(python3 "$LIB" probe-script gpu1 | DREAMTEAM_RESERVATIONS="$rl" PATH="$TMP/psstub:$PATH" bash 2>/dev/null | grep '^RESV,')
 o=$(DREAMTEAM_RESERVATIONS="$rl" DREAMTEAM_HOST_LOCK="$TMP/rl.lock" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$R" outstanding 2>/dev/null); orc=$?
