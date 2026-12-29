@@ -699,7 +699,7 @@ kill $old; wait $old 2>/dev/null; rm -f -- "$S2/ran" "$S2/lock.queue"/*
 # a load that cannot be read is a high one
 rm -f "$S2/load"; sj c1; on c1
 two bash "$S" --small --wait 0 -- touch "$S2/ran" 2> "$S2/c2.err"; rc=$?
-[ $rc -eq 75 ] && [ ! -e "$S2/ran" ] && ok "18s: no load to read: no second job (--wait 0 is 75)" || bad "18s unreadable: rc $rc $(cat "$S2/c2.err")"
+[ $rc -eq 75 ] && [ ! -e "$S2/ran" ] && grep -q 'busy: who=c1 .*under the 4 cores; not waiting' "$S2/c2.err" && ok "18s: no load to read: no second job (--wait 0 is 75, and says the rule)" || bad "18s unreadable: rc $rc $(cat "$S2/c2.err")"
 echo junk > "$S2/load"; two bash "$S" --small --wait 0 -- touch "$S2/ran" 2>/dev/null; rc=$?
 [ $rc -eq 75 ] && [ ! -e "$S2/ran" ] && ok "18s: a load that is no number: no second job" || bad "18s junk: rc $rc"
 # --probe and --queue say what a new job would meet
