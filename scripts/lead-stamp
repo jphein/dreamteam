@@ -67,6 +67,10 @@ THE LIMIT, stated (Sen 12:03): the lead and every lane run as one Unix user with
 read this key. The signature makes an accidental stamp impossible and leaves evidence of a deliberate one; it is not
 proof against a forger. scripts/stamp-guard.sh is the speed bump in front of the key and the stamp shape.
 
+Every GitHub write (the comment POST) goes through scripts/gh-paced.sh beside this script, the host-wide write pacer
+(as scripts/friction-row.sh does), which runs $GH; reads go to $GH directly. No pacer beside the script, or the pacer
+not taking its token (its exit 75): exit 5, nothing sent.
+
 Env: GH (default gh), XREVIEW (default ~/.claude/scripts/xreview), AGENT_MAIL (default agent-mail),
 AGENT_MAIL_TIMEOUT (seconds, in (0, 3600], default 60; anything else is exit 6), LEAD_STAMP_KEY
 (default ~/.config/lead-stamp/id_ed25519), LEAD_WATCHDOG_STATE, TMUX_PANE, LEAD_TMUX_SOCKET.
@@ -197,9 +201,25 @@ def check_key(k: str) -> None:
         raise Refused(f"the key {k} is not a plain 0600 file of ours: not used")
 
 
-def gh(*args: str, body_file: str | None = None):
-    cmd = [os.environ.get("GH", "gh"), "api", *args] + (["-F", f"body=@{body_file}"] if body_file else [])
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+def pacer() -> str:
+    """scripts/gh-paced.sh beside this script: the host-wide GitHub write pacer (TOOLING-FRICTION 2026-12-18 18:23)."""
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "gh-paced.sh")
+    if not os.access(p, os.X_OK):
+        raise ToolFailed(f"needs gh-paced.sh beside this script (every GitHub write here is paced): {p}; nothing sent")
+    return p
+
+
+def gh(*args: str, body_file: str | None = None, write: bool = False):
+    """gh api <args>. A WRITE goes through the pacer beside this script (which runs $GH itself); a read goes to $GH."""
+    real = os.environ.get("GH", "gh")
+    env = None
+    if write:
+        cmd, env = [pacer(), "api", *args], {**os.environ, "GH_PACED_GH": real}
+    else:
+        cmd = [real, "api", *args]
+    if body_file:
+        cmd += ["-F", f"body=@{body_file}"]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800 if write else 60, env=env)
     if p.returncode != 0:
         raise ToolFailed(f"gh api {args[-1][:60]}: rc {p.returncode}: {(p.stderr or p.stdout).strip()[:160]}")
     try:
@@ -326,7 +346,7 @@ def post(owner: str, repo: str, n: int, body: str, dry: bool) -> dict | None:
         f = os.path.join(d, "body.md")
         with open(f, "w") as fh:
             fh.write(body)
-        return gh("-X", "POST", f"repos/{owner}/{repo}/issues/{n}/comments", body_file=f)
+        return gh("-X", "POST", f"repos/{owner}/{repo}/issues/{n}/comments", body_file=f, write=True)
 
 
 def read_back(owner: str, repo: str, cid) -> str:

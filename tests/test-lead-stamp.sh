@@ -66,6 +66,7 @@ EOF
 chmod +x "$T/bin/gh" "$T/bin/xreview" "$T/bin/tmux"
 chmod +x "$T/bin/agent-mail"
 export PATH="$T/bin:$PATH" FAKE_GH="$T/gh" GH="$T/bin/gh" XREVIEW="$T/bin/xreview" LEAD_WATCHDOG_STATE="$T/state"
+export GH_PACED_STATE="$T/paced" GH_PACED_GAP=0 GH_PACED_PER_WINDOW=100000
 export LEAD_STAMP_KEY="$T/key/id_ed25519" TMUX_PANE=%11 FAKE_PANE=spire:0.0 AGENT_MAIL="$T/bin/agent-mail"
 printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"
 
@@ -82,6 +83,7 @@ roundlog() {   # roundlog <n> <head> <verdict line> [model]
   printf 'xreview log (lane realmwatch) round %s (head %s)\n\nmodel: %s\n`%s`\n- notes' "$1" "$2" "${4:-$MODEL}" "$3"
 }
 run_ls() { python3 -I "$LS" "$@" > "$T/out" 2> "$T/err"; echo $?; }
+run_ls_at() { local s=$1; shift; python3 -I "$s" "$@" > "$T/out" 2> "$T/err"; echo $?; }
 reset() {
   rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail" "$T/gh/postresp" "$T/gh/readlist" "$T/gh/mailsleep"
   echo 3 > "$T/gh/rounds"; printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"; FAKE_PANE=spire:0.0
@@ -563,6 +565,21 @@ ok "THE RED: a collaborator's later ruling does not replace the owner's conditio
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 MEMBER "$RUL"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a member's ruling is quoted (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+
+# ---- writes go through the pacer (scripts/gh-paced.sh beside the signer); reads do not
+reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls o/r#7 --mail lane@hostb); ok "the stamp's POST reaches gh through the pacer: its log holds the write (rc $rc)" \
+  '[ "$rc" = 0 ] && [ -f "$T/gh/posted.md" ] && grep -q "issues/7/comments" "$T/paced/log"'
+ok "reads are not paced: the pacer's log holds exactly one line" '[ "$(wc -l < "$T/paced/log")" = 1 ]'
+mkdir -p "$T/nopacer"; cp -- "$LS" "$T/nopacer/lead-stamp"
+reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls_at "$T/nopacer/lead-stamp" o/r#7 --mail lane@hostb); ok "no pacer beside the signer: exit 5, nothing reaches gh (rc $rc)" \
+  '[ "$rc" = 5 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "gh-paced.sh" "$T/err"'
+mkdir -p "$T/refusing"; cp -- "$LS" "$T/refusing/lead-stamp"
+printf '#!/usr/bin/env bash\necho "pacer: no token" >&2; exit 75\n' > "$T/refusing/gh-paced.sh"; chmod +x "$T/refusing/gh-paced.sh"
+reset; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+rc=$(run_ls_at "$T/refusing/lead-stamp" o/r#7 --mail lane@hostb); ok "a pacer that does not take its token: exit 5, nothing posted (rc $rc)" \
+  '[ "$rc" = 5 ] && [ ! -e "$T/gh/posted.md" ]'
 
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
