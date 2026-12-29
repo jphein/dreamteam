@@ -33,13 +33,13 @@ M = {
  "M14 a collaborator's line counts":    (G, 'IN("OWNER","MEMBER"))', 'IN("OWNER","MEMBER","COLLABORATOR"))'),
  "M15 unreadable comments read as none": (G, '  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }', '  || true'),
  # xreview dt#637 r1: where a stamp line may stand, the second read, the dry run's head, the pages
- "M16 an indented stamp counts again":  (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^[[:space:]]*sen-stamp:"),
+ "M16 an indented stamp counts again":  (G, "SIGNED_RE=$'^sen-stamp:", "SIGNED_RE=$'^[[:space:]]*sen-stamp:"),
  "M17 dry run's head re-read dropped":  (G, '  [ "$head3" = "$headsha" ] \\\n', '  true \\\n'),
  "M18 pre-merge re-read dropped":       (G, 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''),
  "M19 comments not paginated":          (G, '"$GH" api --paginate "repos/$repo/issues/$pr/comments"', '"$GH" api "repos/$repo/issues/$pr/comments"'),
  # xreview dt#637 r2 (r1's awk mutants M20-M23 went with the awk: closer indent, HTML comments, lone CR, lazy quote)
- "M20 text after the stamp counts":     (G, "{7,40})[[:space:]]*$'", "{7,40})([[:space:]]|$)'"),
- "M21 text before the stamp counts":    (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^(.*[[:space:]])?sen-stamp:"),
+ "M20 text after the stamp counts":     (G, "={0,2})[[:space:]]*$'", "={0,2})([[:space:]]|$)'"),
+ "M21 text before the stamp counts":    (G, "SIGNED_RE=$'^sen-stamp:", "SIGNED_RE=$'^(.*[[:space:]])?sen-stamp:"),
  "M22 the answer's shape not checked":  (G, '\'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end\'', '\'"page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64))\''),
  "M23 a NUL in a body dropped":         (G, " | tr '\\0' '?')", ")"),
  "M24 second read before the gate":     (G, [('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''), ('# Gate unless the caller already cleared THIS head.', 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n# Gate unless the caller already cleared THIS head.')]),

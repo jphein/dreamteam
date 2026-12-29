@@ -13,7 +13,7 @@ cat > "$t/gh" <<'FAKE'
 echo "$*" >> "$T/calls"
 case "$*" in
   *"/compare/"*) printf 'src/app.py\n' ;;
-  *"/issues/7/comments"*) printf 'page\nc'; printf 'sen-stamp: %s' "$HEAD" | base64 -w0; echo ;;
+  *"/issues/7/comments"*) printf 'page\nc'; printf '%s' "$SS" | base64 -w0; echo ;;
   *"-X PUT"*"/pulls/7/merge"*) printf 'true\tmerged\t9999999999999999999999999999999999999999\n' ;;
   *"--jq .changed_files"*) echo 1 ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
@@ -24,7 +24,10 @@ case "$*" in
 esac
 FAKE
 chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
-export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
+. "$(dirname "$0")/lib/sen-stamp-key.sh"   # a THROWAWAY key in this test's temp dir (Flow 9358f391)
+sen_stamp_key "$t/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
+SS=$(sen_stamp o/r 7 "$HEAD")
+export T="$t" HEAD SS DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
 run(){ : > "$t/calls"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 

@@ -91,7 +91,7 @@ reset() {
 rc=$(run_ls --init); ok "--init makes the key from the lead's pane (rc $rc)" '[ "$rc" = 0 ] && [ -f "$LEAD_STAMP_KEY" ]'
 cp "$T/out" "$T/init.out"
 ok "--init key is 0600" '[ "$(stat -c %a "$LEAD_STAMP_KEY")" = 600 ]'
-ok "--init prints the allowed_signers line" 'grep -Eq "^lead-stamp@realm namespaces=\"lead-stamp,lead-ruling\",valid-after=\"[0-9]{14}Z\" ssh-ed25519 " "$T/out"'
+ok "--init prints the allowed_signers line" 'grep -Eq "^lead-stamp@realm namespaces=\"lead-stamp,lead-ruling,sen-stamp\",valid-after=\"[0-9]{14}Z\" ssh-ed25519 " "$T/out"'
 rc=$(run_ls --init); ok "--init refuses to replace a key (rc $rc)" '[ "$rc" = 3 ]'
 read -r KT KB _ < "$LEAD_STAMP_KEY.pub"
 printf 'lead-stamp@realm namespaces="lead-stamp,lead-ruling" %s %s\n' "$KT" "$KB" > "$T/allowed"
@@ -452,12 +452,13 @@ ok "a ruling with --mail is usage (rc $rc): a ruling mails nobody, its stamp doe
 # --sen-stamp: the "sen-stamp: <sha>" line scripts/pr-merge.sh reads, posted by the signer and mailed the same way
 reset
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
-ok "--sen-stamp posts exactly 'sen-stamp: <head sha40>' and mails the lane once (rc $rc)" \
-  '[ "$rc" = 0 ] && [ "$(cat "$T/gh/posted.md")" = "sen-stamp: $HEAD" ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
-# pr-merge.sh's own pattern, read from the script: the whole comment body must match it, as its reader requires
-stamp_re=$(sed -n "s/^STAMP_RE='\\(.*\\)'\$/\\1/p" "$ROOT/scripts/pr-merge.sh")
-got=; [ -n "$stamp_re" ] && [[ $(cat "$T/gh/posted.md") =~ $stamp_re ]] && got=${BASH_REMATCH[1]}
-ok "…and pr-merge.sh's own reader takes that line as the head" '[ -n "$stamp_re" ] && [ "$got" = "$HEAD" ]'
+ok "--sen-stamp posts 'sen-stamp: <head sha40>' first and mails the lane once (rc $rc)" \
+  '[ "$rc" = 0 ] && [ "$(head -n 1 "$T/gh/posted.md")" = "sen-stamp: $HEAD" ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
+# pr-merge.sh's own pattern for the SIGNED stamp (Flow 9358f391), from the script's SIGNED_RE line: the whole comment
+# body must match it, as its reader requires
+signed_re=$(bash -c "$(grep -m1 '^SIGNED_RE=' "$ROOT/scripts/pr-merge.sh")"'; printf %s "$SIGNED_RE"')
+got=; [ -n "$signed_re" ] && [[ $(cat "$T/gh/posted.md") =~ $signed_re ]] && got=${BASH_REMATCH[1]}
+ok "…and pr-merge.sh's own reader takes that body as the head" '[ -n "$signed_re" ] && [ "$got" = "$HEAD" ]'
 # Flow 9358f391: the sen-stamp is SIGNED. Its second line is "sen-stamp-sig: v1 <token>", an SSHSIG (namespace
 # sen-stamp) by the lead's key over "sen-stamp v1 <owner/repo>#<N> <sha40>", which scripts/pr-merge.sh verifies.
 printf 'lead-stamp@realm namespaces="sen-stamp" %s %s\n' "$KT" "$KB" > "$T/allowed-ss"
