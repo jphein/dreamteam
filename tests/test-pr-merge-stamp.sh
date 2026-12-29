@@ -315,5 +315,44 @@ run; [ "$rc" = 0 ] && merged && ok "a sensitive PR without --gated-sha goes thro
 printf 'src/app.py\ndocs/README.md\n' > "$t/files"
 run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 0 ] && merged && ok "an ordinary PR merges on the gated head with its suite line" || bad "plain-gated [$rc $out]"
 
+# ---- the SIGNED sen-stamp (Flow 9358f391, Sen 2026-12-29; dt#835 r1 N2): every lane posts as the owner account, so an
+# unsigned "sen-stamp: <sha>" let any lane stamp its own PR with plain gh. The stamp now carries a second line,
+# "sen-stamp-sig: v1 <token>", an SSHSIG (namespace sen-stamp) over "sen-stamp v1 <owner/repo>#<N> <sha40>" by the
+# lead's key, checked against the allowed_signers file ($DREAMTEAM_STAMP_SIGNERS here: a THROWAWAY key in this test's
+# own temp dir, tests/lib/sen-stamp-key.sh). Nothing else counts.
+. "$(dirname "$0")/lib/sen-stamp-key.sh"
+sen_stamp_key "$t/sk" || bad "signed: the throwaway key could not be made"
+mkdir -p "$t/sk2"; ssh-keygen -q -t ed25519 -N '' -C other -f "$t/sk2/key" </dev/null >/dev/null 2>&1
+nopages; printf 'src/app.py\n' > "$t/files"
+printf 'sen-stamp: %s\n' "$HEAD" > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && grep -q "unsigned" <<<"$out" && ok "signed: an UNSIGNED sen-stamp at the head is refused (exit 4) and named unsigned" || bad "signed-unsigned [$rc $out]"
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 4 ] && ! merged && ok "signed: …--gated-sha too" || bad "signed-unsigned-gated [$rc $out]"
+sen_stamp o/r 7 "$HEAD" > "$t/comments"; run
+[ "$rc" = 0 ] && merged && ok "signed: a stamp signed by the allowed key at the head merges (positive control)" || bad "signed-ok [$rc $out]"
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 0 ] && merged && ok "signed: …and on --gated-sha" || bad "signed-ok-gated [$rc $out]"
+sen_stamp o/r 7 "$HEAD" "$t/sk2/key" > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "signed: a stamp signed by ANOTHER key is refused" || bad "signed-otherkey [$rc $out]"
+sen_stamp o/r 8 "$HEAD" > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "signed: a signature made for another PR number is refused" || bad "signed-otherpr [$rc $out]"
+sen_stamp o/x 7 "$HEAD" > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "signed: a signature made for another repo is refused" || bad "signed-otherrepo [$rc $out]"
+{ printf 'sen-stamp: %s\n' "$HEAD"; sen_stamp o/r 7 0000000000000000000000000000000000000000 | tail -n 1; } > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "signed: the head's line with a signature over another sha is refused" || bad "signed-othersha [$rc $out]"
+sen_stamp o/r 7 "$HEAD" | sed '2s/v1 \(.\{20\}\)./v1 \1A/' > "$t/comments"
+sen_stamp o/r 7 "$HEAD" | cmp -s - "$t/comments" && sen_stamp o/r 7 "$HEAD" | sed '2s/v1 \(.\{20\}\)./v1 \1B/' > "$t/comments"
+run; [ "$rc" = 4 ] && ! merged && ok "signed: a token with one character changed is refused" || bad "signed-tamper [$rc $out]"
+sig=$(sen_stamp_sig o/r 7 "${HEAD:0:7}"); printf 'sen-stamp: %s\nsen-stamp-sig: v1 %s\n' "${HEAD:0:7}" "$sig" > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "signed: a signed SHORT sha is refused (a signed stamp names the full head)" || bad "signed-short [$rc $out]"
+{ sen_stamp o/r 7 "$HEAD"; printf 'also: hello\n'; } > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "signed: a signed stamp with any other line in the comment is refused" || bad "signed-extra [$rc $out]"
+sen_stamp o/r 7 "$HEAD" > "$t/comments"; ASSOC=COLLABORATOR run
+[ "$rc" = 4 ] && ! merged && ok "signed: a COLLABORATOR's signed stamp is refused" || bad "signed-collab [$rc $out]"
+sen_stamp o/r 7 "$HEAD" > "$t/comments"; DREAMTEAM_STAMP_SIGNERS="$t/no-such-allowed" run
+[ "$rc" = 3 ] && ! merged && grep -q "allowed" <<<"$out" && ok "signed: an allowed_signers file that cannot be read fails closed (exit 3)" || bad "signed-nofile [$rc $out]"
+: > "$t/empty-allowed"; DREAMTEAM_STAMP_SIGNERS="$t/empty-allowed" run
+[ "$rc" = 3 ] && ! merged && ok "signed: an EMPTY allowed_signers file fails closed (exit 3)" || bad "signed-emptyfile [$rc $out]"
+grep -qE '^lead-stamp@realm namespaces="[^"]*sen-stamp[^"]*"[^ ]* ssh-ed25519 [A-Za-z0-9+/]{68}' "$(dirname "$M")/lead-stamp.allowed_signers" 2>/dev/null \
+  && ok "signed: the repo ships scripts/lead-stamp.allowed_signers with the lead key for namespace sen-stamp" || bad "signed: no scripts/lead-stamp.allowed_signers line for sen-stamp"
+
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"

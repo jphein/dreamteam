@@ -89,6 +89,7 @@ reset() {
 
 # ---- the key
 rc=$(run_ls --init); ok "--init makes the key from the lead's pane (rc $rc)" '[ "$rc" = 0 ] && [ -f "$LEAD_STAMP_KEY" ]'
+cp "$T/out" "$T/init.out"
 ok "--init key is 0600" '[ "$(stat -c %a "$LEAD_STAMP_KEY")" = 600 ]'
 ok "--init prints the allowed_signers line" 'grep -Eq "^lead-stamp@realm namespaces=\"lead-stamp,lead-ruling\",valid-after=\"[0-9]{14}Z\" ssh-ed25519 " "$T/out"'
 rc=$(run_ls --init); ok "--init refuses to replace a key (rc $rc)" '[ "$rc" = 3 ]'
@@ -209,6 +210,18 @@ echo '{"stampguard": {"mode": "bogus"}}' > "$T/bogus.json"
 ok "guard: an unknown mode enforces" '[ "$(DREAMTEAM_CONFIG="$T/bogus.json" guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 2 ]'
 ok "guard: the shipped config.json is in warn mode (rollout step 2)" '[ "$(jq -r .stampguard.mode "$ROOT/config.json")" = warn ]'
 ok "guard: an unrelated Bash call passes" '[ "$(guard Bash "$OTHER_SID" "git status")" = 0 ]'
+# Flow 9358f391 (dt#835 r1 N1, N2): the sen-stamp shape, and posts made through scripts/gh-paced.sh (the pacer that runs
+# gh for every write: the lead's own signer posts through it since dt#835)
+printf 'sen-stamp: %s\n' "$HEAD" > "$T/sen.md"
+ok "guard: a lane posting 'sen-stamp: <sha>' inline is blocked" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -f body='"'"'sen-stamp: $HEAD'"'"'")" = 2 ]'
+ok "guard: a sen-stamp file through gh pr comment --body-file is blocked" '[ "$(guard Bash "$OTHER_SID" "gh pr comment 7 --body-file $T/sen.md")" = 2 ]'
+ok "guard: the lead hand-posting a sen-stamp is blocked too (use lead-stamp --sen-stamp)" '[ "$(guard Bash "$SID" "gh api repos/o/r/issues/7/comments -F body=@$T/sen.md")" = 2 ] && grep -q "sen-stamp" "$T/gerr"'
+ok "guard: a stamp file posted through scripts/gh-paced.sh is blocked" '[ "$(guard Bash "$OTHER_SID" "scripts/gh-paced.sh api repos/o/r/issues/7/comments -F body=@$T/stamp.md")" = 2 ]'
+ok "guard: an inline stamp through ~/Projects/dreamteam/scripts/gh-paced.sh is blocked" '[ "$(guard Bash "$OTHER_SID" "~/Projects/dreamteam/scripts/gh-paced.sh api -X POST repos/o/r/issues/7/comments -f body='"'"'xreview: MERGE · gpt-x · rounds 2 · abc1234'"'"'")" = 2 ]'
+ok "guard: a sen-stamp through gh-paced.sh pr comment is blocked" '[ "$(guard Bash "$OTHER_SID" "bash scripts/gh-paced.sh pr comment 7 --body-file $T/sen.md")" = 2 ]'
+ok "guard: gh-paced.sh posting an ordinary comment passes" '[ "$(guard Bash "$OTHER_SID" "scripts/gh-paced.sh api repos/o/r/issues/7/comments -f body='"'"'an ordinary note'"'"'")" = 0 ]'
+ok "guard: gh-paced.sh reading the comments passes" '[ "$(guard Bash "$OTHER_SID" "scripts/gh-paced.sh api repos/o/r/issues/7/comments --jq .[].body")" = 0 ]'
+ok "guard: a comment that names sen-stamp mid-line passes" '[ "$(guard Bash "$OTHER_SID" "gh api repos/o/r/issues/7/comments -f body='"'"'the lead posts the sen-stamp: not me'"'"'")" = 0 ]'
 
 # ==== xreview dt#430 r1 (each note's negative cases) ====
 FAKE_PANE=spire:0.0
@@ -445,6 +458,31 @@ ok "--sen-stamp posts exactly 'sen-stamp: <head sha40>' and mails the lane once 
 stamp_re=$(sed -n "s/^STAMP_RE='\\(.*\\)'\$/\\1/p" "$ROOT/scripts/pr-merge.sh")
 got=; [ -n "$stamp_re" ] && [[ $(cat "$T/gh/posted.md") =~ $stamp_re ]] && got=${BASH_REMATCH[1]}
 ok "…and pr-merge.sh's own reader takes that line as the head" '[ -n "$stamp_re" ] && [ "$got" = "$HEAD" ]'
+# Flow 9358f391: the sen-stamp is SIGNED. Its second line is "sen-stamp-sig: v1 <token>", an SSHSIG (namespace
+# sen-stamp) by the lead's key over "sen-stamp v1 <owner/repo>#<N> <sha40>", which scripts/pr-merge.sh verifies.
+printf 'lead-stamp@realm namespaces="sen-stamp" %s %s\n' "$KT" "$KB" > "$T/allowed-ss"
+verify_ss() {   # verify_ss <message> <token>: pr-merge's check, written out independently
+  local a; a=$(printf '%s' "$2" | fold -w 70)
+  printf -- '-----BEGIN SSH SIGNATURE-----\n%s\n-----END SSH SIGNATURE-----\n' "$a" > "$T/v.sig"
+  printf '%s' "$1" | ssh-keygen -Y verify -f "$T/allowed-ss" -I lead-stamp@realm -n sen-stamp -s "$T/v.sig" >/dev/null 2>&1
+}
+reset; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+# l1 and tok are read inside the ok checks (eval)
+# shellcheck disable=SC2034
+l1=$(sed -n 1p "$T/gh/posted.md" 2>/dev/null)
+l2=$(sed -n 2p "$T/gh/posted.md" 2>/dev/null)
+# shellcheck disable=SC2034
+tok=${l2#sen-stamp-sig: v1 }
+ok "signed: --sen-stamp posts two lines, the stamp and 'sen-stamp-sig: v1 <token>' (rc $rc)" \
+  '[ "$rc" = 0 ] && [ "$l1" = "sen-stamp: $HEAD" ] && [ "$l2" != "$tok" ] && [ "$(wc -l < "$T/gh/posted.md")" -le 2 ]'
+ok "signed: the token verifies over 'sen-stamp v1 o/r#7 <head>' with the key's public half, namespace sen-stamp" 'verify_ss "sen-stamp v1 o/r#7 $HEAD" "$tok"'
+ok "signed: …and not over another PR, another sha or the lead-stamp namespace" \
+  '! verify_ss "sen-stamp v1 o/r#8 $HEAD" "$tok" && ! verify_ss "sen-stamp v1 o/r#7 ${HEAD%?}0" "$tok" && ! verify "lead-stamp" "sen-stamp v1 o/r#7 $HEAD" "$tok"'
+reset; rc=$(LEAD_STAMP_KEY="$T/key/none" run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "signed: --sen-stamp with no key is refused (rc $rc), nothing posted or mailed" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; echo '2s/v1 ..../v1 AAAA/' > "$T/gh/tamper"; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "signed: a read-back whose signature line differs is exit 4, no mail (rc $rc)" '[ "$rc" = 4 ] && [ "$(mails)" = 0 ]'
+ok "signed: --init's allowed_signers line names the sen-stamp namespace" 'grep -Eq "namespaces=\"[^\"]*sen-stamp" "$T/init.out"'
 reset; rc=$(run_ls o/r#7 --sen-stamp)
 ok "--sen-stamp with no --mail: usage (rc $rc), nothing posted" '[ "$rc" = 22 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
 reset; FAKE_PANE=other:0.0; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
