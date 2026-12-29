@@ -53,7 +53,7 @@ unset AGENT_MAIL_FROM ASK_WHO
 unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it where it means to
 # one slot, whatever host runs the suite: the gate hosts default to two (tests/test-heavy-run-capacity.sh covers slots)
 unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_LANE_CAP; export HEAVY_RUN_SLOTS=1   # a gate submitter's lane cap (cap 1 serial gates) reaches the suite through the unit; the order rows assume the default
-export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run-capacity.sh's; here the host's memory never decides
+export HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_SMALL_SLOTS=1   # the small-job memory floor is test-heavy-run-capacity.sh's; here the host's memory never decides
 export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
 export HEAVY_RUN_QPOLL=2 HEAVY_RUN_QPOLL_MIN=1   # the old 2 s look (a test seam: the 30 s floor is test-heavy-run-admit.sh's)
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
@@ -652,6 +652,91 @@ head -n 1 "$T/d17/small.log" | grep -q '^heavy-run: unit heavy-run-small-d-[0-9]
   && ok "the small unit's log: first line the class, the job small, last line its status (3)" || bad "18g log: $(cat "$T/d17/small.log")"
 head -n 1 "$T/d17/job.log" | grep -q '^heavy-run: unit heavy-run-lane_x-[0-9]*-[0-9]*\.service, class heavy, started 20' \
   && ok "a heavy unit's log: first line names class heavy" || bad "18g heavy log: $(head -n 1 "$T/d17/job.log")"
+# 18s. a second --small slot, gated by the load (Flow 5b5b26a5): with HEAVY_RUN_SMALL_SLOTS=2 (this host's default in
+# HEAVY_RUN_HOST_SMALL_SLOTS) a small job starts BESIDE a running one only while the 1-min load is under the core count; else it
+# waits for the running one. The load is a file and the cores a number here (the meter's seams): the host's own never decide.
+S2="$T/s2"; mkdir -p "$S2"; load() { echo "$1 9.99 9.99 1/999 12345" > "$S2/load"; }
+two() { env HEAVY_RUN_SMALL_SLOTS=2 HEAVY_RUN_LOADAVG="$S2/load" HEAVY_RUN_NPROC=4 HEAVY_RUN_SMALL_LOCK="$S2/lock" HEAVY_RUN_QPOLL="${QP:-1}" "$@"; }
+sj() {   # NAME [class flag]: a job in the background that says it is on (NAME.on) and runs until NAME.go
+  two bash "$S" ${2---small} --wait "${W:-60}" --who "$1" -- bash -c 'echo x >> "$0.starts"; touch "$0.on"; while [ ! -e "$0.go" ]; do sleep 0.05; done; rm -f -- "$0.on"' "$S2/$1" 2> "$S2/$1.err" &
+  BG="${BG:-} $!"
+}
+on() { local n; for n; do waitfor "[ -e '$S2/$n.on' ]" || return 1; done; }
+off() { local n; for n; do [ ! -e "$S2/$n.on" ] || return 1; done; }
+waits() { waitfor "grep -q 'waiting up to' '$S2/$1.err'"; }   # it has had its first look
+go() { local n; for n; do touch "$S2/$n.go"; done; }
+done2() { go "$@"; wait $BG 2>/dev/null; BG=""; rm -f -- "$S2"/*.on "$S2"/*.go "$S2"/*.err "$S2"/*.starts; }
+BG=""
+# (a) the load under the cores: the second starts at once, in its own slot; (c) a third never does, however low the load
+load 3.99; sj a1; on a1; sj a2
+on a2 && [ -e "$S2/a1.on" ] && ok "18s a: load under the cores: a second small job starts beside the first" || bad "18s a: $(cat "$S2/a2.err")"
+grep -q '^who=a1 .* slot=1/2 ' "$S2/lock.holder" && grep -q '^who=a2 .* slot=2/2 ' "$S2/lock.2.holder" && ok "18s a: each has its slot and its holder file" \
+  || bad "18s a holders: $(cat "$S2"/lock*.holder)"
+load 0.00; sj a3; waits a3; sleep 2.5
+off a3 && ok "18s c: a third small job waits at load 0" || bad "18s c: a third small job ran"
+go a2; on a3 && [ -e "$S2/a1.on" ] && ok "18s c: the third starts when one of the two ends" || bad "18s c: the third did not follow: $(cat "$S2/a3.err")"
+done2 a1 a2 a3
+# (b) the load at the cores: the second waits on the first; (e) the first ends: ONE waiter starts, in order, not two
+load 4.00; sj b1; on b1; sj b2; waits b2; sj b3; waits b3; sleep 2.5
+off b2 b3 && ok "18s b: load at the cores: a second small job waits" || bad "18s b: it ran beside the first"
+grep -q 'a second small job starts only while the 1-min load is under the 4 cores' "$S2/b2.err" && ok "18s b: the wait names the rule" || bad "18s b said: $(cat "$S2/b2.err")"
+go b1; on b2; sleep 2.5
+[ -e "$S2/b2.on" ] && off b3 && ok "18s e: the first ends at a high load: the oldest waiter starts, alone" || bad "18s e: b2 [$(ls "$S2" | tr '\n' ' ')]"
+load 3.50; on b3 && [ -e "$S2/b2.on" ] && ok "18s e: the load falls: the next waiter starts beside it" || bad "18s e: no second look at the load: $(cat "$S2/b3.err")"
+# the rule is about a job BESIDE another, whichever slot is free: b2 holds slot 1, b3 slot 2; slot 1 frees at a high load
+load 12.00; sj b4; waits b4; go b2; sleep 2.5
+[ -e "$S2/b3.on" ] && off b4 && ok "18s b: slot 1 free, slot 2 held, load high: still no second job" || bad "18s b: the freed first slot let a second job in"
+go b3; on b4 && ok "18s b: and it starts when none runs, at any load" || bad "18s b: alone, it did not start at a high load"
+[ "$(cat "$S2"/b?.starts | wc -l)" = 4 ] && ok "18s e: every job started once" || bad "18s e: starts $(cat "$S2"/b?.starts | wc -l), not 4"
+done2 b1 b2 b3 b4
+# a load that cannot be read is a high one
+rm -f "$S2/load"; sj c1; on c1
+two bash "$S" --small --wait 0 -- touch "$S2/ran" 2> "$S2/c2.err"; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$S2/ran" ] && ok "18s: no load to read: no second job (--wait 0 is 75)" || bad "18s unreadable: rc $rc $(cat "$S2/c2.err")"
+echo junk > "$S2/load"; two bash "$S" --small --wait 0 -- touch "$S2/ran" 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$S2/ran" ] && ok "18s: a load that is no number: no second job" || bad "18s junk: rc $rc"
+# --probe and --queue say what a new job would meet
+load 4.00; out=$(two bash "$S" --probe --small 2>&1); rc=$?
+[ $rc -eq 75 ] && [[ "$out" == "heavy-run: busy: who=c1 "*"under the 4 cores"* ]] && ok "18s: --probe --small is busy beside a job at a high load" || bad "18s probe high: rc $rc $out"
+out=$(two bash "$S" --queue --small); [[ "$out" == "heavy-run: 1 of 2 slots free (a second small job starts only while the 1-min load is under the 4 cores); held by c1 "* ]] \
+  && ok "18s: --queue --small says the free slot is shut" || bad "18s queue high: $out"
+two bash "$S" --queue --json --small | jq -e '.free == false and .slots == 2 and .free_slots == 1' > /dev/null && ok "18s: --queue --json: free is false" || bad "18s queue json high"
+load 3.99; out=$(two bash "$S" --probe --small 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$out" = "heavy-run: free (1 of 2 slots)" ] && ok "18s: --probe --small is free beside a job at a low load" || bad "18s probe low: rc $rc $out"
+two bash "$S" --queue --json --small | jq -e '.free == true' > /dev/null && ok "18s: --queue --json: free is true at a low load" || bad "18s queue json low"
+echo 'MemAvailable:    1000000 kB' > "$S2/mem"
+out=$(two HEAVY_RUN_MEM_FLOOR_MB=4096 HEAVY_RUN_MEMINFO="$S2/mem" bash "$S" --probe --small 2>&1); rc=$?
+[ $rc -eq 75 ] && [[ "$out" == *"MemAvailable 976 MB, under the small-job floor"* ]] && ok "18s: --probe --small still reads the memory floor" || bad "18s probe floor: rc $rc $out"
+done2 c1
+# a waiter kept out by the load does not look every second at the slot it may not take (one look is a python3), and still
+# notices within one 5 s slice, not one QPOLL, that the load fell
+mkdir -p "$S2/bin"; printf '#!/bin/sh\necho x >> "%s"\nexec %s "$@"\n' "$S2/looks" "$(type -P python3)" > "$S2/bin/python3"; chmod +x "$S2/bin/python3"
+load 9.00; sj d1; on d1; QP=30; PATH="$S2/bin:$PATH" sj d2; waits d2; PATH="$S2/bin:$PATH" sj d3; waits d3; : > "$S2/looks"; sleep 4
+[ "$(wc -l < "$S2/looks")" -le 2 ] && ok "18s: waiters kept out by the load do not spin on the free slot" || bad "18s: $(wc -l < "$S2/looks") looks in 4 s"
+load 1.00; t0=$SECONDS; for i in $(seq 1 100); do [ ! -e "$S2/d2.on" ] || break; sleep 0.1; done
+[ -e "$S2/d2.on" ] && [ -e "$S2/d1.on" ] && off d3 && ok "18s: the head of the line sees the load fall within a slice ($((SECONDS - t0)) s)" || bad "18s: the load fell and d2 did not start in 10 s"
+unset QP; done2 d1 d2 d3
+# (d) the other classes: heavy slots never read this gate, and the small count gives heavy and long no slot
+load 50.00; rm -f "$S2"/*.on
+HEAVY_RUN_SLOTS=2 sj h1 ""; HEAVY_RUN_SLOTS=2 sj h2 ""
+on h1 h2 && ok "18s d: two heavy slots run two heavy jobs at a high load" || bad "18s d: heavy jobs held by the small gate: $(cat "$S2/h2.err")"
+done2 h1 h2; load 0.10; sj h3 ""; on h3; sj h4 ""; waits h4; sleep 2.5
+off h4 && ok "18s d: one heavy slot stays one" || bad "18s d: a second heavy job ran"
+done2 h3 h4
+export HEAVY_RUN_LONG_LOCK="$S2/long"; sj l1 --long; on l1; sj l2 --long; waits l2; sleep 2.5
+off l2 && ok "18s d: --long keeps one slot" || bad "18s d: a second long job ran"
+done2 l1 l2; unset HEAVY_RUN_LONG_LOCK
+# the count: HEAVY_RUN_SMALL_SLOTS, else this host in HEAVY_RUN_HOST_SMALL_SLOTS (default serialhub alone), else 1; only 1 or 2
+sdef() { load 0.10; env -u HEAVY_RUN_SMALL_SLOTS -u HEAVY_RUN_HOST_SMALL_SLOTS PATH="$T/hn:$PATH" STUB_HOSTNAME="$1" HEAVY_RUN_LANE_HOSTS="$1" HEAVY_RUN_LOADAVG="$S2/load" HEAVY_RUN_NPROC=4 HEAVY_RUN_SMALL_LOCK="$S2/lock" \
+  "${@:2}" bash "$S" --queue --json --small | jq -r .slots; }
+[ "$(sdef serialhub)/$(sdef gpu0)/$(sdef gpu1)/$(sdef other)" = 2/1/1/1 ] && ok "18s: by default serialhub alone has two small slots" \
+  || bad "18s default: $(sdef serialhub)/$(sdef gpu0)/$(sdef gpu1)/$(sdef other)"
+[ "$(sdef other HEAVY_RUN_HOST_SMALL_SLOTS="x=1 other=2")/$(sdef serialhub HEAVY_RUN_HOST_SMALL_SLOTS=)" = 2/1 ] && ok "18s: the host table is read; an empty one is one slot" || bad "18s host table"
+r=""; for v in 3 0 x; do two HEAVY_RUN_SMALL_SLOTS=$v bash "$S" --small --wait 0 -- touch "$S2/ran" 2>/dev/null; r="$r $?"; done
+[ "$r" = " 22 22 22" ] && [ ! -e "$S2/ran" ] && ok "18s: 3, 0 and x are no small slot count (22)" || bad "18s bad counts:$r"
+ln -s "$T/victim2" "$S2/lock.2x"; rm -f "$S2/lock.2"; mv "$S2/lock.2x" "$S2/lock.2"; two bash "$S" --small --wait 0 -- true 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/victim2" ] && ok "18s: a symlink at the second lock is refused (22)" || bad "18s symlink: rc $rc"
+
 # 18h. a lane host that is also a gate host (HEAVY_RUN_LANE_HOSTS, default "serialhub"; 2026-12-21): --small runs there,
 # a perturb or mutant job included, under the same priority and small lock; a gate-only host still refuses (22); a heavy
 # perturb job there is still barred; an empty lane list restores the refusal; a lane host off the gate list is as before.
