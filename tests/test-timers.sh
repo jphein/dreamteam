@@ -67,6 +67,20 @@ for pair in briefing audit nightly; do
   fi
 done
 
+echo "── the audit runs the suite: its TMPDIR is on disk under the home, not the /tmp tmpfs ──"
+# 2026-12-27 04:10: dreamteam-audit.service set no TMPDIR, so tests/run.sh's mktemp -d landed in /tmp (a tmpfs without
+# noswap on the fleet host) and srv-wt-stale refused its checks dir there, as designed: 3/152 suites red with no fault
+# in the code (Flow b948ed04). The unit names a TMPDIR under the home and makes it before the suite runs.
+AS="$SD/dreamteam-audit.service"
+atd=$(sed -n 's/^Environment=TMPDIR=//p' "$AS" | tail -n 1)
+case "$atd" in
+  %h/?*) pass "audit.service sets TMPDIR under the home ($atd)" ;;
+  *) fail "audit.service sets no TMPDIR under the home (got '$atd'): run.sh's temp dirs land on /tmp" ;;
+esac
+[ -n "$atd" ] && grep -qxF "ExecStartPre=/usr/bin/mkdir -p -m 700 $atd" "$AS" \
+  && pass "audit.service makes its TMPDIR (mode 700) before the suite runs" \
+  || fail "audit.service does not make its TMPDIR ('$atd') before ExecStart"
+
 echo "── retire-pilot (timers-ctl.sh): the 02:11 pilot must not stay armed on ANY host ──"
 # katana kept dreamteam-nightly.timer enabled until 2026-11-17: install retired it only where install ran, and its
 # file test ([ -e ]) is false for a dangling link while systemd still has the unit enabled. retire-pilot asks systemd.
