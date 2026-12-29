@@ -674,5 +674,118 @@ pruned "$W/.pruning-proj-0123456789ab.home" && [ ! -e "$(cw .pruning-proj-012345
 [ -f "$(cw .pruning-held-0123456789ab.home)" ] && ok || bad "r2 #3 control: a record whose directory exists was removed"
 kept_as "$W/.pruning-held-0123456789ab" "untracked"
 
+# ── #250 C: an agent worktree whose only ignored files are regenerable caches does not keep its clone ────────────
+# (measured 12-25: 5 of the 17 clones rule 5b kept held only __pycache__/.pytest_cache/.ruff_cache/.hypothesis/.venv)
+W=2026-10-09; cw() { echo "$B/$W/$1"; }
+IGN=$'__pycache__/\n.pytest_cache/\n.ruff_cache/\n.mypy_cache/\n.hypothesis/\n.venv/\nnode_modules/\nnotes/\n.venv-notes/'
+mkwt wtcache -b fix/cc .claude/worktrees/wf_cc; wtcommit wtcache .claude/worktrees/wf_cc fix/cc .gitignore "$IGN"
+d="$(cw wtcache)/.claude/worktrees/wf_cc"
+#   each cache laid out as its tool writes it (#762 r1 row 2 reads the top of each one)
+mkdir -p "$d/__pycache__" "$d/pkg/sub/__pycache__" "$d/.pytest_cache/v/cache" "$d/.ruff_cache/0.6.9" "$d/.mypy_cache/3.12" \
+  "$d/.hypothesis/examples/ab" "$d/.venv/bin" "$d/.venv/lib/python3.12/site-packages/p/__pycache__" "$d/node_modules/x" "$d/node_modules/.bin"
+for f in __pycache__/a.pyc pkg/sub/__pycache__/b.pyc .pytest_cache/v/cache/lastfailed .pytest_cache/README.md .pytest_cache/CACHEDIR.TAG \
+  .ruff_cache/0.6.9/123 .ruff_cache/CACHEDIR.TAG .mypy_cache/3.12/m.json .mypy_cache/CACHEDIR.TAG .hypothesis/examples/ab/cd \
+  .venv/pyvenv.cfg .venv/bin/g .venv/lib/python3.12/site-packages/p/__init__.py .venv/lib/python3.12/site-packages/p/__pycache__/i.pyc \
+  node_modules/x/package.json node_modules/x/index.js node_modules/.package-lock.json; do echo c > "$d/$f"; done
+ln -s lib "$d/.venv/lib64"; ln -s ../x/index.js "$d/node_modules/.bin/x"
+#   the same caches plus one ignored notes file: that note may be the only copy, so the clone stays
+mkwt wtcachenote -b fix/cn .claude/worktrees/wf_cn; wtcommit wtcachenote .claude/worktrees/wf_cn fix/cn .gitignore "$IGN"
+d="$(cw wtcachenote)/.claude/worktrees/wf_cn"; mkdir -p "$d/__pycache__" "$d/notes"; echo c > "$d/__pycache__/a.pyc"; echo draft > "$d/notes/n.txt"
+#   a directory whose name only CONTAINS a cache name (`.venv-notes`) is not a cache
+mkwt wtcachelike -b fix/cl .claude/worktrees/wf_cl; wtcommit wtcachelike .claude/worktrees/wf_cl fix/cl .gitignore "$IGN"
+d="$(cw wtcachelike)/.claude/worktrees/wf_cl"; mkdir -p "$d/.venv-notes"; echo draft > "$d/.venv-notes/n.txt"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 C run: rc $rc $(head -3 "$T/out/err")"
+goes $W/wtcache
+kept_as $W/wtcachenote "ignored"
+kept_as $W/wtcachelike "ignored"
+
+# ── #762 r1 rows: a cache counts only as a DIRECTORY that holds nothing but its tool's own output ────────────────────
+W=2026-10-10; cw() { echo "$B/$W/$1"; }
+IGN2=$'__pycache__/\n.venv\nnode_modules'      # no trailing "/": these patterns match a FILE of that name too
+#   row 1: an ignored regular FILE named like a cache is somebody's file: the clone stays
+mkwt wtcfile -b fix/cf .claude/worktrees/wf_cf; wtcommit wtcfile .claude/worktrees/wf_cf fix/cf .gitignore "$IGN2"
+d="$(cw wtcfile)/.claude/worktrees/wf_cf"; mkdir -p "$d/__pycache__"; echo c > "$d/__pycache__/a.pyc"; echo "my only notes" > "$d/.venv"
+mkwt wtcfilenm -b fix/cm .claude/worktrees/wf_cm; wtcommit wtcfilenm .claude/worktrees/wf_cm fix/cm .gitignore "$IGN2"
+d="$(cw wtcfilenm)/.claude/worktrees/wf_cm"; echo "my only notes" > "$d/node_modules"
+#   row 2: a hand-made file at the top of a venv: the clone stays
+mkvenv() { mkdir -p "$1/.venv/bin" "$1/.venv/lib"; echo c > "$1/.venv/pyvenv.cfg"; echo c > "$1/.venv/bin/python"; }
+mkwt wtvnote -b fix/vn .claude/worktrees/wf_vn; wtcommit wtvnote .claude/worktrees/wf_vn fix/vn .gitignore "$IGN2"
+d="$(cw wtvnote)/.claude/worktrees/wf_vn"; mkvenv "$d"; echo "my only notes" > "$d/.venv/NOTES.md"
+#   row 2: a repository with a commit no remote holds, checked out under .venv/src (pip install -e): the clone stays
+mkwt wtvgit -b fix/vg .claude/worktrees/wf_vg; wtcommit wtvgit .claude/worktrees/wf_vg fix/vg .gitignore "$IGN2"
+d="$(cw wtvgit)/.claude/worktrees/wf_vg"; mkvenv "$d"; git init -q "$d/.venv/src/pkg"
+echo w > "$d/.venv/src/pkg/w.py"; git -C "$d/.venv/src/pkg" add w.py; git -C "$d/.venv/src/pkg" commit -q -m unpushed
+#   row 2: a .git FILE deep in node_modules (a linked checkout): the clone stays
+mkwt wtnmgit -b fix/ng .claude/worktrees/wf_ng; wtcommit wtnmgit .claude/worktrees/wf_ng fix/ng .gitignore "$IGN2"
+d="$(cw wtnmgit)/.claude/worktrees/wf_ng"; mkdir -p "$d/node_modules/x/lib"; echo c > "$d/node_modules/x/package.json"
+echo "gitdir: /elsewhere/.git/worktrees/x" > "$d/node_modules/x/lib/.git"
+#   control: the same venv with nothing of anyone's in it goes, also under patterns without the "/"
+mkwt wtvok -b fix/vo .claude/worktrees/wf_vo; wtcommit wtvok .claude/worktrees/wf_vo fix/vo .gitignore "$IGN2"
+d="$(cw wtvok)/.claude/worktrees/wf_vo"; mkvenv "$d"; mkdir -p "$d/__pycache__"; echo c > "$d/__pycache__/a.pyc"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r1 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtcfile "ignored files (in a worktree they may be the only copy"   # rule 5b itself, not a later layer (r2 row 1)
+kept_as $W/wtcfilenm "ignored files (in a worktree they may be the only copy"   # rule 5b itself, not a later layer (r2 row 1)
+kept_as $W/wtvnote "a cache directory holding"
+kept_as $W/wtvgit "a git repository inside a cache directory"
+kept_as $W/wtnmgit "a git repository inside a cache directory"
+[ -f "$(cw wtcfile)/.claude/worktrees/wf_cf/.venv" ] && [ -d "$(cw wtvgit)/.claude/worktrees/wf_vg/.venv/src/pkg/.git" ] \
+  && ok || bad "#762 r1: a kept clone lost its file"
+goes $W/wtvok
+
+# ── #762 r2 rows: what a cache's top holds ─────────────────────────────────────────────────────────────────────────
+W=2026-10-11; cw() { echo "$B/$W/$1"; }
+#   row 2: a .venv with bin/ and lib/ but no pyvenv.cfg is not a venv its tool made: the clone stays
+mkwt wtvnocfg -b fix/vc .claude/worktrees/wf_vc; wtcommit wtvnocfg .claude/worktrees/wf_vc fix/vc .gitignore "$IGN2"
+d="$(cw wtvnocfg)/.claude/worktrees/wf_vc"; mkdir -p "$d/.venv/bin" "$d/.venv/lib"; echo c > "$d/.venv/bin/python"
+#   row 3: a hand-written package dir in node_modules (no package.json), in a scope dir, or a note in .venv/lib may be
+#   the only copy of an edit (before patch-package or a fork): the clone stays
+mkwt wtnmhand -b fix/nh .claude/worktrees/wf_nh; wtcommit wtnmhand .claude/worktrees/wf_nh fix/nh .gitignore "$IGN2"
+d="$(cw wtnmhand)/.claude/worktrees/wf_nh"; mkdir -p "$d/node_modules/mylib"; echo "my only edit" > "$d/node_modules/mylib/index.js"
+mkwt wtnmscope -b fix/ns .claude/worktrees/wf_ns; wtcommit wtnmscope .claude/worktrees/wf_ns fix/ns .gitignore "$IGN2"
+d="$(cw wtnmscope)/.claude/worktrees/wf_ns"; mkdir -p "$d/node_modules/@sc/p" "$d/node_modules/@sc/hand"
+echo c > "$d/node_modules/@sc/p/package.json"; echo "my only edit" > "$d/node_modules/@sc/hand/index.js"
+mkwt wtvlibnote -b fix/vl .claude/worktrees/wf_vl; wtcommit wtvlibnote .claude/worktrees/wf_vl fix/vl .gitignore "$IGN2"
+d="$(cw wtvlibnote)/.claude/worktrees/wf_vl"; mkvenv "$d"; echo "my only notes" > "$d/.venv/lib/NOTES.md"
+#   control: node_modules as npm and pnpm write it (package dirs, a scope, .bin, .pnpm, .cache) and a venv's lib go
+mkwt wtnmok -b fix/no .claude/worktrees/wf_no; wtcommit wtnmok .claude/worktrees/wf_no fix/no .gitignore "$IGN2"
+d="$(cw wtnmok)/.claude/worktrees/wf_no"; mkdir -p "$d/node_modules/x" "$d/node_modules/@sc/p" "$d/node_modules/.bin" \
+  "$d/node_modules/.pnpm/y@1.0.0/node_modules/y" "$d/node_modules/.cache/t"; mkvenv "$d"; mkdir -p "$d/.venv/lib/python3.12/site-packages"
+for f in x/package.json @sc/p/package.json .pnpm/y@1.0.0/node_modules/y/package.json .cache/t/c .package-lock.json; do echo c > "$d/node_modules/$f"; done
+echo c > "$d/.venv/lib/python3.12/site-packages/m.py"; ln -s ../x/index.js "$d/node_modules/.bin/x"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r2 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtvnocfg "a .venv without pyvenv.cfg"
+kept_as $W/wtnmhand "a cache directory holding"
+kept_as $W/wtnmscope "a cache directory holding"
+kept_as $W/wtvlibnote "a cache directory holding"
+[ -f "$(cw wtnmhand)/.claude/worktrees/wf_nh/node_modules/mylib/index.js" ] && ok || bad "#762 r2: a kept clone lost its file"
+goes $W/wtnmok
+
+# ── #762 r4 rows: the second level's own names, pinned ─────────────────────────────────────────────────────────────
+W=2026-10-12; cw() { echo "$B/$W/$1"; }
+#   row 2: a hand-made DIRECTORY in .venv/lib (not an interpreter's) and a hand-made dot dir in node_modules (not .bin,
+#   .pnpm or .cache) may each be the only copy of somebody's work: the clone stays
+mkwt wtvlibdir -b fix/vd .claude/worktrees/wf_vd; wtcommit wtvlibdir .claude/worktrees/wf_vd fix/vd .gitignore "$IGN2"
+d="$(cw wtvlibdir)/.claude/worktrees/wf_vd"; mkvenv "$d"; mkdir -p "$d/.venv/lib/mywork"; echo "my only notes" > "$d/.venv/lib/mywork/x"
+mkwt wtnmdot -b fix/nd .claude/worktrees/wf_nd; wtcommit wtnmdot .claude/worktrees/wf_nd fix/nd .gitignore "$IGN2"
+d="$(cw wtnmdot)/.claude/worktrees/wf_nd"; mkdir -p "$d/node_modules/.hand"; echo "my only edit" > "$d/node_modules/.hand/x"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r4 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtvlibdir "a cache directory holding"
+kept_as $W/wtnmdot "a cache directory holding"
+[ -f "$(cw wtvlibdir)/.claude/worktrees/wf_vd/.venv/lib/mywork/x" ] && [ -f "$(cw wtnmdot)/.claude/worktrees/wf_nd/node_modules/.hand/x" ] \
+  && ok || bad "#762 r4: a kept clone lost its file"
+#   row 3: a free-threaded venv's lib dir (python3.13t, as `python3.13t -m venv` writes it) is an interpreter's: the
+#   clone goes like any other venv's
+W=2026-10-13; cw() { echo "$B/$W/$1"; }
+mkwt wtvlibt -b fix/vt .claude/worktrees/wf_vt; wtcommit wtvlibt .claude/worktrees/wf_vt fix/vt .gitignore "$IGN2"
+d="$(cw wtvlibt)/.claude/worktrees/wf_vt"; mkvenv "$d"; mkdir -p "$d/.venv/lib/python3.13t/site-packages"
+echo c > "$d/.venv/lib/python3.13t/site-packages/m.py"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r4 row 3 run: rc $rc $(head -3 "$T/out/err")"
+goes $W/wtvlibt
+
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]

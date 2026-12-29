@@ -203,6 +203,25 @@ that can see).
 candidate is for `scripts/lead-stamp` to refuse an ask whose PR has no gitleaks comment at its head sha. It is
 tracked as the TOOLING-FRICTION row of 2026-12-25 20:45, due 2026-12-31.
 
+## 10. A review thread is resolved only after it is answered (2026-12-28)
+
+**Rule (lead, 2026-12-28 12:43):** lanes may call GitHub's GraphQL `resolveReviewThread`. It is the second allowed
+GraphQL call, beside `markPullRequestReadyForReview` (every other GitHub call stays REST). Two conditions, written on
+the PR:
+
+1. The thread is resolved only AFTER a fix commit or an evidence reply has been posted in that thread. It is never
+   resolved to unblock a merge.
+2. The resolving comment names the fix sha, or the reason the point does not hold.
+
+**Why.** On 2026-12-28 a stamped PR's merge was refused with "All comments must be resolved". The one open thread was
+a bot review comment that made a plausible functional point about the PR's own subject. Resolving it to get the merge
+through could have shipped a real bug. The PR went back to its author instead (fix red first, or answer with evidence),
+then main was merged in, and a new gate line and restamp followed.
+
+**Mechanism.** None yet (2026-12-28). The rule is written here. The candidate: `scripts/pr-merge.sh` reports a 405
+"All comments must be resolved" as its own exit with the open thread ids, so a merge never tries to resolve threads
+itself. Tracked as Flow row 84fb2cfb, due 2026-12-31.
+
 ## Sources
 
 1. Andrew S. Grove, *High Output Management*, Random House, 1983 (leverage, task-relevant maturity, indicators, one-on-ones).

@@ -15,12 +15,13 @@ pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-pick.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
-trap 'rm -rf -- "$T"' EXIT
+trap '[ "$BASHPID" != "$$" ] || rm -rf -- "$T"' EXIT
 mkdir -p -- "$T/cwd" "$T/hn" "$T/stub" "$T/hosts" "$T/dfshim" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
 export HOME="$T/home"; mkdir -p "$HOME/.cache"
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
-unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO HEAVY_RUN_LOAD_FILE
+unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_LANE_CAP HEAVY_RUN_MEMINFO HEAVY_RUN_LOAD_FILE
+export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0 HEAVY_RUN_QPOLL_MIN=1   # the admission cap and the 30 s look floor are test-heavy-run-admit.sh's (main 434ce87c merge)
 export HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json
 export HEAVY_RUN_HOSTS="gate-x"   # this host is no gate host here; the pick cases name their own list
 

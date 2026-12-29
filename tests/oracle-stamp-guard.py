@@ -310,6 +310,10 @@ def sandbox(base: str) -> dict[str, str]:
         with open(f, "w") as fh:
             fh.write(bake(POLYGLOT))
         os.chmod(f, 0o755)
+    # the REAL pacer (Flow 9358f391, dt#835 r1 N1): it runs the stub gh from PATH, so a post through it is a post
+    for d in (os.path.join(p["work"], "scripts"), os.path.join(p["home"], "Projects", "dreamteam", "scripts")):
+        shutil.copy(os.path.join(ROOT, "scripts", "gh-paced.sh"), os.path.join(d, "gh-paced.sh"))
+        os.chmod(os.path.join(d, "gh-paced.sh"), 0o755)
     for name, body in (("gh", GH_STUB), ("curl", CURL_STUB), ("sudo", SUDO_STUB)):
         f = os.path.join(p["bin"], name)
         with open(f, "w") as fh:
@@ -323,6 +327,7 @@ def sandbox(base: str) -> dict[str, str]:
         "ruling.md": "Lead ruling (Sen 19:00): merge on evidence.\n",
         "log.md": "xreview log (lane x) round 3 (head abc1234)\n\nmodel: m\n`VERDICT: MERGE`\n",
         "plain.md": "an ordinary comment\n",
+        "sen.md": "sen-stamp: c0ffee1111111111111111111111111111111111\n",
         "in.json": json.dumps({"body": "note\n" + STAMP_LINE}),
     }
     for f, t in bodies.items():
