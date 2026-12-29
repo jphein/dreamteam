@@ -116,6 +116,21 @@
 #   whose cgroup is frozen (cgroup.freeze 1 on its cgroup or one above it, read under HEAVY_RUN_CGROOT; Sen 05:44
 #   2026-12-25: three frozen head waiters stalled a gate host's heavy class with two slots free). A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
+# - SHARD (Flow a923bd22, Sen 2026-12-27 03:59 (c): push-target-guard's ~301 mutants at ~64 s each are ~5.4 h, far past
+#   the 900 s --small cap): --shard I/N (1 <= I <= N <= 999, no leading zero) sets HEAVY_RUN_SHARD=I/N for the job,
+#   which takes its K-th mutant when (K-1) % N + 1 == I (scripts/lib/heavy-run-shard.sh), so N --small tickets
+#   1/N .. N/N run every mutant exactly once. Only on the mutant path: the job must be a perturbation (as the PERTURB
+#   BAR reads it) AND a CMD word or a non-comment line of its job script must name HEAVY_RUN_SHARD or
+#   heavy_run_shard_take; a job that ignored it would run every mutant in each ticket. A bad spec, a second --shard,
+#   or --shard with --probe, --queue or --failed: 22, CMD not run. HEAVY_RUN_SHARD is never taken from the caller's
+#   environment. --detach, --host and the attached cap pass --shard on; the PERTURB BAR still applies.
+#   RECORDS (#793 Oracle r1, comment 8129669618): a sharded run names its shard in every record it writes: the job
+#   record and the queue ticket (` shard=I/N` after class=), the holder line (the same), the --detach line, and a
+#   detached unit's start line (`class C, shard I/N, started`) and a `heavy-run: shard I/N exit R` line just before its
+#   last line, which stays `heavy-run: exit R at <time>`. A SET IS GREEN only when each of 1/N .. N/N has its own exit
+#   0 at one head: no tool joins the tickets, so a ticket that ended 75 (never got a slot) or was never submitted is a
+#   missing shard, not a green one; count the shard exit lines. Size --wait for the queue: tickets submitted together
+#   run one at a time in the small slot (up to 900 s each), so the last of N waits up to about N x 900 s.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
 #   when a CMD word's last path part names perturb or mutant, or the job script CMD runs (its program, or an
@@ -302,7 +317,7 @@
 # that fails, is said on stderr and never changes the run's exit status.
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]" >&2; exit 22; }
 clean() { local LC_ALL=C c=${1-}; c=${c//[![:print:]]/?}; printf '%s' "${c:0:${2:-200}}"; }   # bytes: every unprintable one is ?, then at most $2; builtins only (the wait loop calls it)
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -325,6 +340,7 @@ WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never fr
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 NEXT=""; NEXTSET=0; REASON=""; REASONSET=0; LEADCHK=""   # --next (THE LEAD'S NEXT MARK)
+SHARD=""; SHARDSET=0; SHW=""; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
 while [ $# -gt 0 ]; do
   case "$1" in
     --expect-artifact) [ $# -ge 2 ] && [ -n "$2" ] || usage; ARTS+=("$2"); shift 2 ;;
@@ -344,10 +360,15 @@ while [ $# -gt 0 ]; do
     --failed) [ $# -ge 2 ] && [ -n "$2" ] || usage; FAILED=$2; shift 2 ;;
     --small|--long) [ "$CLASS" = heavy ] || [ "$CLASS" = "${1#--}" ] || { echo "heavy-run: --small and --long are two classes; give one" >&2; exit 22; }; CLASS=${1#--}; shift ;;
     --min-free-gb) [ $# -ge 2 ] || usage; MINFREE=$2; MINFREESET=1; shift 2 ;;
+    --shard) [ $# -ge 2 ] || usage; [ "$SHARDSET" = 0 ] || { echo "heavy-run: --shard given twice; give one I/N" >&2; exit 22; }
+      SHARD=$2; SHARDSET=1; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
+if [ "$SHARDSET" = 1 ] && { [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || [ -n "$FAILED" ]; }; then   # see SHARD in the header
+  echo "heavy-run: --shard runs a job; it does not go with --probe, --queue or --failed" >&2; exit 22
+fi
 # the failing lines of a run's part of a log: bash suites' "FAIL: …", pytest's short summary "FAILED …" (run.sh's own
 # "FAILED: k/n suites" is a tally, not a test: the colon, not a space, follows FAILED there)
 # -a: a NUL or other binary byte in a job's output never turns the capture into a "binary file" (#633 xreview r2 #2)
@@ -645,6 +666,22 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
     echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
   fi
 fi
+readsshard() {   # a CMD word, or a non-comment line of the job script CMD runs, names HEAVY_RUN_SHARD or heavy_run_shard_take
+  local a script hits
+  for a in "$@"; do [[ $a == *HEAVY_RUN_SHARD* || $a == *heavy_run_shard_take* ]] && return 0; done
+  script=$(jobscript "$@") || return 1
+  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -cE 'HEAVY_RUN_SHARD|heavy_run_shard_take')
+  [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
+}
+if [ "$SHARDSET" = 1 ]; then   # the mutant path only (see SHARD in the header)
+  re='^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$'
+  if ! [[ "$SHARD" =~ $re ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+    echo "heavy-run: --shard takes I/N with 1 <= I <= N <= 999, no leading zero (got '$(clean "$SHARD" 40)'); CMD not run" >&2; exit 22
+  fi
+  perturbish "$@" || { echo "heavy-run: --shard is for a perturbation or mutant run (a CMD word or its job script names perturb or mutant); CMD not run" >&2; exit 22; }
+  readsshard "$@" || { echo "heavy-run: --shard $(clean "$SHARD" 40): the job never reads HEAVY_RUN_SHARD (nor calls heavy_run_shard_take, scripts/lib/heavy-run-shard.sh), so each ticket would run every mutant; CMD not run" >&2; exit 22; }
+  export HEAVY_RUN_SHARD="$SHARD"; SHW=" shard=$SHARD"   # every record names the shard (see SHARD)
+fi
 
 # --summary (see SUMMARY in the header): this same run again, its every line captured to a file of its own, then that
 # capture appended to LOG as one block (summary_log) and one line here (#633 xreview r1: the counts come from this run's
@@ -738,6 +775,7 @@ if [ "$NEXTSET" = 1 ]; then
 fi
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
 again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
+  [ "$SHARDSET" = 0 ] || AGAIN+=(--shard "$SHARD")
   local a; for a in "${ARTS[@]}"; do AGAIN+=(--expect-artifact "$a"); done; }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
@@ -749,11 +787,11 @@ if [ -n "$DETACH" ]; then
   envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
   "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
     -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
-    bash -c 'echo "heavy-run: unit $1, class $2, started $(date +%Y-%m-%dT%H:%M:%S%z)"; shift 2; bash "$@"; echo "heavy-run: exit $? at $(date +%Y-%m-%dT%H:%M:%S%z)"' \
-    heavy-run "$unit.service" "$CLASS" "$(readlink -f -- "$0")" "${AGAIN[@]}" -- "$@" < /dev/null
+    bash -c 'echo "heavy-run: unit $1, class $2${3:+, shard $3}, started $(date +%Y-%m-%dT%H:%M:%S%z)"; s=$3; shift 3; bash "$@"; r=$?; [ -z "$s" ] || echo "heavy-run: shard $s exit $r"; echo "heavy-run: exit $r at $(date +%Y-%m-%dT%H:%M:%S%z)"' \
+    heavy-run "$unit.service" "$CLASS" "$SHARD" "$(readlink -f -- "$0")" "${AGAIN[@]}" -- "$@" < /dev/null
   r=$?
   [ "$r" = 0 ] || { echo "heavy-run: systemd-run could not start the job (rc $r); CMD not run" >&2; exit 75; }
-  echo "heavy-run: detached as $unit.service, class $CLASS; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
+  echo "heavy-run: detached as $unit.service, class $CLASS${SHW}; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
   exit 0
 fi
 if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
@@ -806,6 +844,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   done
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
+  [ "$SHARDSET" = 0 ] || run="$run --shard $(q "$SHARD")"   # ssh carries no environment (see SHARD)
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
@@ -1150,6 +1189,10 @@ frozen() {
 # place: its ticket is not touched, so when memory returns or it is thawed it counts again where it was.
 scan() {
   local f b p st i l c k=0 nt=0 hp=() tk=() older=() lines=() mk
+  # "before" is BYTE order whatever the caller's locale (Flow 4b609ff6, Oracle R2): a tie on the 20 digits falls to
+  # .pid.start, and en_US.UTF-8 collation skips the dots, so two waiters in different locales could each count the other
+  # ahead and leave a free slot idle until a deadline. The local LC_ALL is restored on return; CMD never sees it.
+  local LC_ALL=C
   AHEAD=0; MEMW=""; HOLDL=()
   mk=$(markname) || mk=""   # the lead's next mark (see the header): it counts none ahead of it, and every other waiter counts it
   for ((i = 1; i <= SLOTS; i++)); do f=$LOCK; [ "$i" = 1 ] || f="$LOCK.$i"; hp+=("$f.holder"); done
@@ -1242,7 +1285,9 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
   free=0; [ "$nf" = 0 ] || free=1
   qw=(); qc=(); qs=(); qm=(); qn=()
   mk=$(markname) || mk=""; mr=""; [ -z "$mk" ] || mr=$(markfield reason)   # the lead's next mark: listed first (see the header)
-  for f in "$QDIR"/*; do
+  qfiles() { local LC_ALL=C; QF=("$QDIR"/*); }   # arrival order is byte order, as in scan(), whatever the locale
+  qfiles
+  for f in "${QF[@]}"; do
     b=${f##*/}
     [[ "$b" =~ ^([0-9]{20})\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     alive "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || continue
@@ -1315,11 +1360,19 @@ QLK="$QDIR.lock"
 if [ -L "$QLK" ] || { [ -e "$QLK" ] && [ ! -f "$QLK" ]; }; then echo "heavy-run: $QLK is not a regular file; refusing to lock through it" >&2; exit 22; fi
 exec {QFD}>>"$QLK" || { echo "heavy-run: cannot open $QLK" >&2; exit 22; }
 flock -w 10 "$QFD" || { echo "heavy-run: the queue lock ($QLK) stayed held for 10 s; CMD not run" >&2; exit 75; }
-ns=$(date +%s%N); [[ "$ns" =~ ^[0-9]{1,20}$ ]] || ns="$(date +%s)000000000"
+# The arrival (Flow 4b609ff6): EPOCHREALTIME first (bash 5, no fork, so it cannot fail under load; its decimal mark follows
+# the locale, so only its digits are kept), in ns; else date +%s%N. A run whose sub-second is unknown is named at the END of
+# its second (it used to be the start, so it went ahead of every run that arrived earlier in that second), and one with no
+# clock at all at the end of the line. bash 5's EPOCHREALTIME has 6 decimals, so 16 digits (17 after 2286); any other
+# length is not taken (an 8-digit value used to become a name that sorted ahead of everyone).
+ns=${EPOCHREALTIME:-}; ns=${ns//[!0-9]/}; if [ ${#ns} -ge 16 ] && [ ${#ns} -le 17 ]; then ns="${ns}000"; else ns=$(date +%s%N); fi
+if ! [[ "$ns" =~ ^[0-9]{1,19}$ ]]; then
+  ns=$(date +%s); if [[ "$ns" =~ ^[0-9]{1,10}$ ]]; then ns="${ns}999999999"; else ns=9223372036854775807; fi
+fi
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
 SUBMITTED=$(date +%Y-%m-%dT%H:%M:%S%z)   # the queue entry: the holder line's submitted=, beside start= (the slot taken)
-TLINE="who=$(clean "$WHO" 64) class=$CLASS since=$SUBMITTED"
+TLINE="who=$(clean "$WHO" 64) class=$CLASS${SHW} since=$SUBMITTED"
 printf '%s\n' "$TLINE" > "$QDIR/$ME" \
   || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
 flock -u "$QFD"
@@ -1343,7 +1396,7 @@ holder_who() {   # the who= of the first slot holder whose pid still runs, else 
 }
 jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never changes the exit status
   local ln d e=$1 w=$2 r=$3; shift 3; d=$(dirname -- "$JOBLOG")
-  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
+  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS${SHW} queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
   if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ] && [ ! -f "$JOBLOG" ]; }; then
     echo "heavy-run: $(clean "$JOBLOG" 160) is not a regular file; job not recorded" >&2; return 0; fi
   { mkdir -p -- "$d" && printf '%s\n' "$ln" >> "$JOBLOG"; } 2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2
@@ -1353,9 +1406,17 @@ jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
 # The deadline in microseconds (xreview r3 of 571, finding 1): integer SECONDS rounds, so a check "before the deadline"
 # could pass most of a second after it. EPOCHREALTIME (bash 5; its decimal mark follows the locale, so only its digits
-# are kept); without it, date +%s%N.
-now_us() { local t=${EPOCHREALTIME:-}; t=${t//[!0-9]/}; [ ${#t} -ge 7 ] || t=$(( $(date +%s%N) / 1000 )); printf '%s' "$((10#$t))"; }
-left_us() { printf '%s' "$(( dl_us - $(now_us) ))"; }        # microseconds to the deadline (0 or less: past it)
+# are kept; 16 or 17 digits, as the arrival); without it, date +%s%N; a date with no %N, date +%s (whole seconds: the
+# wait can run up to a second long). With no clock at all now_us fails, left_us says 0 (the deadline has passed), and
+# the run leaves with 75, CMD not run (a date with no %N used to end that way too, through an arithmetic error).
+now_us() { local t=${EPOCHREALTIME:-}; t=${t//[!0-9]/}
+  if [ ${#t} -lt 16 ] || [ ${#t} -gt 17 ]; then
+    t=$(date +%s%N 2>/dev/null)
+    if [[ "$t" =~ ^[0-9]{10,19}$ ]]; then t=$((10#$t / 1000))
+    else t=$(date +%s 2>/dev/null); [[ "$t" =~ ^[0-9]{1,11}$ ]] || return 1; t="${t}000000"; fi
+  fi
+  printf '%s' "$((10#$t))"; }
+left_us() { local n; n=$(now_us) || { printf 0; return 0; }; printf '%s' "$(( dl_us - n ))"; }   # microseconds to the deadline (0 or less: past it; no clock: 0)
 before_dl() { [ "$(left_us)" -gt 0 ]; }
 nap() {   # sleep until the next look: QPOLL seconds at most; it REQUESTS at most the time left (fractional), so it can
   # return a little after the deadline (scheduling); the deadline is a wall clock (EPOCHREALTIME), not a monotonic one
@@ -1410,7 +1471,7 @@ lane_claim() {   # holding slot $SLOT on fd 9: 0 = ours (our holder file is writ
   lr2=$(lane_running)
   if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u "$lf"; exec {lf}>&-; return 1; fi
   HOLDER="$(slotlock "$SLOT").holder"; tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
-  printf '%s\n' "who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok slot=$SLOT/$SLOTS cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)" > "$HOLDER.$$" \
+  printf '%s\n' "who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS${SHW} $tok slot=$SLOT/$SLOTS cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)" > "$HOLDER.$$" \
     && mv -f -- "$HOLDER.$$" "$HOLDER" || { flock -u "$lf"; exec {lf}>&-; return 1; }
   trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
   flock -u "$lf"; exec {lf}>&-
@@ -1615,7 +1676,7 @@ if [ "$SWARN" != 0 ] && ! { [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSI
 fi
 [ "$SWARN" = 0 ] || capw=" long-after=$(date -d "+$SWARN seconds" +%H:%M)"
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
-line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS $tok submitted=$SUBMITTED slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
+line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS${SHW} $tok submitted=$SUBMITTED slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
 trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
