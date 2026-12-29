@@ -2,7 +2,10 @@
 STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE"
 # One combined watch: plan-chat (JP), Squire's dispatch/pane, agent-mail inbox. Lines prefixed by source.
 seen=$STATE/squire-seen.txt; touch "$seen"
-command -v python3 >/dev/null 2>&1 || { echo "[watch] python3 is missing: sen-watch cannot write its lines; not started"; exit 1; }
+command -v python3 >/dev/null 2>&1 || { m="[watch] python3 is missing: sen-watch cannot write its lines; not started"; echo "$m"
+  # the event log (see lineout) keeps this line too: lineout needs python3, so it is appended here, stamped, 0600
+  d="${SEN_WATCH_EVENTLOG_DIR:-$STATE/events}"
+  { mkdir -p -m 700 "$d" && ( umask 077; printf '%s %s\n' "$(date +%H:%M:%S)" "$m" >> "$d/$(date +%Y-%m-%d).log" ); } 2>/dev/null; exit 1; }
 # LINE-ATOMIC OUTPUT (friction row 372, 12-12: a sweep line reached the Monitor as 7 bytes "[sweep]" with no newline).
 # Every background writer below shares this script's ONE stdout pipe. POSIX keeps a write of at most PIPE_BUF (4096)
 # bytes whole on a pipe, and nothing longer: two writers' long lines interleave, and a writer that issues the prefix
@@ -14,30 +17,59 @@ lineout() {
   # Prefix in $LINEOUT_P; the cap LINEOUT_MAX is clamped to 5..4095 so a line and its newline are at most PIPE_BUF (4096,
   # Linux; POSIX's floor is 512) whatever the environment says; a cut keeps a valid UTF-8 end (an incomplete trailing
   # sequence is dropped before "[cut]"); a last line without a newline gets one; a closed output pipe ends the writer with exit 1 (delivery lost: a caller that records the line as seen must not).
-  LINEOUT_P="$1" python3 -I -c 'import os, select, sys
+  # EVENT LOG (friction row 2026-11-24: the Monitor's "output at tasks/<id>.output" file does not exist, so a lead resuming
+  # after a compaction could not re-read what the watch said): a line that reached stdout whole is also appended, stamped
+  # HH:MM:SS, to $SEN_WATCH_EVENTLOG_DIR/<YYYY-MM-DD>.log (0600) as ONE O_APPEND write; unset = no log. The log never costs a
+  # delivery (any error writing it is ignored) and holds only delivered lines. tests/test-sen-watch-eventlog.sh pins it.
+  LINEOUT_P="$1" python3 -I -c 'import os, select, sys, time
 p = os.environ.get("LINEOUT_P", "").encode()
+ev = os.environ.get("SEN_WATCH_EVENTLOG_DIR", "")
 try:
     mx = int(os.environ.get("LINEOUT_MAX", "4000"))
 except ValueError:
     mx = 4000
 mx = max(5, min(mx, 4095))
+def keep(line):
+    try:
+        fd = os.open(os.path.join(ev, time.strftime("%Y-%m-%d") + ".log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return
+    try:
+        os.write(fd, time.strftime("%H:%M:%S ").encode() + line)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 try:
     for raw in sys.stdin.buffer:
         s = p + (raw[:-1] if raw.endswith(b"\n") else raw)
         if len(s) > mx:
             s = s[:mx - 5].decode("utf-8", "ignore").encode() + b"[cut]"
         s += b"\n"
+        line = s
         while s:
             try:
                 s = s[os.write(1, s):]
             except BlockingIOError:
                 select.select([], [1], [])
+        if ev:
+            keep(line)
 except BrokenPipeError:
     sys.exit(1)
 except KeyboardInterrupt:
     sys.exit(130)'
 }
 export -f lineout
+# The event log's home (see lineout); every writer below inherits it. eventlog_prune drops only this log's own
+# <YYYY-MM-DD>.log files older than SEN_WATCH_EVENTLOG_DAYS (default 14); nothing else in the directory is touched.
+export SEN_WATCH_EVENTLOG_DIR="${SEN_WATCH_EVENTLOG_DIR:-$STATE/events}"
+mkdir -p -m 700 "$SEN_WATCH_EVENTLOG_DIR" 2>/dev/null
+eventlog_prune() {
+  find "$SEN_WATCH_EVENTLOG_DIR" -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].log' \
+    -mtime +"${SEN_WATCH_EVENTLOG_DAYS:-14}" -delete 2>/dev/null
+  return 0
+}
+eventlog_prune
 # emit_seen <seen file> <key> <line>: print <line> through lineout and, only if that print succeeded, append <key> to the
 # seen file; TERM, HUP and INT are IGNORED across the pair (Sen 12-17 13:5x: the watch exited twice on one [sent] mail).
 # watch-once.sh ends the watch on its FIRST line: the TERM came between this loop's print and its append, so the mark was
@@ -76,7 +108,7 @@ try: d=json.load(sys.stdin)
 except Exception: d={}
 for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then emit_seen "$sentseen" "$id" "[sent] $l"; fi; done; sleep 120; done ) &
 # Dispatcher liveness (2026-11-10, money: "alive" = the wz-dispatch.sh process is running; STATE DOWN [Steward] is the held wakizashi lane, expected while .hold-1 exists; the log is event-only, so its age means nothing overnight): once an hour, 07–22, say so if the process is gone.
-( lastwarn=""; while true; do h=$(date +%H); if [ "$h" -ge 7 ] && [ "$h" -le 22 ]; then n=$(ps -C bash -o args= 2>/dev/null | grep -c 'wz-dispatch.sh'); if [ "$n" -eq 0 ] && [ "$lastwarn" != "$h" ]; then lastwarn=$h; printf '[dispatch] DOWN: no wz-dispatch.sh process on familiar (money owns it; tmux wz-dispatch)\n'; fi; fi; sleep 600; done ) &
+( lastwarn=""; while true; do h=$(date +%H); if [ "$h" -ge 7 ] && [ "$h" -le 22 ]; then n=$(ps -C bash -o args= 2>/dev/null | grep -c 'wz-dispatch.sh'); if [ "$n" -eq 0 ] && [ "$lastwarn" != "$h" ]; then lastwarn=$h; printf '[dispatch] DOWN: no wz-dispatch.sh process on familiar (money owns it; tmux wz-dispatch)\n' | lineout ''; fi; fi; sleep 600; done ) &
 # sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
 # Its stderr is the instrument itself failing, never noise: 2026-11-12→12-05 three SyntaxErrors in the sweep's inline
 # python went to /dev/null here and 23 days of silence read as "no mail, no languishing ask" (Flow 16c8a7f9, friction
