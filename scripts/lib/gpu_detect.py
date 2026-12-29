@@ -1251,8 +1251,11 @@ def detect(cmd: str, fleet: dict, local: str, cwd: str | None = None) -> dict:
         if all_cards:
             cards = usable or typed
         elif idx is not None:
+            # the card whose fleet.json index is N, not the card NAMED host:N: CUDA renumbers when a card leaves the bus
+            # (gpu1:1 is index 0 since 12-25; dt#803 r1 row 2). A card without caps.<kind> is never the target.
             want = [f"{host}:{prefix}{i}" for i in idx]
-            cards = [c for c in want if c in fleet["cards"]]
+            cards = [c for i in idx for c in typed
+                     if fleet["cards"][c].get("caps", {}).get(kind) and fleet["cards"][c].get("index") == i]
             if not cards:                   # an index the host does not have: the process sees no GPU at all
                 whys.append(f"{why} (no {', '.join(want)}: not a launch)")
                 continue
