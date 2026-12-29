@@ -594,5 +594,16 @@ ok "a POST in flight at the time limit is stopped, not left to post later (rc $r
 ok "the refusal says the comment may be there and to look first" 'grep -q "may have been posted: look at the PR" "$T/err"'
 ok "the pacer's capture files are gone after the stop" '[ -d "$T/paced" ] && [ -z "$(ls -A "$T/paced" | grep -E "^\.(out|err)\.")" ]'
 
+# a closed pane (HUP) or a kill (TERM) ends the signer: the pacer and gh go with it, though they are in their own session
+for sig in HUP TERM; do
+  reset; rm -rf -- "$T/paced"; comments 7300000001 OWNER "$(roundlog 3 "${HEAD:0:7}" 'VERDICT: MERGE')"
+  : > "$T/gh/postsleep"; rm -f -- "$T/gh/poststarted"
+  python3 -I "$LS" o/r#7 --mail lane@hostb > "$T/out" 2> "$T/err" & lp=$!
+  for _ in {1..100}; do [ -e "$T/gh/poststarted" ] && break; sleep 0.1; done
+  kill -"$sig" "$lp"; wait "$lp"; rc=$?; sleep 9; rm -f -- "$T/gh/postsleep"
+  ok "SIG$sig to the signer stops a POST in flight; the exit says the signal (rc $rc)" \
+    '[ "$rc" = $((128 + $(kill -l "$sig"))) ] && [ -e "$T/gh/poststarted" ] && [ ! -e "$T/gh/posted.md" ] && grep -q "may have been posted: look at the PR" "$T/err"'
+done
+
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
