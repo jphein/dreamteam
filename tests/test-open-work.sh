@@ -389,5 +389,26 @@ check "deferrals: a bullet without a Flow id gets a stable id" '[ "$(src deferra
 printf '# Deferrals\nnothing in either shape here\n' > "$TMP/def/roll/DEFERRALS-2026-12-15.md"; run
 check "deferrals: neither a table nor bullets is still an error" '[ "$(src deferrals "s[\"status\"]")" = error ]'
 
+# 24 the tree walks have their own budget (12-29 08:09: both walks, branches and handoffs, were cut at 360 s, three times the
+# per-call TIMEOUT, inside a unit given 40 min the same morning). Slow stubs stand in for a busy disk: the handoffs find and
+# the unpushed-commits walker each take 8 s while the per-call timeout is 2 s.
+SLOW="$TMP/slow"; mkdir -p "$SLOW"
+cat > "$SLOW/find" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *"HANDOFF*.md"*) sleep 8 ;; esac
+exec $(command -v find) "\$@"
+EOF
+cat > "$SLOW/python3" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *unpushed_commits.py*) sleep 8 ;; esac
+exec $(command -v python3) "\$@"
+EOF
+chmod +x "$SLOW/find" "$SLOW/python3"
+reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 run
+check "walk budget: an 8 s handoffs walk is read when the per-call timeout is 2 s (the walk is not capped at 3 x 2 s)" '[ "$(src handoffs "s[\"status\"]")" = ok ]'
+check "walk budget: an 8 s unpushed-commits walk is read when the per-call timeout is 2 s" '[ "$(src branches "s[\"status\"]")" = ok ]'
+reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 OPEN_WORK_WALK_TIMEOUT=3 run
+check "walk budget: a walk past OPEN_WORK_WALK_TIMEOUT is still an error, never a zero (handoffs and branches)" '[ "$(src handoffs "s[\"status\"]")" = error ] && [ "$(src branches "s[\"status\"]")" = error ] && echo "$LINE" | grep -q "^CHECK [a-z-]* fail"'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
