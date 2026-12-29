@@ -56,8 +56,8 @@ run --gated-sha "$HEAD" --gate-rc 0 --suite "go test ./..." o/r 7
 want=$(printf '%s\n' o/r "$MERGE40" success "go test ./..." 0 "https://github.com/o/r/pull/7")
 [ "$rc" = 0 ] && [ "$(cat "$t/lgs-args")" = "$want" ] && ok "without --ran-on no --ran-on is passed (the poster names this host)" || bad "noranon [$rc $(tr '\n' '|' < "$t/lgs-args")]"
 
-run --gated-sha "$HEAD" o/r 7
-[ "$rc" = 0 ] && merged && ! posted && ok "without --gate-rc/--suite nothing is posted (old behaviour)" || bad "plain [$rc]"
+run o/r 7
+[ "$rc" = 0 ] && gated && merged && ! posted && ok "a merge on the CI gate, no --gated-sha: nothing is posted" || bad "plain [$rc]"
 
 run --gated-sha "$HEAD" --gate-rc 0 o/r 7; [ "$rc" = 2 ] && ! merged && ok "--gate-rc without --suite is a usage error before any merge" || bad "rc-only [$rc]"
 run --gated-sha "$HEAD" --suite "make test" o/r 7; [ "$rc" = 2 ] && ! merged && ok "--suite without --gate-rc is a usage error" || bad "suite-only [$rc]"
