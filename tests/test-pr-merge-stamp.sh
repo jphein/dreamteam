@@ -61,7 +61,11 @@ esac
 FAKE
 printf '#!/bin/sh\nexit 0\n' | tee "$t/gate" > "$t/lgs"; chmod +x "$t/gh" "$t/gate" "$t/lgs"   # a poster that works: /bin/true run by bash is exit 126
 export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
-run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved" "$t/refreshed"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+# each run gets an empty TMPDIR, and whatever exit the script took must leave it empty (cb11: #810's refresh exits left
+# pr-merge.XXXXXX files that run.sh refused the suite for; teamclaude, 2026-12-29)
+run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved" "$t/refreshed"; rm -rf "$t/tmpx"; mkdir "$t/tmpx"
+  out=$(TMPDIR="$t/tmpx" bash "$M" "$@" o/r 7 2>&1); rc=$?
+  local left; left=$(ls -A "$t/tmpx"); [ -z "$left" ] || bad "exit $rc left a temp file ($left): ${out:0:100}"; }
 patched(){ grep -q -- "-X PATCH repos/o/r/pulls/7 -f base=main" "$t/calls"; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
