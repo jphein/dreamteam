@@ -13,7 +13,8 @@
 # arrive exactly; the job holds the remote host's lock with ~/.local/bin and the mise shims first on PATH; this host
 # in the list runs here without ssh; bad names and an empty list are 22.
 # Inside a Claude Code session (CLAUDECODE): an attached run past HEAVY_RUN_ATTACHED_MAX is stopped (124, lock freed,
-# job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --probe and
+# job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --queue is never
+# capped (friction 214a367), --probe and
 # this host by --host cap at most once; --detach returns at once and its log ends with the job's status, the unit
 # gets only PATH (without the entries under ~/.claude) and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
 # --small: this host only, under ionice -c3 nice -n 15 (stubbed), on its own lock apart from the heavy one (default
@@ -494,6 +495,14 @@ CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=0 bash "$S" --wait 20 -- true 2> "$T/e17d"
 grep -q 'limited to 60s' "$T/e17d" && ok "a bad cap value is 60" || bad "17d: $(cat "$T/e17d")"
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" --probe 2> "$T/e17d2"; rc=$?
 [ $rc -eq 0 ] && ! grep -q 'limited to' "$T/e17d2" && ok "--probe: never capped (0)" || bad "17d2: rc $rc $(cat "$T/e17d2")"
+# 17d3. --queue is a read, never capped (friction 214a367: inside a session it printed the cap line and the usage text, no queue)
+for qa in "--queue" "--queue --json" "--queue --json --small" "--queue --long"; do
+  CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" $qa > "$T/o17d3" 2> "$T/e17d3"; rc=$?
+  [ $rc -eq 0 ] && ! grep -q 'limited to' "$T/e17d3" && ! grep -q '^usage:' "$T/e17d3" && [ -s "$T/o17d3" ] \
+    && ok "$qa inside a session: never capped, answers (0)" || bad "17d3 $qa: rc $rc out [$(head -c 200 "$T/o17d3")] err [$(head -c 200 "$T/e17d3")]"
+done
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" --queue --json > "$T/o17d4" 2>/dev/null
+jq -e '.class == "heavy"' "$T/o17d4" >/dev/null 2>&1 && ok "--queue --json inside a session is JSON" || bad "17d4: [$(head -c 200 "$T/o17d4")]"
 # 17e. this host picked by --host, inside a session: capped once, never twice (the inner run is --attached)
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 HEAVY_RUN_HOSTS="$(hostname -s 2>/dev/null || hostname)" bash "$S" --host auto -- bash -c 'exit 4' 2> "$T/e17e"; rc=$?
 [ $rc -eq 4 ] && [ "$(grep -c 'limited to' "$T/e17e")" = 1 ] && ok "this host by --host: capped once (4)" || bad "17e: rc $rc $(cat "$T/e17e")"

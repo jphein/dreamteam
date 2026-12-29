@@ -738,6 +738,7 @@ if [ -n "$DETACH" ]; then
   exit 0
 fi
 if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
+  # (--probe and --queue are reads that end at once: never capped; friction 214a367: a capped --queue printed usage, no queue)
   MAX=${HEAVY_RUN_ATTACHED_MAX:-60}; [[ "$MAX" =~ ^[1-9][0-9]{0,5}$ ]] || MAX=60
   echo "heavy-run: attached inside a Claude Code session: limited to ${MAX}s (its reaper kills session background shells); a long job: --detach LOG" >&2
   again
