@@ -105,16 +105,71 @@ def link(src, dst, **kw):
         raise OSError(18, "Invalid cross-device link")     # the backup dir is on another filesystem
     return real_link(src, dst, **kw)
 os.rename, os.link = rename, link
-if what == "exec-swap":                  # after the bytes were read as current, the leaf becomes a symlink
+BIG = 32 << 20                           # exec-big / exec-grow: a sparse replacement, 32 MiB of holes
+if what in ("exec-swap", "exec-swap-file", "exec-big", "exec-grow", "exec-same", "exec-grow-match"):   # after the bytes were read as current, the leaf is replaced
     real_read = cd.Deployer.read_at
     def read_at(dfd, name):
         data = real_read(dfd, name)
         if name == "a.sh" and not state["done"] and isinstance(data, bytes):
             state["done"] = True
+            state["want"] = len(data)
             os.rename(os.path.join(live, "hooks", "a.sh"), os.path.join(live, "hooks", "a.sh.aside"))
-            os.symlink(arg, os.path.join(live, "hooks", "a.sh"))
+            if what == "exec-swap":            # ...by a symlink
+                os.symlink(arg, os.path.join(live, "hooks", "a.sh"))
+            elif what == "exec-swap-file":     # ...by ANOTHER regular file, mode 644 (#267: its bytes were never judged)
+                with open(os.path.join(live, "hooks", "a.sh"), "w") as f: f.write(arg + "\n")
+                os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
+            elif what == "exec-grow-match":    # ...by the SAME bytes plus one, mode 644; fstat will report the judged size
+                with open(os.path.join(live, "hooks", "a.sh"), "wb") as f: f.write(data + b"X")   # (xreview 507 r2 #1)
+                os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
+                state["ino"] = os.stat(os.path.join(live, "hooks", "a.sh")).st_ino
+            elif what == "exec-same":          # ...by another regular file of the SAME size, other bytes, mode 644:
+                other = bytes(b ^ 0x01 for b in data)   # every byte differs, the length does not (507: the hash compare)
+                with open(os.path.join(live, "hooks", "a.sh"), "wb") as f: f.write(other)
+                os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
+            else:                              # ...by a LARGE regular file, mode 644 (xreview 507 r1 #1)
+                with open(os.path.join(live, "hooks", "a.sh"), "w") as f: f.truncate(BIG)
+                os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
         return data
     cd.Deployer.read_at = staticmethod(read_at)
+if what in ("exec-big", "exec-grow", "exec-grow-match"):    # count every byte read after the swap; arg is the file the count goes to
+    real_pread, real_fstat = os.pread, os.fstat
+    def pread(fd, n, off):
+        b = real_pread(fd, n, off)
+        if state["done"]:
+            state["read"] = state.get("read", 0) + len(b)
+        return b
+    def fstat(fd):
+        st = real_fstat(fd)
+        if what == "exec-grow" and state["done"] and st.st_size == BIG:   # it had the expected size when looked at,
+            t = list(st); t[6] = state["want"]                              # and grew after (st_size is field 6)
+            return os.stat_result(t)
+        if what == "exec-grow-match" and st.st_ino == state.get("ino"):    # the judged bytes plus one, seen at the judged size
+            t = list(st); t[6] = state["want"]
+            return os.stat_result(t)
+        return st
+    os.pread, os.fstat = pread, fstat
+    import atexit
+    atexit.register(lambda: open(arg, "w").write("%d\n" % state.get("read", 0)))
+if what == "exec-append":                # a.sh is current, not executable: a byte is appended right after the
+    real_pread3, real_fstat3 = os.pread, os.fstat                        # verification read hit EOF, before the mode is set
+    ino3 = os.stat(os.path.join(live, "hooks", "a.sh")).st_ino
+    def pread(fd, n, off):
+        b = real_pread3(fd, n, off)
+        if not state["done"] and not b and real_fstat3(fd).st_ino == ino3:
+            state["done"] = True
+            with open(os.path.join(live, "hooks", "a.sh"), "ab") as f: f.write(b"X")
+        return b
+    os.pread = pread
+if what == "exec-lose":                  # xreview 507 r2 #4: a.sh is current AND executable; during ensure_exec's
+    real_pread2, real_fstat2 = os.pread, os.fstat                        # verification read it loses its exec bit
+    ino = os.stat(os.path.join(live, "hooks", "a.sh")).st_ino
+    def pread(fd, n, off):
+        if not state["done"] and real_fstat2(fd).st_ino == ino:
+            state["done"] = True
+            os.chmod(os.path.join(live, "hooks", "a.sh"), 0o644)
+        return real_pread2(fd, n, off)
+    os.pread = pread
 sys.exit(cd.main(rest))
 PY
 core() { python3 -I "$TMP/drv.py" "$ROOT/scripts/lib" "$1" "$2" -- "$stdir/repo.git" "$HEADSHA" "$C" "$TMP/bk-$1" "projects/"; }
@@ -144,12 +199,122 @@ echo target > "$TMP/chmod-target.txt"; chmod 600 "$TMP/chmod-target.txt"; mv "$C
 bash "$CP" >/dev/null; [ "$(stat -c %a "$TMP/chmod-target.txt")" = 600 ] && ok "a symlink at an executable tracked path: its target's mode is never changed" || bad "chmod followed a symlink: $(stat -c %a "$TMP/chmod-target.txt")"
 rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.real" "$C/hooks/a.sh"; chmod 644 "$C/hooks/a.sh"; bash "$CP" >/dev/null
 [ -x "$C/hooks/a.sh" ] && ok "a current file that lost its exec bit gets it back" || bad "exec bit not restored"
-# the RACE: the file is read as current but not executable, then the leaf is swapped for a symlink before the mode is set
-chmod 644 "$C/hooks/a.sh"; echo t > "$TMP/chmod-race.txt"; chmod 600 "$TMP/chmod-race.txt"
+# the RACE: the file is read as current but not executable, then the leaf is swapped for a symlink before the mode is set.
+# The count is EXACT (#267): the edits a plain pass finds in this tree right now (c.sh from the `appear` case among
+# them), plus the swapped leaf. A pass with no race measures the baseline first; it also sets a.sh's exec bit, so the
+# bit is taken off again before the race.
 HEADSHA=$(git --git-dir="$stdir/repo.git" rev-parse refs/remotes/origin/main)
+edits_of() { sed -n 's/.* edits=\([0-9]*\) .*/\1/p' <<< "$1"; }
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"
+[[ "$e0" =~ ^[0-9]+$ ]] && ok "race baseline: a pass with no race reads $e0 local edits" || bad "race baseline unreadable: '$e0'"
+echo t > "$TMP/chmod-race.txt"; chmod 600 "$TMP/chmod-race.txt"
 out=$(core exec-swap "$TMP/chmod-race.txt")
-[ "$(stat -c %a "$TMP/chmod-race.txt")" = 600 ] && grep -qE "edits=[1-9]" <<< "$out" && ok "a leaf swapped for a symlink between the read and the mode change: the target's mode is untouched and it is counted" || bad "exec race: mode $(stat -c %a "$TMP/chmod-race.txt") / $out"
+[ "$(stat -c %a "$TMP/chmod-race.txt")" = 600 ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] && ok "a leaf swapped for a symlink between the read and the mode change: the target's mode is untouched and it is counted" || bad "exec race: mode $(stat -c %a "$TMP/chmod-race.txt") / $out"
 rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+# #267: the leaf swapped for ANOTHER REGULAR FILE between the read and the mode change: its bytes were never judged,
+# so it is not made executable, it keeps its bytes, and it is counted (exactly one more edit than the baseline)
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"
+out=$(core exec-swap-file "not the repo's bytes")
+[ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(cat "$C/hooks/a.sh")" = "not the repo's bytes" ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] \
+  && ok "#267: a leaf swapped for another regular file between the read and the mode change is NOT made executable, keeps its bytes, and is counted ($e0 + 1)" \
+  || bad "#267 regular-file swap: mode $(stat -c %a "$C/hooks/a.sh") bytes '$(cat "$C/hooks/a.sh")' edits $(edits_of "$out") (baseline $e0) / $out"
+rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+# xreview 507 r1 #1: the verification read is bounded by the size of the bytes judged current (3 here). A LARGE
+# replacement (32 MiB sparse) is refused on its size, and one that grows after fstat (faked: fstat reports the expected
+# size) is refused after at most size + 1 bytes; neither is made executable, both are counted
+for w in exec-big exec-grow; do
+  chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"
+  out=$(core "$w" "$TMP/read-$w")
+  cap=4; [ "$w" = exec-big ] && cap=0     # a size other than the judged one is refused on fstat, before any read
+  [ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] && [ "$(cat "$TMP/read-$w")" -le "$cap" ] \
+    && ok "507 r1 #1 $w: the large replacement is NOT made executable, is counted, and at most $cap bytes of it are read ($(cat "$TMP/read-$w"))" \
+    || bad "507 r1 #1 $w: mode $(stat -c %a "$C/hooks/a.sh") edits $(edits_of "$out") (baseline $e0) bytes read $(cat "$TMP/read-$w" 2>&1) / $out"
+  rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+done
+# xreview 507 mutants: a replacement of the SAME size as the judged bytes passes the fstat size check and the read cap;
+# only the hash compare refuses it. It is not made executable, keeps its bytes, and is counted (exactly baseline + 1).
+# (The mutant "the loop reads to EOF", `while off <= size` -> `while True`, is equivalent for the bytes read and the
+# verdict, apart from one extra zero-length pread (xreview 507 r2 #3), and has no case: each pread
+# asks for min(1 MiB, size + 1 - off) bytes, so at off == size + 1 the next call asks for 0 bytes, gets b"" and
+# breaks; the bytes read are the same and only one zero-length call is added.)
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"; before=$(od -An -tx1 "$C/hooks/a.sh")
+out=$(core exec-same x)
+[ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(stat -c %s "$C/hooks/a.sh.aside")" = "$(stat -c %s "$C/hooks/a.sh")" ] \
+  && [ "$(od -An -tx1 "$C/hooks/a.sh")" != "$before" ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] \
+  && ok "507 same size: a leaf swapped for other bytes of the judged size is NOT made executable, keeps its bytes, and is counted ($e0 + 1)" \
+  || bad "507 same size: mode $(stat -c %a "$C/hooks/a.sh") sizes $(stat -c %s "$C/hooks/a.sh.aside" "$C/hooks/a.sh" 2>&1 | tr '\n' ' ')edits $(edits_of "$out") (baseline $e0) / $out"
+rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+# xreview 507 r2 #1: the judged bytes followed by ONE extra byte, seen by fstat at the judged size: only the size + 1 read
+# refuses it (reading exactly size bytes would match the blob). Not made executable, keeps its bytes, counted.
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"
+out=$(core exec-grow-match "$TMP/read-grow-match")
+gsz=$(stat -c %s "$C/hooks/a.sh.aside"); gsz=$((gsz + 1))
+[ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(stat -c %s "$C/hooks/a.sh")" = "$gsz" ] \
+  && [ "$(edits_of "$out")" = $((e0 + 1)) ] && [ "$(cat "$TMP/read-grow-match")" = "$gsz" ] \
+  && ok "507 r2 #1: the judged bytes plus one, at the judged size by fstat, are NOT made executable and are counted ($e0 + 1; $gsz bytes read)" \
+  || bad "507 r2 #1 grow-match: mode $(stat -c %a "$C/hooks/a.sh") edits $(edits_of "$out") (baseline $e0) read $(cat "$TMP/read-grow-match" 2>&1) / $out"
+rm -f "$C/hooks/a.sh"; mv "$C/hooks/a.sh.aside" "$C/hooks/a.sh"; bash "$CP" >/dev/null
+# xreview 507 r2 #4: a current, executable file that loses its exec bit DURING the verification read is executable
+# afterwards (the mode is read again after the read, not taken from the fstat before it), and nothing is counted
+chmod 755 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 755 "$C/hooks/a.sh"
+out=$(core exec-lose x)
+[ "$(stat -c %a "$C/hooks/a.sh")" = 755 ] && [ "$(edits_of "$out")" = "$e0" ] \
+  && ok "507 r2 #4: an executable file that loses its exec bit during the verification read is executable afterwards, not counted" \
+  || bad "507 r2 #4 exec-lose: mode $(stat -c %a "$C/hooks/a.sh") edits $(edits_of "$out") (baseline $e0) / $out"
+bash "$CP" >/dev/null
+# the second fstat also refuses a file whose size changed after the verification read (a write into the same inode
+# between the read and the mode change, landing as growth): not made executable, keeps its bytes, counted
+chmod 644 "$C/hooks/a.sh"; e0=$(edits_of "$(core none x)"); chmod 644 "$C/hooks/a.sh"; asz=$(stat -c %s "$C/hooks/a.sh")
+out=$(core exec-append x)
+[ "$(stat -c %a "$C/hooks/a.sh")" = 644 ] && [ "$(stat -c %s "$C/hooks/a.sh")" = $((asz + 1)) ] && [ "$(edits_of "$out")" = $((e0 + 1)) ] \
+  && ok "507 r2 #4: a file that grows after the verification read, before the mode change, is NOT made executable and is counted ($e0 + 1)" \
+  || bad "507 r2 #4 exec-append: mode $(stat -c %a "$C/hooks/a.sh") size $(stat -c %s "$C/hooks/a.sh") (was $asz) edits $(edits_of "$out") (baseline $e0) / $out"
+git -C "$TMP/w" show HEAD:hooks/a.sh > "$C/hooks/a.sh"; bash "$CP" >/dev/null
+# xreview 507 r2 #5: ensure_exec on its own descriptor, a matching file over 1 MiB: positive short reads still pass it;
+# a truncation mid-read and an InterruptedError that escapes pread both refuse it (False, mode unchanged)
+cat > "$TMP/unit.py" <<'PY'
+import os, sys, stat
+lib, d = sys.argv[1:3]
+sys.path.insert(0, lib)
+import config_deploy as cd
+data = bytes((i * 131 + 7) & 0xff for i in range((5 << 19) + 123))   # 2.5 MiB + 123, not a multiple of the 1 MiB chunk
+blob, real_pread = cd.blob_id(data), os.pread
+def fresh(name):
+    p = os.path.join(d, name)
+    with open(p, "wb") as f: f.write(data)
+    os.chmod(p, 0o644)
+    return p
+dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+def run(name, pread):
+    p = fresh(name); os.pread = pread
+    try:
+        r = cd.Deployer.ensure_exec(dfd, name, blob, len(data))
+    except BaseException as e:
+        r = "raised-%s" % type(e).__name__
+    finally:
+        os.pread = real_pread
+    return r, oct(stat.S_IMODE(os.stat(p).st_mode))
+calls = {"n": 0}
+def short(fd, n, off):                    # every read returns fewer bytes than asked (positive, never 0 before EOF)
+    calls["n"] += 1
+    return real_pread(fd, min(n, 7001), off)
+def trunc(fd, n, off):                    # the file is cut to half after the first read
+    b = real_pread(fd, n, off)
+    if off == 0:
+        os.truncate(os.path.join(d, "t"), len(data) // 2)
+    return b
+def eintr(fd, n, off):                    # the second read raises InterruptedError
+    if off > 0:
+        raise InterruptedError(4, "Interrupted system call")
+    return real_pread(fd, n, off)
+r = run("s", short); print("short %s %s calls=%d" % (r[0], r[1], calls["n"]))
+r = run("t", trunc); print("trunc %s %s" % r)
+r = run("e", eintr); print("eintr %s %s" % r)
+PY
+mkdir -p "$TMP/unit"; u=$(python3 -I "$TMP/unit.py" "$ROOT/scripts/lib" "$TMP/unit" 2>&1)
+grep -qE '^short True 0o755 calls=[0-9]{3,}$' <<< "$u" && ok "507 r2 #5: a matching 2.5 MiB file read in short pieces (7001 bytes each) is made executable" || bad "507 r2 #5 short reads: $(grep '^short' <<< "$u")"
+grep -qx 'trunc False 0o644' <<< "$u" && ok "507 r2 #5: a file truncated mid-read is refused and not made executable" || bad "507 r2 #5 truncation: $(grep '^trunc' <<< "$u")"
+grep -qx 'eintr False 0o644' <<< "$u" && ok "507 r2 #5: an InterruptedError escaping pread refuses (False), never raises, never makes executable" || bad "507 r2 #5 eintr: $(grep '^eintr' <<< "$u") $u"
 # tracked entries the job does not handle are never hidden behind an ok
 ln -s a.sh "$TMP/w/hooks/link.sh"; q -C "$TMP/w" add hooks/link.sh; q -C "$TMP/w" commit -m symlink; q -C "$TMP/w" push origin main
 out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*" local edits left alone, 1 tracked entries not handled (symlinks or odd names) · "*) ok "a tracked symlink: warn naming the unhandled entry, never 'all current'" ;; *) bad "tracked symlink: '$out'" ;; esac
