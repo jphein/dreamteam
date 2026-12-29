@@ -269,7 +269,11 @@ stamp_at_head() {
 }
 # stamp_read: stamp_at_head, and once more after a short pause when the read fails (friction 2026-12-16 00:33, claude-config#288:
 # one read failed and the same read answered seconds later). A second failure fails closed as before; never a third read.
-case "${DREAMTEAM_PR_READ_RETRY_S:-3}" in ''|*[!0-9]*) RETRY_S=3 ;; *) RETRY_S=${DREAMTEAM_PR_READ_RETRY_S:-3} ;; esac
+# the pause before the one retry: 0-30 whole seconds, else the 3 s default (#703: a typo is never a long stall)
+case "${DREAMTEAM_PR_READ_RETRY_S:-3}" in
+  ''|*[!0-9]*|???*) RETRY_S=3 ;;
+  *) RETRY_S=$((10#${DREAMTEAM_PR_READ_RETRY_S:-3})); [ "$RETRY_S" -le 30 ] || RETRY_S=3 ;;
+esac
 stamp_read() {
   stamp_at_head && return 0
   echo "stamp gate: the comments of $repo#$pr could not be read; read again in $RETRY_S s" >&2

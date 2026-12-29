@@ -81,6 +81,9 @@ M = {
  "M57 an output style counts as a document": (G, '|commands|output-styles)/', '|commands)/'),
  "M58 a rename's old name not judged":     (G, ', (.previous_filename // empty | \\"gone \\" + @json)) else', ') else'),
  "M59 any directory name above docs/":     (G, '|^([A-Za-z0-9._ -]+/)*docs/', '|^(.*/)?docs/'),
+ "M61 a long pause not clamped":       (G, '[ "$RETRY_S" -le 30 ] || RETRY_S=3', 'true'),
+ "M62 a long digit string not clamped": (G, "''|*[!0-9]*|???*) RETRY_S=3", "''|*[!0-9]*) RETRY_S=3"),
+ "M63 leading zero read as octal":     (G, 'RETRY_S=$((10#${DREAMTEAM_PR_READ_RETRY_S:-3}))', 'RETRY_S=$((${DREAMTEAM_PR_READ_RETRY_S:-3}))'),
  "M60 a failed read never retried":     (G, '  sleep "$RETRY_S"\n  stamp_at_head\n}', '  return 1\n}'),
 }
 if sys.argv[1] == "--list":
