@@ -17,8 +17,14 @@ Those two message formats are the contract with the gate: tests/test-lead-stamp.
     lead-stamp <owner/repo#N> --mail <lane@host> [--dry-run]
                                               sign and post the stamp for the PR's head, then mail the gate lane
     lead-stamp <owner/repo#N> --sen-stamp --mail <lane@host> [--dry-run]
-                                              post "sen-stamp: <head sha40>" (the line scripts/pr-merge.sh reads),
-                                              then mail the gate lane
+                                              sign and post the SIGNED sen-stamp scripts/pr-merge.sh reads, then
+                                              mail the gate lane. Two lines, nothing else:
+                                                sen-stamp: <head sha40>
+                                                sen-stamp-sig: v1 <token>
+                                              the token an SSHSIG (namespace sen-stamp) by the same key over
+                                              "sen-stamp v1 <owner/repo lower-cased>#<N> <head sha40>"; pr-merge.sh
+                                              verifies it against scripts/lead-stamp.allowed_signers (Flow 9358f391,
+                                              Sen 2026-12-29: unsigned, any lane posting as the owner could stamp)
     lead-stamp <owner/repo#N> --ruling <verdict comment id> --text-file <file> [--dry-run]
                                               sign and post a lead ruling (the file's text, then the signature line)
     lead-stamp --am-i-lead [--session <id>]   exit 0 when this process runs as the lead (used by stamp-guard.sh)
@@ -124,6 +130,7 @@ SIGNER = "lead-stamp@realm"
 # a raven address: <agent>@<host>, plain names only (it is an argv word to agent-mail, never a shell word)
 LANE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}@[a-z0-9][a-z0-9.-]{0,63}$")
 SEN_STAMP = re.compile(r"^sen-stamp: ([0-9a-f]{40})$")
+SEN_SIG = re.compile(r"^sen-stamp-sig: v1 ([A-Za-z0-9+/]{100,2000}={0,2})$")
 
 
 class Refused(Exception):
@@ -136,6 +143,12 @@ class ToolFailed(Exception):
 
 def stamp_message(repo: str, n: int, model: str, rounds: int, sha: str) -> str:
     return f"lead-stamp v1 {repo}#{n} MERGE {model} {rounds} {sha.lower()}"
+
+
+def sen_stamp_message(repo: str, n: int, sha: str) -> str:
+    # what the sen-stamp's signature covers (Flow 9358f391): scripts/pr-merge.sh rebuilds these bytes and verifies the
+    # token against scripts/lead-stamp.allowed_signers, namespace sen-stamp. The repo is lower-cased on both sides.
+    return f"sen-stamp v1 {repo.lower()}#{n} {sha.lower()}"
 
 
 def ruling_message(repo: str, n: int, verdict_id: int, outcome: str, model: str, rounds: int, sha: str) -> str:
@@ -559,8 +572,15 @@ def do_sen_stamp(target: str, lane: str, dry: bool) -> int:
         return h
     # read twice: a head seen to move between the reads refuses. Not atomic: a push after the second read (or A→B→A)
     # is not seen here; pr-merge.sh --gated-sha checks the head against the stamp at merge time (xreview #623 r1 #4).
+    key = key_path()
+    check_key(key)
+    public_half(key)
     first = head()
-    body = f"sen-stamp: {first}"
+    msg = sen_stamp_message(f"{owner}/{repo}", n, first)
+    tok = sign(msg, "sen-stamp", key)
+    if not verify_own(msg, tok, "sen-stamp", key):
+        raise ToolFailed("the fresh signature does not verify with the key's public half: nothing posted")
+    body = f"sen-stamp: {first}\nsen-stamp-sig: v1 {tok}"
     cond = ruling_condition(comments(owner, repo, n))   # read before the post: an unreadable list posts nothing
     if not dry and head() != first:
         raise Refused("the head moved while stamping: nothing posted, run again")
@@ -573,7 +593,10 @@ def do_sen_stamp(target: str, lane: str, dry: bool) -> int:
 
     def verify() -> bool:
         lines = [x.rstrip("\r") for x in read_back(owner, repo, cid).splitlines()]
-        return len(lines) == 1 and bool(SEN_STAMP.fullmatch(lines[0])) and lines[0] == body
+        if len(lines) != 2 or lines[0] != f"sen-stamp: {first}" or not SEN_STAMP.fullmatch(lines[0]):
+            return False
+        m = SEN_SIG.fullmatch(lines[1])
+        return bool(m) and m.group(1) == tok and verify_own(msg, m.group(1), "sen-stamp", key)
     if checked_after_post("sen-stamp", cid, verify):
         return 4
     print(f"lead-stamp: sen-stamp posted on {target} at {first[:12]}: comment {cid}")
@@ -679,8 +702,9 @@ def do_init() -> int:
     with open(key + ".pub") as fh:
         kind, b64 = fh.read().split()[:2]
     after = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%SZ")
-    print(f'{SIGNER} namespaces="lead-stamp,lead-ruling",valid-after="{after}" {kind} {b64} lead-stamp@{socket.gethostname()}')
-    print("lead-stamp: add the line above to realmwatch plugins/system-updates/lead-stamp.allowed_signers; keep a "
+    print(f'{SIGNER} namespaces="lead-stamp,lead-ruling,sen-stamp",valid-after="{after}" {kind} {b64} lead-stamp@{socket.gethostname()}')
+    print("lead-stamp: add the line above to realmwatch plugins/system-updates/lead-stamp.allowed_signers and to "
+          "dreamteam scripts/lead-stamp.allowed_signers (namespace sen-stamp, read by pr-merge.sh); keep a "
           "copy of the private key in the vault (item 'lead-stamp ed25519 (familiar)')", file=sys.stderr)
     return 0
 

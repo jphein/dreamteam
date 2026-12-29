@@ -33,18 +33,20 @@ M = {
  "M14 a collaborator's line counts":    (G, 'IN("OWNER","MEMBER"))', 'IN("OWNER","MEMBER","COLLABORATOR"))'),
  "M15 unreadable comments read as none": (G, '  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }', '  || true'),
  # xreview dt#637 r1: where a stamp line may stand, the second read, the dry run's head, the pages
- "M16 an indented stamp counts again":  (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^[[:space:]]*sen-stamp:"),
+ "M16 an indented stamp counts again":  (G, "SIGNED_RE=$'^sen-stamp:", "SIGNED_RE=$'^[[:space:]]*sen-stamp:"),
  "M17 dry run's head re-read dropped":  (G, '  [ "$head3" = "$headsha" ] \\\n', '  true \\\n'),
  "M18 pre-merge re-read dropped":       (G, 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''),
  "M19 comments not paginated":          (G, '"$GH" api --paginate "repos/$repo/issues/$pr/comments"', '"$GH" api "repos/$repo/issues/$pr/comments"'),
  # xreview dt#637 r2 (r1's awk mutants M20-M23 went with the awk: closer indent, HTML comments, lone CR, lazy quote)
- "M20 text after the stamp counts":     (G, "{7,40})[[:space:]]*$'", "{7,40})([[:space:]]|$)'"),
- "M21 text before the stamp counts":    (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^(.*[[:space:]])?sen-stamp:"),
+ "M20 text after the stamp counts":     (G, "={0,2})[[:space:]]*$'", "={0,2})([[:space:]]|$)'"),
+ # no group in the replacement: bash ERE has no non-capturing group, and one more group moves BASH_REMATCH[1] off the sha
+ "M21 text before the stamp counts":    (G, "SIGNED_RE=$'^sen-stamp:", "SIGNED_RE=$'^.*sen-stamp:"),
  "M22 the answer's shape not checked":  (G, '\'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end\'', '\'"page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64))\''),
  "M23 a NUL in a body dropped":         (G, " | tr '\\0' '?')", ")"),
  "M24 second read before the gate":     (G, [('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''), ('# Gate unless the caller already cleared THIS head.', 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n# Gate unless the caller already cleared THIS head.')]),
  "M25 dry run's head read first":       (G, [('  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\n', ''), ('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', '  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\nstamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n')]),
- "M26 a fragment anywhere in the head": (G, 'case "$headsha" in "$sha"*) stamped=1', 'case "$headsha" in *"$sha"*) stamped=1'),
+ # Flow 9358f391: the signed stamp's head check is exact; the mutant lets a fragment of the signed sha anywhere in the head do
+ "M26 a fragment anywhere in the head": (G, '[ "$sha" = "${headsha,,}" ] || continue', '[[ "${headsha,,}" == *"${sha:0:7}"* ]] || continue'),
  "M27 any other line skipped":          (G, 'c*) b64=${line#c} ;; *) return 1 ;; esac', 'c*) b64=${line#c} ;; *) continue ;; esac'),
  # friction row 2026-12-26 22:27: the PRs stacked on a branch --delete-branch removes
  "M28 stacked PRs not retargeted":      (G, '  elif ! retarget_stacked; then\n', '  elif false; then\n'),
@@ -100,9 +102,12 @@ p.write_text(s)
 PY
 
 mk() {
-  rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts" "$WORK/t/tests"
-  cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$WORK/t/scripts/"
+  rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts" "$WORK/t/tests/lib"
+  # the signed stamp (Flow 9358f391): the suites make their throwaway key with tests/lib/sen-stamp-key.sh, and pr-merge.sh
+  # reads scripts/lead-stamp.allowed_signers beside itself when DREAMTEAM_STAMP_SIGNERS is unset
+  cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$ROOT/scripts/lead-stamp.allowed_signers" "$WORK/t/scripts/"
   cp "$ROOT/tests/test-pr-tools.sh" "$ROOT/tests/test-pr-merge-stamp.sh" "$ROOT/tests/test-pr-merge-gate-line.sh" "$WORK/t/tests/"
+  cp "$ROOT/tests/lib/sen-stamp-key.sh" "$WORK/t/tests/lib/"
 }
 suite() { # RC 0 = all passed; 1 = every failing suite failed by its own FAIL lines; anything else = BROKEN (rc 99)
   local o1 o2 o3 r1 r2 r3 ok1 ok2 ok3
