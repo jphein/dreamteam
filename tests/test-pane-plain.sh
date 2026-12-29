@@ -313,5 +313,24 @@ is "dt766 r2: hearth_collect compiles no wall phrases of its own" \
 is "dt766 r2: hearth_collect reads pane_plain's FOOT_WALL" \
   "$(grep -cE '^FOOT_WALL *= *pane_plain\.FOOT_WALL' "$ROOT/scripts/hearth/hearth_collect.py")" "1"
 is "e059705e: the default footer ('? for shortcuts') is not read as idle (unmeasured)" "$(busyw "$NINE"$'\n'"  ? for shortcuts")" "unknown"
+
+
+# --tasks (Sen 12-23 20:0x): a lane waiting on its own background tasks is not stalled. The status line under the frame says
+# "N shells" or "N background tasks"; the serialhub watch's IDLE rule woke the lead twice for a lane holding 3 shells.
+tasksw() { printf '%s' "$1" | python3 -I "$PP" --tasks; }
+TFRAME() { printf '● out\n──── @lane ──\n❯ \n────\n  Opus 5.5 · effort:high · ctx 39%% (155k/1M) · 🕯 2 procs · 24812MiB free\n  ⏵⏵ bypass permissions on%s' "$1"; }
+is "--tasks: '3 shells' in the mode line" "$(tasksw "$(TFRAME ' · 3 shells · ↓ to manage')")" "3 shells"
+is "--tasks: '2 background tasks' in the mode line" "$(tasksw "$(TFRAME ' · 2 background tasks · ↓ to manage')")" "2 background tasks"
+is "--tasks: one shell" "$(tasksw "$(TFRAME ' · 1 shell · ↓ to manage')")" "1 shell"
+is "--tasks: one background task" "$(tasksw "$(TFRAME ' · 1 background task · esc to interrupt')")" "1 background task"
+is "--tasks: no tasks in the mode line is empty" "$(tasksw "$(TFRAME ' · ↓ to manage')")" ""
+is "--tasks: text above the frame ('I started 3 shells') is not the status line" "$(tasksw "$(printf 'I started 3 shells and 2 background tasks\n● out\n──── @lane ──\n❯ \n────\n  Opus 5.5 · ctx 39%%\n  ⏵⏵ bypass permissions on')")" ""
+is "--tasks: with no frame there is no status line" "$(tasksw "$(printf '  ⏵⏵ bypass permissions on · 3 shells · ↓ to manage')")" ""
+is "--tasks: a typed line in the box that says '3 shells' is not it" "$(tasksw "$(printf '──── @lane ──\n❯ run 3 shells now\n────\n  Opus 5.5 · ctx 39%%')")" ""
+is "--tasks: coloured capture (-e shaped) reads the same" "$(tasksw "$(TFRAME " · ${E}[2m3 shells${E}[0m · ↓ to manage")")" "3 shells"
+is "--tasks: one lone rule and no input box is no frame (a status-looking line under it is not read)" "$(tasksw "$(printf 'text\n──────────\n  ⏵⏵ bypass permissions on · 3 shells · ↓ to manage')")" ""
+is "--tasks: the kind is normalised to lower case (a capitalised status word)" "$(tasksw "$(TFRAME ' · 3 Shells · ↓ to manage')")" "3 shells"
+is "--tasks: the other modes are unchanged (state of the same pane)" "$(state "$(TFRAME ' · 3 shells · ↓ to manage')")" "empty"
+printf '%s' "x" | python3 -I "$PP" --nope >/dev/null 2>&1; is "an unknown mode is still a usage error (22)" "$?" "22"
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -28,6 +28,8 @@ refusing (exit 3) when it changed; mutant M47 drops that check: RED. N2 (the PAT
 before the stamp check) is said in the script's comment. Rerun: stamp all ok, local-gate all ok, pr-tools 111/111,
 testing-log 7; `PERTURB_ONLY='^M(37|4[2-7]) '` 7 mutants, 7 RED.
 
+Since the merge of main d37caf68 (2026-12-28) the mutants M42 to M47 named here are M60 to M65: main took those numbers.
+
 **Not covered:** no live PATCH was made by this PR. That a same-base PATCH makes GitHub count again rests on the manual fix of
 car-coop#28 (friction line 1288); if GitHub counts asynchronously, one re-read can still be stale, and the refusal then says
 "after a refresh". A stale count over 300 goes to the PR files endpoint, which this does not refresh.
