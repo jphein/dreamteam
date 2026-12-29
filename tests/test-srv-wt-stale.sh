@@ -1220,6 +1220,7 @@ fi
 kill "$ND" 2>/dev/null; wait "$ND" 2>/dev/null
 mkdir -p "$P3/9" && : > "$P3/9/status"; chmod 000 "$P3/9"
 run DREAMTEAM_SRVWT_PROC="$P3"; has "a process dir that cannot be searched is still unknown (control)" "$OUT" "could not be inspected"
+has "the fail line names the unknown process: pid comm step errno" "$OUT" "; unknown: 9 ? task EACCES"
 chmod 700 "$P3/9"; rm -rf "${P3:?}/9"
 mkdir -p "$P3/8"; : > "$P3/8/cwd"   # its cwd is no link (EINVAL): refused, but neither non-dumpable nor capability
 run DREAMTEAM_SRVWT_PROC="$P3"; has "a cwd refused for another reason is still unknown (control)" "$OUT" "could not be inspected"
@@ -1256,6 +1257,110 @@ if [ -n "$UM" ] && ! readlink "/proc/$UM/cwd" >/dev/null 2>&1 \
 else
   echo "SKIP: a process holding a capability this one lacks: no user manager refused by capability here"
 fi
+# --- (4) a vanished process is gone, an unknown is read once more, the unknowns are named (Flow row e00d5dbf: the first
+# live run failed "1 by the process table", and three probes minutes later found 0 uninspectable processes: a process
+# that exited or exec'd between a refused read and the follow-up). The races need a read that fails once and then
+# does not, so the driver patches the lib's os reads; the shell cases above cover the real kernel's refusals.
+cat > "$T/race.py" <<'RACE_PY'
+import errno, importlib.util, os, shutil, sys, tempfile
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
+srv = importlib.util.module_from_spec(spec); spec.loader.exec_module(srv)
+os.environ["DREAMTEAM_SRVWT_RETRY_SECS"] = "0"
+me = os.getuid()
+fails = 0
+def check(name, got, want):
+    global fails
+    if got == want:
+        print("PASS:", name)
+    else:
+        fails += 1; print(f"FAIL: {name} (got {got!r}, want {want!r})")
+T = tempfile.mkdtemp(prefix="race.")
+real_readlink, real_lstat = os.readlink, os.lstat
+def fixture(comm="sleeper\n"):
+    shutil.rmtree(T + "/proc", ignore_errors=True)
+    os.makedirs(T + "/proc/5")
+    open(T + "/proc/5/comm", "w").write(comm)
+    getattr(srv, "UNKNOWN_SEEN", []).clear()
+def patch(readlinks, lstats=None):
+    """readlinks: list of outcomes for successive reads of 5/cwd (an exception class instance, a string, or a callable)"""
+    seq = list(readlinks)
+    def rl(p, *a, **k):
+        if p.endswith("/5/cwd"):
+            o = seq.pop(0) if len(seq) > 1 else seq[0]
+            if callable(o): o = o()
+            if isinstance(o, BaseException): raise o
+            return o
+        return real_readlink(p, *a, **k)
+    def ls(p, *a, **k):
+        if p.endswith("/5/cwd") and lstats is not None:
+            if isinstance(lstats, BaseException): raise lstats
+            return lstats
+        return real_lstat(p, *a, **k)
+    os.readlink, os.lstat = rl, ls
+def unpatch():
+    os.readlink, os.lstat = real_readlink, real_lstat
+class _St: st_uid = os.getuid()
+FAKE = _St()
+EACCES = lambda: PermissionError(errno.EACCES, "denied")
+ENOENT = lambda: FileNotFoundError(errno.ENOENT, "gone")
+EIO = lambda: OSError(errno.EIO, "io")
+try:
+    # 1. refused, then the cwd entry is gone: a vanished view is gone, not unknown
+    fixture(); patch([EACCES()], ENOENT())
+    check("a view whose cwd read is refused and whose cwd then vanishes is skipped", srv.users(T + "/proc", None), (None, 0))
+    fixture(); patch([EACCES()], ProcessLookupError(errno.ESRCH, "no process"))
+    check("the same with ESRCH", srv.users(T + "/proc", None), (None, 0))
+    # control: refused, the cwd entry still there and this user's, no capability by design: unknown
+    fixture(); patch([EACCES()], FAKE)
+    check("control: refused and still there is unknown", srv.users(T + "/proc", None), (None, 1))
+    # 2. read once more: a transient refusal that reads on the second try is not unknown
+    fixture(); patch([EACCES(), "/"], FAKE)
+    check("an unknown that reads clean the second time is not counted", srv.users(T + "/proc", None), (None, 0))
+    fixture(); patch([EACCES(), "/nowhere/else"], FAKE)
+    check("a second read finds nothing under the dir", srv.users(T + "/proc", "/x/y"), (None, 0))
+    fixture(); patch([EACCES(), "/x/y/z"], FAKE)
+    check("a hit on the second read is a hit", srv.users(T + "/proc", "/x/y"), ("5", 0))
+    # both unknown, process still there: counted
+    fixture(); patch([EACCES()], FAKE)
+    check("unknown on both reads still counts", srv.users(T + "/proc", None), (None, 1))
+    # unknown twice but the process ended before the second look: gone
+    fixture()
+    patch([EACCES(), lambda: (shutil.rmtree(T + "/proc/5"), EIO())[1]], FAKE)
+    # first read: EACCES; its lstat succeeds (this user's); second read removes the dir and fails with EIO
+    check("unknown, then the process is gone at the second look: not counted", srv.users(T + "/proc", None), (None, 0))
+    # 3. names
+    fixture(); patch([EACCES()], FAKE); srv.users(T + "/proc", None)
+    check("the unknown is named: pid comm step errno", getattr(srv, "unknown_names", lambda: "")(), "5 sleeper cwd EACCES")
+    fixture("a b/c\x01\n"); patch([EACCES()], FAKE); srv.users(T + "/proc", None)
+    check("a comm is cut to a safe alphabet", getattr(srv, "unknown_names", lambda: "")(), "5 a_b_c_ cwd EACCES")
+    fixture(); patch([EIO()], FAKE); srv.users(T + "/proc", None)
+    check("another errno is named", getattr(srv, "unknown_names", lambda: "")(), "5 sleeper cwd EIO")
+    fixture()
+    for n in range(6, 11):
+        os.makedirs(f"{T}/proc/{n}"); os.makedirs(f"{T}/proc/{n}/task")
+    patch([EACCES()], FAKE)
+    shutil.rmtree(T + "/proc/5"); os.makedirs(T + "/proc/5")
+    def rl2(p, *a, **k):
+        raise PermissionError(errno.EACCES, "denied")
+    os.readlink = rl2
+    os.lstat = lambda p, *a, **k: FAKE if p.endswith("/cwd") else real_lstat(p, *a, **k)
+    srv.users(T + "/proc", None)
+    check("at most three are named", len(getattr(srv, "unknown_names", lambda: "")().split("; ")), 3)
+    fixture(); patch([EACCES(), EACCES(), EACCES(), EACCES()], FAKE); srv.users(T + "/proc", None); srv.users(T + "/proc", None)
+    check("one process seen in two passes is named once", getattr(srv, "unknown_names", lambda: "")(), "5 sleeper cwd EACCES")
+finally:
+    unpatch(); shutil.rmtree(T, ignore_errors=True)
+sys.exit(1 if fails else 0)
+RACE_PY
+RACE_OUT=$(python3 -I "$T/race.py" "$HERE/scripts/lib/srv_wt_stale.py" 2>&1); RACE_RC=$?
+while IFS= read -r l; do
+  case "$l" in PASS:*) ok "${l#PASS: }" ;; *) bad "${l#FAIL: }" ;; esac
+done <<<"$RACE_OUT"
+chk "the race driver exits 0" "$RACE_RC" 0
+# a dir held by a live readable process is dropped from the list (busy), not a fail (item 5; the fixture's proc-cwd and
+# proc-fd dirs above): the control run lists none of them and says nothing about unknowns
+run; hasnt "a dir held by a readable live process is dropped, not a fail" "$OUT" "could not be inspected"
+hasnt "and it is not in the list" "$(cat "$T/list.tsv")" $'\tproc-cwd'
 if command -v systemd-analyze >/dev/null 2>&1; then
   v=$(systemd-analyze --user verify "$HERE/systemd/dreamteam-srv-wt-stale.service" "$HERE/systemd/dreamteam-srv-wt-stale.timer" 2>&1 | grep -F 'dreamteam-srv-wt-stale' | grep -v -e 'Unknown key name' -e 'not executable' -e 'No such file' || true)   # only our units: a host's other units warn too (another unit, 2026-12-23)
   chk "units verify" "$v" ""

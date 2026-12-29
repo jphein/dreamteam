@@ -174,21 +174,9 @@ m "an unreadable owner map is a warn"  $L '    if owner_lines is None:   # a rea
 m "a seam file may be a FIFO"          $L '                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):' '                if False:'
 m "a seam file has no size cap"        $L '            if len(data) > OUT_CAP:' '            if False:'
 m "a seam open may block"              $L 'fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)' 'fd = os.open(path, os.O_RDONLY)'
-# repointed (r4 added the refused_by_design skip to this except, so the old text no longer matched: NOT APPLIED)
-m "an unlistable fd dir is no use"     $L '                fds = os.listdir(f"{v}/fd")
-            except GONE:
-                continue
-            except OSError as e:
-                if refused_by_design(v, me, e):
-                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
-                unknown += 1
-                break' '                fds = os.listdir(f"{v}/fd")
-            except GONE:
-                continue
-            except OSError as e:
-                if refused_by_design(v, me, e):
-                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
-                break'
+# repointed (r4 added the refused_by_design skip to this except, so the old text no longer matched: NOT APPLIED);
+# again for e00d5dbf (users() split into inspect(), which returns the unknown instead of counting it)
+m "an unlistable fd dir is no use"     $L '            return found, ("fd", e)' '            return found, None'
 # "another user's process is read" is retired (#648): without the uid gate, another user's cwd is refused to this one
 # and its entry is that user's, so refused_by_design skips it the same way; the gate stays as the cheaper first guard
 m "a process that ended is unknown"    $L 'GONE = (FileNotFoundError, ProcessLookupError)' 'GONE = (ProcessLookupError,)'
@@ -238,16 +226,17 @@ m "an unreadable fold holds nothing"   $L '                except OSError as e:
 # no mutant for the realpath OSError after the spelling's stat: a refusal (a loop, a refused search) already stops the
 # spelling's stat, so only a race between the two reaches it (kept as defense, like the base's)
 # --- xreview #631 r3: repointed (views and users rewritten; the final pass gained the owner re-read) and new ---------
-m "a process cwd does not keep"     $L '            if hit(cwd):' '            if False:'
-m "an open file does not keep"      $L '                if hit(target):' '                if False:'
+# repointed for e00d5dbf (the inspect() split, here and in the holder, root and refused mutants below)
+m "a process cwd does not keep"     $L '        if hit(cwd):' '        if False:'
+m "an open file does not keep"      $L '            if hit(target):' '            if False:'
 # "an uninspectable cwd is no use" is folded into "every refused cwd is skipped" (#648: the same mutation of the new text)
 m "a live thread is not read"       $L '    return [base] + [f"{base}/task/{t}" for t in tids]' '    return [base]'
 m "an unreadable task list is skipped" $L '    except GONE:
         tids = []' '    except OSError:
         tids = []'
-m "the scan stops at a holder"      $L '            if hit(cwd):
-                found = found or pid' '            if hit(cwd):
-                return pid, unknown'
+m "the scan stops at a holder"      $L '        if hit:
+            found = found or pid' '        if hit:
+            return pid, unknown'
 m "no final busy re-read"           $L '        why = free(path)
         if why == "stat":' '        why = None
         if why == "stat":'
@@ -261,19 +250,17 @@ m "a live leader hides its threads" $L '    base = f"{proc}/{pid}"
         pass
     try:
         tids'
-m "a cwd hit skips the fds"         $L '            if hit(cwd):
-                found = found or pid' '            if hit(cwd):
-                found = found or pid
-                continue'
-m "a holder skips the other threads" $L '                if hit(target):
-                    found = found or pid' '                if hit(target):
-                    found = found or pid
-                    bad = True
-                    break'
-m "a cwd holder skips the other threads" $L '            if hit(cwd):
-                found = found or pid' '            if hit(cwd):
-                found = found or pid
-                break'
+m "a cwd hit skips the fds"         $L '        if hit(cwd):
+            found = True' '        if hit(cwd):
+            found = True
+            continue'
+m "a holder skips the other threads" $L '            if hit(target):
+                found = True' '            if hit(target):
+                return True, None'
+m "a cwd holder skips the other threads" $L '        if hit(cwd):
+            found = True' '        if hit(cwd):
+            found = True
+            break'
 m "no table pass at the end"        $L '        _, unread = users(proc, None)' '        unread = 0'
 m "an unreadable table at the end is ok" $L '    if unread < 0:
         return "fail"' '    if False:
@@ -306,16 +293,10 @@ m "an absent raw spelling is fine"  $L '    if st_raw is None or (st_raw.st_dev,
         return "fail", f"{field(raw_base)}' '    if st_raw is not None and (st_raw.st_dev, st_raw.st_ino) != (st.st_dev, st.st_ino):
         return "fail", f"{field(raw_base)}'   # repointed #641 r3: NOT APPLIED since #631 r7 copied the line for lane cwds
 m "an absent raw lane cwd is fine"  $L '        if st_raw is None or (st_raw.st_dev' '        if st_raw is not None and (st_raw.st_dev'   # #641 r3: its twin
-m "no root read"                    $L '            if root is not None and hit(root):' '            if False:'
-# repointed (r4 added the refused_by_design skip to this except, so the old text no longer matched: NOT APPLIED)
-m "an unreadable root is fine"      $L '            except OSError as e:
-                if refused_by_design(v, me, e):
-                    continue   # the cwd read, then the view turned unreadable by design (non-dumpable, a setuid exec)
-                unknown += 1
-                break
-            if root is not None' '            except OSError:
-                root = None
-            if root is not None'
+m "no root read"                    $L '        if root is not None and hit(root):' '        if False:'
+# repointed (r4 added the refused_by_design skip to this except, so the old text no longer matched: NOT APPLIED);
+# again for e00d5dbf: an unreadable root reads as no root, and the fds are still read
+m "an unreadable root is fine"      $L '            return found, ("root", e)' '            root = None'
 m "no lane re-read with no row"     $L '    lane_cwds, failed = lane_cwds_or_fail(list_secs, err_path)
     if failed:
         return failed
@@ -513,27 +494,27 @@ m "a non-dumpable process is unknown"    $L '        if os.lstat(f"{view}/cwd").
             return True' '        if os.lstat(f"{view}/cwd").st_uid != me:
             return False'
 m "a process with a capability is unknown" $L '    return theirs is not None and mine is not None and theirs & ~mine != 0' '    return False'
-m "every refused cwd is skipped"         $L '                if refused_by_design(v, me, e):
-                    continue   # this view only' '                if True:
-                    continue   # this view only'   # repointed #648 r1, and again for the root and fd branches below
+m "every refused cwd is skipped"         $L '            if refused_by_design(v, me, e):
+                continue   # this view only' '            if True:
+                continue   # this view only'   # repointed #648 r1, and again for the root and fd branches below
 # 12-24 08:26 live run: a cwd read, then the root or the fds refused by design (a process turning non-dumpable between
 # the reads). No "a refused root is never by design": no fixture makes readlink of root alone refuse (EACCES needs the
 # view dir unsearchable, which refuses the cwd first); the root branch's control is the EINVAL case
-m "every refused root is skipped"       $L '                if refused_by_design(v, me, e):
-                    continue   # the cwd read, then' '                if True:
-                    continue   # the cwd read, then'
-m "every refused fd dir is skipped"     $L '                if refused_by_design(v, me, e):
-                    continue   # the kernel guards' '                if True:
-                    continue   # the kernel guards'
-m "a refused fd dir is never by design" $L '                if refused_by_design(v, me, e):
-                    continue   # the kernel guards' '                if False:
-                    continue   # the kernel guards'
-m "every refused fd entry is skipped"   $L '                    if refused_by_design(v, me, e):
-                        break   # this view only, as above' '                    if True:
-                        break   # this view only, as above'
-m "a refused fd entry is never by design" $L '                    if refused_by_design(v, me, e):
-                        break   # this view only, as above' '                    if False:
-                        break   # this view only, as above'
+m "every refused root is skipped"       $L '            if refused_by_design(v, me, e):
+                continue   # the cwd read, then' '            if True:
+                continue   # the cwd read, then'
+m "every refused fd dir is skipped"     $L '            if refused_by_design(v, me, e):
+                continue   # the kernel guards' '            if True:
+                continue   # the kernel guards'
+m "a refused fd dir is never by design" $L '            if refused_by_design(v, me, e):
+                continue   # the kernel guards' '            if False:
+                continue   # the kernel guards'
+m "every refused fd entry is skipped"   $L '                if refused_by_design(v, me, e):
+                    break   # this view only, as above' '                if True:
+                    break   # this view only, as above'
+m "a refused fd entry is never by design" $L '                if refused_by_design(v, me, e):
+                    break   # this view only, as above' '                if False:
+                    break   # this view only, as above'
 # #648 r1 points 2, 4, 7 (point 6, the caller's effective set, has no mutant: the test runs with no capabilities, so
 # permitted and effective are equal there)
 m "a line with extra fields parses"     $L '        if (len(f) != sep + 4 or' '        if (len(f) < sep + 4 or'
@@ -551,6 +532,18 @@ m "a base that cannot be stat'ed skips the mount check" $L '    if not BASE:
 m "any cwd error is by design"          $L '    if err.errno not in (errno.EACCES, errno.EPERM):
         return False
 ' ''
+# transient unknown (Flow row e00d5dbf): a vanished view is gone, an unknown is read again, the unknowns are named
+m "a vanished view is unknown"          $L '    except GONE:
+        return True   # the process or view ended since the refusal: gone, which the caller skips (not unknown)' '    except GONE:
+        return False'
+m "an unknown is not read again"        $L 'hit2, bad = inspect(proc, pid, me, real)' 'hit2, bad = False, bad'
+m "a process gone at the re-read counts" $L 'bad = None   # it ended between the two reads: gone' 'pass'
+m "the re-read hit is dropped"          $L 'hit = hit or hit2' 'pass'
+m "unknowns are never named"            $L '    if len(UNKNOWN_SEEN) >= SEEN_CAP or any(s[0] == pid for s in UNKNOWN_SEEN):
+        return' '    return'
+m "more than three are named"           $L 'SEEN_CAP = 3' 'SEEN_CAP = 99'
+m "one process is named twice"          $L ' or any(s[0] == pid for s in UNKNOWN_SEEN):' ':'
+m "a comm is printed raw"               $L 'SAFE_COMM.sub("_", name)[:15]' 'name[:15]'
 # no mutant for the shallow recency limit: it is documented and pinned by a case, not a rule
 echo "perturb srv-wt-stale: $red red, $notred still green, $na not applied"
 [ "$notred" = 0 ] && [ "$na" = 0 ]

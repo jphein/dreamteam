@@ -47,7 +47,11 @@ A directory directly under the base is LISTED when all of this holds:
      done), a kernel reference with no path in the fd table (a UNIX socket bound in the dir reads socket:[n], an
      inotify watch and an io_uring fixed file read anon_inode:…, an fd in flight over SCM_RIGHTS is in no table), a
      memory-mapped file with no open fd, and a process that starts after the final pass. An inspectable process of
-     this user that cannot be read is unknown;
+     this user that cannot be read is unknown, but only after it was read once more (DREAMTEAM_SRVWT_RETRY_SECS, default
+     0.2 s later) and is still there and still unreadable: a view that vanished between a refusal and the follow-up
+     read is gone, and so is a process that exited or exec'd in between (the first live run failed on one that was
+     gone minutes later, Flow row e00d5dbf). The fail line names up to three such processes as `pid comm step errno`;
+     a dir held by a live, readable process is dropped from the list (never a fail);
   5. no registered lane's cwd is at or below it, and it is not inside a lane's cwd (`lane-registry.sh list`, its
      fifth column, made canonical with realpath like the base; a lane cwd of "/" holds every dir; a record that is
      not exactly six tab-separated fields is a fail, since a tab or a newline inside a cwd splits it). A cwd is
@@ -81,7 +85,9 @@ Settings (each also a test seam): DREAMTEAM_SRVWT_BASE (~/srv/wt), DREAMTEAM_SRV
 DREAMTEAM_SRVWT_LANES (a file holding `lane-registry.sh list` output; default: run it), DREAMTEAM_SRVWT_OWNERS (a file
 holding `owner-map.sh list` output; default: run it), DREAMTEAM_SRVWT_PROC (/proc), DREAMTEAM_SRVWT_NOW (epoch
 seconds), DREAMTEAM_SRVWT_OUT, DREAMTEAM_SRVWT_ERR, DREAMTEAM_SRVWT_LIST_SECS (1 to 600, default 60: how long a
-reader may take). DREAMTEAM_SRVWT_MOUNTINFO (/proc/self/mountinfo) and DREAMTEAM_SRVWT_SYSBLOCK (/sys/dev/block) are
+reader may take), DREAMTEAM_SRVWT_RETRY_SECS (0 to 10, default 0.2: the pause before an unknown process is read again).
+Memory: the measurer's own is small (`du -skx` held 10 MB over 600k hard-linked files); the unit's 2.4 G peak is page cache and
+slab charged to its cgroup, bounded by MemoryHigh=1G / MemoryMax=3G in systemd/dreamteam-srv-wt-stale.service. DREAMTEAM_SRVWT_MOUNTINFO (/proc/self/mountinfo) and DREAMTEAM_SRVWT_SYSBLOCK (/sys/dev/block) are
 test seams: the fail-closed refusals and the overlay and loop cases; a real bind is the probe's."""
 import errno
 import os
@@ -572,10 +578,114 @@ def refused_by_design(view, me, err):
     try:
         if os.lstat(f"{view}/cwd").st_uid != me:
             return True
+    except GONE:
+        return True   # the process or view ended since the refusal: gone, which the caller skips (not unknown)
     except OSError:
         return False
     theirs, mine = cap_set(f"{view}/status", "CapPrm"), cap_set("/proc/self/status", "CapEff")
     return theirs is not None and mine is not None and theirs & ~mine != 0
+
+
+UNKNOWN_SEEN = []   # up to 3 (pid, comm, step, errno name) of this user's processes that stayed unknown, for the fail line
+SEEN_CAP = 3
+SAFE_COMM = re.compile(r"[^A-Za-z0-9_.+-]")
+
+
+def retry_secs():
+    """The pause before an unknown process is read once more (DREAMTEAM_SRVWT_RETRY_SECS, 0 to 10; default 0.2)."""
+    raw = os.environ.get("DREAMTEAM_SRVWT_RETRY_SECS", "")
+    try:
+        v = float(raw) if raw != "" else 0.2
+    except ValueError:
+        return 0.2
+    return v if 0 <= v <= 10 else 0.2
+
+
+def comm_of(proc, pid):
+    """The process's name for the fail line: its own comm file (this user's process), cut to a safe alphabet and 15
+    characters (the kernel's limit); "?" when it cannot be read. Never a path."""
+    try:
+        with open(f"{proc}/{pid}/comm", encoding="utf-8", errors="replace") as fh:
+            name = fh.readline(64).strip()
+    except OSError:
+        return "?"
+    return SAFE_COMM.sub("_", name)[:15] or "?"
+
+
+def note_unknown(proc, pid, step, err):
+    """Remember the first SEEN_CAP distinct unknown processes (one pid is named once, whatever the pass)."""
+    if len(UNKNOWN_SEEN) >= SEEN_CAP or any(s[0] == pid for s in UNKNOWN_SEEN):
+        return
+    UNKNOWN_SEEN.append((pid, comm_of(proc, pid), step, errno.errorcode.get(err.errno, "E?") if err.errno else "E?"))
+
+
+def unknown_names():
+    """The remembered unknowns as "pid comm step errno", joined by "; " (empty when none)."""
+    return "; ".join(" ".join(s) for s in UNKNOWN_SEEN)
+
+
+def inspect(proc, pid, me, real):
+    """(a hit under `real` among this process's cwd, root and fds; None, or (step, error) of the first thing about it
+    that stayed unknown). A process or view that ended is gone, never unknown."""
+    found = False
+
+    def hit(target):
+        return real is not None and under(target, real)
+
+    try:
+        if os.stat(f"{proc}/{pid}").st_uid != me:
+            return False, None
+    except GONE:
+        return False, None
+    except OSError as e:
+        return False, ("stat", e)
+    try:
+        places = views(proc, pid)
+    except GONE:
+        return False, None
+    except OSError as e:
+        return False, ("task", e)
+    for v in places:
+        try:
+            cwd = os.readlink(f"{v}/cwd")
+        except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
+            continue
+        except OSError as e:
+            if refused_by_design(v, me, e):
+                continue   # this view only: another thread of the process may still be read (#648 r1 point 5)
+            return found, ("cwd", e)
+        if hit(cwd):
+            found = True
+        try:   # its root too: a process chrooted into the dir holds it whatever its cwd (xreview #631 r5)
+            root = os.readlink(f"{v}/root")
+        except GONE:   # the view ended (its fds go with it below), or a fixture with no root: no hit
+            root = None
+        except OSError as e:
+            if refused_by_design(v, me, e):
+                continue   # the cwd read, then the view turned unreadable by design (non-dumpable, a setuid exec)
+            return found, ("root", e)
+        if root is not None and hit(root):
+            found = True
+        try:
+            fds = os.listdir(f"{v}/fd")
+        except GONE:
+            continue
+        except OSError as e:
+            if refused_by_design(v, me, e):
+                continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
+            return found, ("fd", e)
+        for fd in fds:
+            try:
+                target = os.readlink(f"{v}/fd/{fd}")
+            except GONE:
+                continue
+            except OSError as e:
+                if refused_by_design(v, me, e):
+                    break   # this view only, as above
+                return found, ("fdlink", e)
+            if hit(target):
+                found = True
+    return found, None
 
 
 def users(proc, real):
@@ -585,73 +695,33 @@ def users(proc, real):
     only. A process that ended since the listing is skipped. A process whose <proc>/<pid> is not this user's (another
     user's), and one whose cwd the kernel refuses by design (refused_by_design: non-dumpable, or holding a capability
     this process lacks), is skipped: it cannot be read (the stated limit); so is a view whose root, fd dir or an fd
-    is refused that way after its cwd was read. Any other error on one of this user's processes is unknown, never "not in use"; the caller fails the run
-    (xreview #631 r1). An unreadable process table raises."""
+    is refused that way after its cwd was read. A view that vanished between a refusal and the follow-up read is gone
+    (refused_by_design). Any other error on one of this user's processes is unknown, never "not in use"; the caller
+    fails the run (xreview #631 r1), but only after the process was read ONCE MORE after retry_secs() (the lead host
+    runs many short-lived processes: a first live run failed on one that was gone minutes later). It counts only when
+    the second read is also unknown and the process still exists; the first FEW such processes are kept in
+    UNKNOWN_SEEN for the fail line. An unreadable process table raises."""
     me, unknown, found = os.getuid(), 0, None
-
-    def hit(target):
-        return real is not None and under(target, real)
-
     for pid in os.listdir(proc):
         if not pid.isdigit():
             continue
-        try:
-            if os.stat(f"{proc}/{pid}").st_uid != me:
-                continue
-            places = views(proc, pid)
-        except GONE:
-            continue
-        except OSError:
-            unknown += 1
-            continue
-        for v in places:
-            try:
-                cwd = os.readlink(f"{v}/cwd")
-            except GONE:   # this view ended (an exited leader, a thread gone): its fds went with it
-                continue
-            except OSError as e:
-                if refused_by_design(v, me, e):
-                    continue   # this view only: another thread of the process may still be read (#648 r1 point 5)
-                unknown += 1
-                break
-            if hit(cwd):
-                found = found or pid
-            try:   # its root too: a process chrooted into the dir holds it whatever its cwd (xreview #631 r5)
-                root = os.readlink(f"{v}/root")
-            except GONE:   # the view ended (its fds go with it below), or a fixture with no root: no hit
-                root = None
-            except OSError as e:
-                if refused_by_design(v, me, e):
-                    continue   # the cwd read, then the view turned unreadable by design (non-dumpable, a setuid exec)
-                unknown += 1
-                break
-            if root is not None and hit(root):
-                found = found or pid
-            try:
-                fds = os.listdir(f"{v}/fd")
-            except GONE:
-                continue
-            except OSError as e:
-                if refused_by_design(v, me, e):
-                    continue   # the kernel guards the fd dir as it guards the cwd: the same stated limit
-                unknown += 1
-                break
-            bad = False
-            for fd in fds:
-                try:
-                    target = os.readlink(f"{v}/fd/{fd}")
-                except GONE:
-                    continue
-                except OSError as e:
-                    if refused_by_design(v, me, e):
-                        break   # this view only, as above
-                    unknown += 1
-                    bad = True
-                    break
-                if hit(target):
-                    found = found or pid
+        hit, bad = inspect(proc, pid, me, real)
+        if bad:
+            time.sleep(retry_secs())
+            hit2, bad = inspect(proc, pid, me, real)
+            hit = hit or hit2
             if bad:
-                break
+                try:
+                    os.stat(f"{proc}/{pid}")
+                except GONE:
+                    bad = None   # it ended between the two reads: gone
+                except OSError:
+                    pass
+        if hit:
+            found = found or pid
+        if bad:
+            unknown += 1
+            note_unknown(proc, pid, bad[0], bad[1])
     return found, unknown
 
 
@@ -995,12 +1065,12 @@ def main():
         return "fail", (f"incomplete: {by_stat + by_du + by_proc} dir(s) under {fbase} could not be measured "
                         f"({by_stat} by stat: the dir, an entry or its git state; {by_du} by du: no exit 0 or no "
                         f"total; {by_proc} by the process table: a process of this user could not be inspected); "
-                        f"{len(rows)} listed in {fout} so far")
+                        f"{len(rows)} listed in {fout} so far{named()}")
     if unread < 0:
         return "fail", f"could not read the process table: {why_table}"
     if unread:
         return "fail", (f"incomplete: {unread} process(es) of this user could not be inspected, so a dir in use "
-                        f"could be listed; {len(rows)} listed in {fout} so far")
+                        f"could be listed; {len(rows)} listed in {fout} so far{named()}")
     if not rows:
         return "ok", f"no dir under {fbase} is over {min_mb} MiB and quiet > {quiet_h} h"
     per = {}
@@ -1012,6 +1082,12 @@ def main():
     return "warn", (f"{len(rows)} dirs under {fbase} over {min_mb} MiB, quiet > {quiet_h} h, no process cwd, root or open path, no lane cwd: "
                     f"{total:.1f} G: {parts}; list {fout}; review candidates: the owner checks each for "
                     f"uncommitted, unpushed or untracked work before removing it")
+
+
+def named():
+    """The fail line's tail naming up to three unknown processes (pid comm step errno), or nothing."""
+    names = unknown_names()
+    return f"; unknown: {names}" if names else ""
 
 
 def mount_check(base, d):
