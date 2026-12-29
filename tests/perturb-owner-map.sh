@@ -115,4 +115,6 @@ mp "kl.py: no source still exits 0"        'return 0 if read and good else 1' 'r
 mp "kl.py: the catalog is not read"        '            if agents:
                 read += 1' '            if False:
                 read += 1'
+mp "kl.py: aliases are not read"           'al = a.get("aliases")' 'al = None'
+mp "kl.py: an aliases string is split"     'if isinstance(al, list):' 'if al:'
 echo "perturb-owner-map: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]

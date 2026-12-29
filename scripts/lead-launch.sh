@@ -2,11 +2,18 @@
 # lead-launch.sh — the ONE way the fleet lead's Claude Code is started again: by the watchdog (which types exactly
 # `bash <this file>` into the lead's pane and nothing else) or by a person (lead.session's launch= line names it).
 #
-#   bash scripts/lead-launch.sh [STATE]  who the lead is comes from lead.session in the state directory, read here.
+#   bash scripts/lead-launch.sh [--fresh] [STATE]  who the lead is comes from lead.session in the state directory, read here.
 #       STATE, when given (the watchdog always gives it), is the state directory the CALLER locked and read. The
 #       launcher derives its own ($LEAD_WATCHDOG_STATE, else ~/.local/state/dreamteam) from the environment it runs
 #       in, which is the pane's and may differ from the caller's. If the two are not the same directory it REFUSES
 #       (exit 3) before it opens any lock: both sides lock the same file or nothing is started.
+#
+#       --fresh starts the lead on a NEW session id (`claude --session-id <new uuid>`, never --resume) with a brief that
+#       says to read its HANDOFF first (Flow row d3158a29): for a lead whose old session is too heavy or ended to resume.
+#       Everything else is the resume form's: the lock, the "no lead is there" checks on the RECORDED id, the scope, the
+#       model, the flags. The launcher does NOT write lead.session: the new session's own SessionStart hook
+#       (scripts/lead-session-write.sh) records the new id when it starts in the lead's pane, and from then on the watchdog
+#       resumes that id. Until that hook has run the record still names the old id (the watchdog's reconcile also fixes it).
 #
 # Why a launcher (xreview #281 round 2): a watchdog that checks "is a lead alive" and then types a command can
 # always lose to a lead that starts in between; no number of repeated checks makes that atomic. So the last check
@@ -28,9 +35,10 @@
 # The lock's descriptor is closed for everything this script starts (the body runs as `launch 8>&-`), so the lock
 # ends at the exec and nothing else ever holds it.
 #
-# A refusal prints one line on stderr and writes it to lead-launch.last (for the watchdog's line). Exit: 3 no
-# valid record · 4 a lead is already there · 5 no scope runner · 6 the directory or the env file · 75 another
-# launch holds the lock · 126 the exec did not happen.
+# A refusal prints one line on stderr, writes it to lead-launch.last (for the watchdog's line) and appends it to
+# lead-launch.log. Exit: 3 no valid record · 4 a lead is already there · 5 no scope runner · 6 the directory or the
+# env file · 7 the scope name is still loaded with no lead running in it · 75 another launch holds the lock ·
+# 126 the exec did not happen.
 # THE ENV FILE IS TRUSTED CODE (xreview #480 r1): it is sourced in this shell (it exists to export the lead's environment),
 # so whatever it does to the launcher's own state (a function named exec, readonly or unset launcher variables, traps)
 # is outside every guarantee here, the scope and the model alike. It is the same-uid file every Claude here sources;
@@ -43,6 +51,8 @@ shopt -s execfail                       # a failed exec comes back here and is r
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 # shellcheck source=lib/lead-record.sh
 . "$here/lib/lead-record.sh" || exit 2
+# shellcheck source=lib/lead-scope.sh
+. "$here/lib/lead-scope.sh" || exit 2
 STATE="${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}"
 ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 # The lead's model when the env file names none: docs/MODEL-POLICY.md, the Sen row (JP 12-06); tests/test-lead-watchdog.sh
@@ -50,12 +60,16 @@ ENVF="${LEAD_LAUNCH_ENV:-$HOME/.config/claude-code/env.sh}"
 readonly LEAD_MODEL_DEFAULT=claude-mythos-5-1
 # The lead's agent-mail sender name (4e below). READONLY before the env file is sourced, like the model fallback.
 readonly LEAD_MAIL_FROM=sen
-refuse() {  # <exit code> <reason>
+refuse() {  # <exit code> <reason>: stderr, lead-launch.last (the watchdog's line; it clears it before typing) and
+    # lead-launch.log (kept: every refusal, so one the watchdog cleared or a person's terminal lost is still on record)
     echo "lead-launch: refused: $2" >&2
     printf '%s %s\n' "$(date +%s)" "$2" > "$STATE/lead-launch.last" 2>/dev/null
+    printf '%s exit %s%s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$([ "${FRESH:-0}" = 1 ] && echo ' (--fresh)')" "$2" >> "$STATE/lead-launch.log" 2>/dev/null
     exit "$1"
 }
-[ "$#" -le 1 ] || { echo "lead-launch: refused: usage: lead-launch.sh [STATE]" >&2; exit 3; }
+FRESH=0
+if [ "${1:-}" = "--fresh" ]; then FRESH=1; shift; fi
+[ "$#" -le 1 ] || { echo "lead-launch: refused: usage: lead-launch.sh [--fresh] [STATE]" >&2; exit 3; }
 [ -d "$STATE" ] || { echo "lead-launch: refused: no state directory $STATE" >&2; exit 3; }
 if [ "$#" -eq 1 ]; then
     mine=$(cd "$STATE" && pwd -P) || mine=""
@@ -73,14 +87,22 @@ exec 8>"$STATE/lead.lock" || refuse 75 "cannot open the lead lock"
 flock -w "$LOCKWAIT" 8 || { exec 8>&-; refuse 75 "the lead lock is still held after $LOCKWAIT s (the watchdog or another launch)"; }      # closed first: no child of the refusal holds it
 
 launch() {
-    local holders
+    local holders holds
     # tests only (a plain path): runs after the lock is taken, before the look
     [[ "${LEAD_LAUNCH_TEST_HOOK:-}" =~ $LR_PLAIN ]] && "$LEAD_LAUNCH_TEST_HOOK" >/dev/null 2>&1
     if holders=$(lead_id_holders "$LR_SID"); then
         refuse 4 "a lead is already there: the session id is in the command line of $(echo $holders)"
     fi
-    if [ -z "${LEAD_SCOPE_RUN+x}" ] && systemctl --user is-active --quiet "$LR_UNIT.scope" 2>/dev/null; then
-        refuse 4 "a lead is already there: its scope $LR_UNIT.scope is active"
+    # the scope name must be FREE: active, or loaded and not active (a failed scope, or a dead one a foreign process
+    # keeps), makes systemd-run fail with "already loaded" after the exec, where nothing can be logged any more
+    # (Flow d3ab3264, 2026-12-25: --fresh failed that way with no line anywhere). So it is asked here, and the refusal
+    # names the scope's state and what it holds.
+    if [ -z "${LEAD_SCOPE_RUN+x}" ] && lead_scope_held "$LR_UNIT"; then
+        holds=$(lead_scope_list)
+        if [ "$LS_ACTIVE" = active ]; then
+            refuse 4 "a lead is already there: its scope $LR_UNIT.scope is active; it holds $holds"
+        fi
+        refuse 7 "the lead's scope $LR_UNIT.scope is still loaded (${LS_ACTIVE:-unknown}) and holds $holds: systemd-run cannot make a scope of that name (lead-watchdog moves what it holds out after 2 passes, or move it by hand)"
     fi
     lead_runner || refuse 5 "$LR_ERR: the lead is never started outside its named scope"
     cd "$LR_CWD" || refuse 6 "cannot enter the recorded directory"
@@ -119,7 +141,16 @@ launch() {
     # 4d. the resume brief: one initial prompt, so a relaunched lead re-arms its watches without waiting to be asked
     #     (row 0f36e0d9). Built here, from the clock only: never from the record, the env file or the session, so
     #     nothing a record holds can reach the lead's input. One argv, after the options, never starting with `-`.
-    BRIEF="relaunched by lead-watchdog at $(date '+%Y-%m-%d %H:%M %Z'): re-arm your watches (sen-watch, plan-chat watch: scratch/lead/watch-once.sh <sen|serialhub>), then read the tail of your session and the mail since"
+    WATCHES="re-arm your watches (sen-watch, plan-chat watch: scratch/lead/watch-once.sh <sen|serialhub>)"
+    BRIEF="relaunched by lead-watchdog at $(date '+%Y-%m-%d %H:%M %Z'): $WATCHES, then read the tail of your session and the mail since"
+    if [ "$FRESH" = 1 ]; then
+        # --fresh: a new id from the kernel (a uuid in the same shape lead.session accepts), the HANDOFF brief, no --resume.
+        read -r NEWSID < /proc/sys/kernel/random/uuid || refuse 126 "cannot draw a new session id"
+        [[ "$NEWSID" =~ ^$LR_UUID$ ]] || refuse 126 "the new session id is not in the expected form"
+        BRIEF="started fresh by lead-launch at $(date '+%Y-%m-%d %H:%M %Z'): read your HANDOFF first (scratch/lead/HANDOFF.md), then $WATCHES and read the mail since"
+        exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --session-id "$NEWSID" --permission-mode bypassPermissions --model "$MODEL" "$BRIEF"
+        refuse 126 "the scope runner could not be started"
+    fi
     exec "${LR_RUN[@]}" --unit="$LR_UNIT" -p ManagedOOMPreference=avoid claude --resume "$LR_SID" --permission-mode bypassPermissions --model "$MODEL" "$BRIEF"
     refuse 126 "the scope runner could not be started"
 }

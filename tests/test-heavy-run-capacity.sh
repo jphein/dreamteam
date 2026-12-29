@@ -17,14 +17,16 @@ ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-cap.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 BGS=()
-cleanup() { local p; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
+cleanup() { [ "$BASHPID" = "$$" ] || return 0; local p; for p in "${BGS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1
+export HEAVY_RUN_QPOLL_MIN=1   # a test seam: the 30 s floor between queue looks is test-heavy-run-admit.sh's; here looks stay quick
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/dfshim/df"; chmod +x "$T/dfshim/df"; export PATH="$T/dfshim:$PATH"
-unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO
+unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_SLOTS HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_LANE_CAP HEAVY_RUN_MEMINFO
 export HEAVY_RUN_MEM_FLOOR_MB=0   # section 9 sets the floor; elsewhere the host's memory never decides
+export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
 export HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host unless a case says so
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
@@ -122,11 +124,39 @@ HEAVY_RUN_MAX_HOLD=0 bash "$S" --wait 10 -- bash -c 'sleep 2; exit 3'; rc=$?
 [ $rc -eq 3 ] && ok "HEAVY_RUN_MAX_HOLD=0: no cap, CMD's status" || bad "no cap: rc $rc"
 HEAVY_RUN_MAX_HOLD=1 bash "$S" --wait 10 --who q6 -- bash -c "cat '$L.holder' > '$T/h6'; exit 5"; rc=$?
 [ $rc -eq 5 ] && ok "a short job under the cap keeps its status" || bad "short under cap: rc $rc"
-gcap=$(sed -n 's/.*HEAVY_RUN_MAX_HOLD:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
+gcap=$(sed -n 's/^ *HOLDDEF=\([0-9]*\);.*/\1/p' "$S" | head -n 1)
 [ "$gcap" = 3600 ] && ok "default hold cap 3600 s" || bad "default cap: $gcap"
 HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_MAX_HOLD=1 bash "$S" --small --wait 10 -- bash -c "cat '$T/small.holder' > '$T/h6s'; sleep 2; exit 6" 2>/dev/null; rc=$?
 [ $rc -eq 6 ] && ok "a small job has no hold cap" || bad "small capped: rc $rc"
 grep -q 'slot=1/1 long-after=[0-2][0-9]:[0-5][0-9] cwd=' "$T/h6s" && ! grep -q ' until=' "$T/h6s" && ok "a small job: one slot, no until= (only the 15-min long-after mark)" || bad "small holder: $(cat "$T/h6s")"
+
+# 6s. the small slot's cap (Flow d573fa5a): a --small job is stopped at 900 s from inside the run, exit 76. A shim records
+# every timeout call (the real 900 is what gets wired); HEAVY_RUN_SMALL_CAP=2 scales the clock (it can only lower the
+# cap), so `sleep 10` stands for a 16-minute job. The shim also cuts the 30 s kill grace to 1 s.
+mkdir -p "$T/clock"; RT=$(command -v timeout)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/timeout.log"\nif [ "$1 $2" = "-k 30" ]; then shift 2; exec %s -k 1 "$@"; fi\nexec %s "$@"\n' "$T" "$RT" "$RT" > "$T/clock/timeout"
+chmod +x "$T/clock/timeout"
+capped() { : > "$T/timeout.log"; PATH="$T/clock:$PATH" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_LONG_LOCK="$T/long" bash "$S" "$@" 2> "$T/e6c"; }
+asked() { grep -c "^-k 30 $1 " "$T/timeout.log"; }
+line76='stopped at the --small cap (2s; the 15-min rule): resubmit without --small'
+t0=$SECONDS; HEAVY_RUN_SMALL_CAP=2 capped --small --wait 10 -- sleep 10; rc=$?
+[ $rc -eq 76 ] && [ $((SECONDS - t0)) -lt 9 ] && ok "small cap: a job past the cap is stopped, exit 76" || bad "small cap: rc $rc after $((SECONDS - t0))s"
+[ "$(grep -c "$line76" "$T/e6c")" = 1 ] && ok "small cap: one line says to resubmit without --small" || bad "small cap line: $(cat "$T/e6c")"
+HEAVY_RUN_SMALL_LOCK="$T/small" bash "$S" --small --wait 0 -- true 2>/dev/null && ok "small cap: the slot is free after" || bad "small cap: slot held after"
+capped --small --wait 10 -- true; rc=$?
+[ $rc -eq 0 ] && [ "$(asked 900)" = 1 ] && ok "small cap: the limit wired is timeout -k 30 900" || bad "small cap wiring: $(tr '\n' '|' < "$T/timeout.log" | cut -c1-200)"
+n=0; for v in 901 86400 0 '' x; do HEAVY_RUN_SMALL_CAP=$v HEAVY_RUN_MAX_HOLD=0 capped --small --wait 10 -- true; [ "$(asked 900)" = 1 ] && n=$((n + 1)); done
+[ "$n" = 5 ] && ok "small cap: no value lifts or raises it (HEAVY_RUN_SMALL_CAP, HEAVY_RUN_MAX_HOLD=0)" || bad "small cap lifted: $n of 5 wired 900"
+HEAVY_RUN_SMALL_CAP=2 capped --small --wait 10 -- bash -c "trap '' TERM; sleep 10"; rc=$?
+[ $rc -eq 76 ] && ok "small cap: a job that ignores TERM is killed: 76" || bad "small cap, TERM ignored: rc $rc"
+capped --small --wait 10 -- bash -c 'exit 124'; rc=$?
+[ $rc -eq 124 ] && ! grep -q 'small cap' "$T/e6c" && ok "small cap: a job's own 124 inside the cap stays 124" || bad "small own 124: rc $rc $(cat "$T/e6c")"
+capped --small --wait 10 -- bash -c 'exit 6'; rc=$?
+[ $rc -eq 6 ] && ok "small cap: a job inside the cap keeps its status" || bad "small inside cap: rc $rc"
+HEAVY_RUN_SMALL_CAP=2 capped --long --wait 10 -- sleep 3; rc=$?
+[ $rc -eq 0 ] && [ "$(asked 900)$(asked 2)" = 00 ] && ok "small cap: --long has none" || bad "long capped: rc $rc $(cat "$T/timeout.log")"
+HEAVY_RUN_SMALL_CAP=2 capped --wait 10 -- sleep 3; rc=$?
+[ $rc -eq 0 ] && [ "$(asked 3600)" = 1 ] && ok "small cap: a heavy job keeps its own 3600 s hold cap" || bad "heavy cap: rc $rc $(cat "$T/timeout.log")"
 
 # 7. TERM to the wrapper reaches the job's whole process group
 bash "$S" --wait 10 -- bash -c "sleep 30 & echo \$! > '$T/c7'; sleep 30" & wp=$!
@@ -243,7 +273,8 @@ rm -f "$(tk 1)"
 mkdir -p "$T/swshim"
 RHEAD=$(command -v head); RPY=$(command -v python3)
 { printf '#!/usr/bin/env bash\n'
-  printf 'if [ "${!#}" = "${SW_T:-}" ] && [ -e "$SW_ARM" ]; then\n'
+  printf 'on=0; for a in "$@"; do [ "$a" != "${SW_T:-}" ] || on=1; done   # the ticket among the args (one reader call per look reads several)\n'
+  printf 'if [ "$on" = 1 ] && [ -e "$SW_ARM" ]; then\n'
   printf '  rm -f "$SW_ARM" "$SW_T"\n'
   printf '  case "$SW_KIND" in fifo) mkfifo "$SW_T" ;; link) ln -s "$SW_SRC" "$SW_T" ;; esac\n'
   printf '  : > "$SW_DONE"\nfi\n'
@@ -370,14 +401,14 @@ timeout 30 env PATH="$T/dshim:$T/mshim:$PATH" MSEQ_TARGET="$T/meminfo" MSEQ_N="$
 #     0 s and every later look made a non-blocking try with no sleep: a busy poll to the deadline. A flock shim counts the
 #     tries; after the first look a failed try sleeps (at most to the deadline), so a 1 s wait makes a handful, not dozens
 mkdir -p "$T/fshim"; RFL=$(command -v flock)
-{ printf '#!/usr/bin/env bash\n'; printf 'echo x >> "$FLK_LOG"\n'; printf 'exec %q "$@"\n' "$RFL"; } > "$T/fshim/flock"
+{ printf '#!/usr/bin/env bash\n'; printf 'echo "$*" >> "$FLK_LOG"\n'; printf 'exec %q "$@"\n' "$RFL"; } > "$T/fshim/flock"
 chmod +x "$T/fshim/flock"
 mi 8000000; rm -f "$T/rel3" "$T/hl3" "$T/flk.log" "$T/ran1c" "$T/e1c"
 bg flock "$T/small9c" bash -c "touch '$T/hl3'; for i in \$(seq 600); do [ -e '$T/rel3' ] && break; sleep 0.05; done"
 waitfor "[ -e '$T/hl3' ]" || bad "9c 1c: the lock holder never started"
 timeout 30 env PATH="$T/fshim:$PATH" FLK_LOG="$T/flk.log" bash "$S" --small --wait 1 -- touch "$T/ran1c" 2> "$T/e1c" </dev/null; rc=$?
 : > "$T/rel3"
-TRIES=$(grep -c . "$T/flk.log" 2>/dev/null); TRIES=${TRIES:-0}
+TRIES=$(grep -c ' 9$' "$T/flk.log" 2>/dev/null); TRIES=${TRIES:-0}   # tries on the slot lock (fd 9); the queue lock's own calls are not tries
 [ $rc -eq 75 ] && [ ! -e "$T/ran1c" ] && [ "$TRIES" -ge 1 ] && [ "$TRIES" -le 4 ] && grep -q 'not acquired in 1s' "$T/e1c" \
   && ok "9c: a holder past a 1s deadline: $TRIES lock tries, then 75, CMD not run (no busy poll in the last second)" \
   || bad "9c: holder past the deadline: rc $rc, $TRIES lock tries (want 1-4), ran $([ -e "$T/ran1c" ] && echo yes || echo no): $(tr '\n' '|' < "$T/e1c" | cut -c1-200)"

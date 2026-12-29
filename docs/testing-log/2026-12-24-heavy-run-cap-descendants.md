@@ -31,3 +31,20 @@ the job) had their match text updated for the tag in the launch line. They were 
 read (another user, a setuid program), is not found. That limit is stated in the script header. The start-time check against
 pid reuse is not tested. Nothing tests a nested heavy-run keeping the outer tag. The sweep holds the slot for up to about
 GRACE + 2 s more after the cap.
+
+## 2026-12-29: main merged in (drain-gpu1, finish register)
+
+- Main merged at d365797e. Three files conflicted:
+  - `scripts/heavy-run.sh`:
+    - the header: main's hold-cap text (FULL RUN 7200, submitted=, frozen waiters) plus this PR's descendant paragraph,
+      which now says only the heavy hold cap sweeps, not main's newer `--small` cap;
+    - the launch: main's line (small cap, the admission-lock fd `{AFD}` closed, PIPE reset) with the tag added. The
+      fallback launch is now `env -- "$TAGV=1" …`, since the tag needs env.
+  - `tests/test-heavy-run.sh`: main's section 22 (the perturb bar) kept; this PR's section renumbered 23.
+  - `tests/perturb-heavy-run.sh`: main's launch mutants with the tag; "cap: job not tagged" matches main's PIPE launch.
+- test-heavy-run at the merge: 402/0. The merged test over main's heavy-run.sh: 396/6, all six in section 23. The
+  escapees of that red run (nested timeout, its child, the setsid loop) were gone afterwards, via the test's own reap.
+- perturb-heavy-run, five mutants (MUTANT_TIMEOUT=480; the control is 219 s on gpu1 under load, past the default 150):
+  inherited ignores kept, PIPE not reset, old env drops the job, cap: no sweep, cap: job not tagged. All RED.
+- Open design question: #725 ends a capped job's processes by systemd scope membership ("never by a process group, a
+  session or a pattern"). This PR finds them by an environment tag. Sen decides which one goes forward.

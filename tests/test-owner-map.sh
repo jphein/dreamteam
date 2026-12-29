@@ -347,17 +347,20 @@ om check extra; [ "$?" = 22 ] && ok "check takes no argument" || bad "check with
 # the real sources (known_lanes.py), hermetic: a throwaway root with the libs, a fixture catalog, an overlay, no registry
 R2="$T/root"; mkdir -p "$R2/scripts/lib"; cp "$ROOT"/scripts/lib/{config_merge,org_lookup}.py "$R2/scripts/lib/"; cp "${KNOWN_LANES_PY:-$ROOT/scripts/lib/known_lanes.py}" "$R2/scripts/lib/known_lanes.py"
 printf '{"org": {}}\n' > "$R2/config.json"; printf '{"ownerMap": {"knownLanes": ["far-lane", "Bad Name"]}}\n' > "$R2/config.testhost.json"
-printf 'agents:\n  - id: cat-lane\n    status: active\n  - id: old-lane\n    status: retired\n  - id: plain-lane\n' > "$T/agents.yaml"
+printf 'agents:\n  - id: cat-lane\n    status: active\n    aliases: [cat-deadlines, "Bad Alias", 7]\n  - id: old-lane\n    status: retired\n    aliases: [old-alias]\n  - id: plain-lane\n    aliases: xy\n' > "$T/agents.yaml"
 kl() { env -u DREAMTEAM_OWNER_MAP_LANES CLAUDE_PLUGIN_ROOT="$R2" DREAMTEAM_HOST=testhost DREAMTEAM_AGENTS_CATALOG="$T/agents.yaml" "$@"; }
 seed; kl bash "$S" add k1 cat-lane >/dev/null 2>&1; [ "$?" = 0 ] && ok "known: an active catalog id" || bad "catalog id refused"
 seed; kl bash "$S" add k2 plain-lane >/dev/null 2>&1; [ "$?" = 0 ] && ok "known: a catalog id with no status" || bad "no-status id refused"
 seed; kl bash "$S" add k3 far-lane >/dev/null 2>&1; [ "$?" = 0 ] && ok "known: a lane in the overlay's knownLanes" || bad "overlay lane refused"
 seed; kl bash "$S" add k4 old-lane >/dev/null 2>&1; [ "$?" = 6 ] && ok "unknown: a retired catalog id" || bad "retired id accepted"
+seed; kl bash "$S" add k6 cat-deadlines >/dev/null 2>&1; [ "$?" = 0 ] && ok "known: an active agent's catalog alias (Flow 5550c573)" || bad "catalog alias refused"
+seed; kl bash "$S" add k7 old-alias >/dev/null 2>&1; [ "$?" = 6 ] && ok "unknown: a retired agent's alias" || bad "retired alias accepted"
+seed; kl bash "$S" add k8 x >/dev/null 2>&1; [ "$?" = 6 ] && ok "unknown: a letter of an aliases string (a string is not a list)" || bad "aliases string split"
 seed; kl DREAMTEAM_AGENTS_CATALOG=off DREAMTEAM_HOST=nohost bash "$S" add k5 cat-lane >/dev/null 2> "$T/err"; rc=$?
 [ "$rc" = 6 ] && grep -q "no lane name could be read" "$T/err" && ok "no source readable: exit 6" || bad "no source: rc=$rc $(cat "$T/err")"
 kl DREAMTEAM_AGENTS_CATALOG=off DREAMTEAM_HOST=nohost python3 -I "$R2/scripts/lib/known_lanes.py" "$R2" > "$T/out" 2>/dev/null; rc=$?
 [ "$rc" = 1 ] && [ ! -s "$T/out" ] && ok "known_lanes.py itself: no source read is exit 1, no names" || bad "helper no source: rc=$rc $(cat "$T/out")"
 kl python3 -I "$R2/scripts/lib/known_lanes.py" "$R2" > "$T/out" 2>/dev/null; rc=$?
-[ "$rc" = 0 ] && [ "$(tr '\n' ' ' < "$T/out")" = "cat-lane far-lane plain-lane " ] && ok "known_lanes.py itself: the names, sorted, the bad overlay entry dropped, exit 0" || bad "helper ok: rc=$rc $(cat "$T/out")"
+[ "$rc" = 0 ] && [ "$(tr '\n' ' ' < "$T/out")" = "cat-deadlines cat-lane far-lane plain-lane " ] && ok "known_lanes.py itself: the names, sorted, the bad overlay entry and bad aliases dropped, a string aliases not split, exit 0" || bad "helper ok: rc=$rc $(cat "$T/out")"
 
 echo "owner-map: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

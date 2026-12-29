@@ -15,7 +15,7 @@
 # Inside a Claude Code session (CLAUDECODE): an attached run past HEAVY_RUN_ATTACHED_MAX is stopped (124, lock freed,
 # job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --probe and
 # this host by --host cap at most once; --detach returns at once and its log ends with the job's status, the unit
-# gets only PATH and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
+# gets only PATH (without the entries under ~/.claude) and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
 # --small: this host only, under ionice -c3 nice -n 15 (stubbed), on its own lock apart from the heavy one (default
 # ~/.cache/heavy-small.lock), --probe --small; 22 with --host or on a gate host (by short name, the default list too); the
 # class is named on the pick line, in the holder file and on a detached unit's first log line; cap and detach stay small.
@@ -41,7 +41,7 @@ pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-run.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
-cleanup() { [ -n "${BG:-}" ] && kill $BG 2>/dev/null; wait 2>/dev/null; rm -rf -- "$T"; }
+cleanup() { [ "$BASHPID" = "$$" ] || return 0; [ -n "${BG:-}" ] && kill $BG 2>/dev/null; wait 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 # run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd to the test's own directory"; exit 1; }
@@ -55,8 +55,10 @@ L="$T/lock"; H="$T/lock.holder"
 unset AGENT_MAIL_FROM ASK_WHO
 unset CLAUDECODE   # the suite runs inside a session too; section 17 sets it where it means to
 # one slot, whatever host runs the suite: the gate hosts default to two (tests/test-heavy-run-capacity.sh covers slots)
-unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD; export HEAVY_RUN_SLOTS=1
+unset HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_LANE_CAP; export HEAVY_RUN_SLOTS=1   # a gate submitter's lane cap (cap 1 serial gates) reaches the suite through the unit; the order rows assume the default
 export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run-capacity.sh's; here the host's memory never decides
+export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
+export HEAVY_RUN_QPOLL=2 HEAVY_RUN_QPOLL_MIN=1   # the old 2 s look (a test seam: the 30 s floor is test-heavy-run-admit.sh's)
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 
@@ -201,7 +203,7 @@ bash "$S" --wait 0 -- true 2>/dev/null; rc=$?
 kill $SP 2>/dev/null; wait $SP 2>/dev/null; BG=""
 # a waiter's own ticket names its pid and that pid's start time, and is gone once it holds
 bash "$S" --wait 20 --who holder13 -- sleep 2 & BG=$!
-waitfor "[ -s '$H' ]"
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]"   # and out of the queue: the holder file is written before the holder's own ticket goes, and a count must not take that ticket for the waiter's
 bash "$S" --wait 30 -- true 2>/dev/null & WP=$!
 waitfor "[ \"\$(qcount)\" -ge 1 ]"
 tn=$(cd "$Q" && echo *)
@@ -213,7 +215,7 @@ bash "$S" --wait 20 -- bash -c "ls -A '$Q' > '$T/q13own'"
 [ -e "$T/q13own" ] && [ ! -s "$T/q13own" ] && ok "a holding run has left the queue" || bad "holder still queued: $(cat "$T/q13own")"
 # Sen 2026-12-15: a waiter SIGKILLed in line must never block the one behind it
 bash "$S" --wait 20 --who holder13b -- sleep 2 & BG=$!
-waitfor "[ -s '$H' ]"
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]"
 bash "$S" --wait 30 -- touch "$T/ranA" 2>/dev/null & A=$!
 waitfor "[ \"\$(qcount)\" -ge 1 ]"
 bash "$S" --wait 30 -- bash -c "date +%s > '$T/ranB'" 2>/dev/null & B=$!
@@ -226,7 +228,7 @@ t0=$SECONDS; wait $B; rc=$?; el=$((SECONDS - t0)); wait $BG; BG=""
 # arrival order is run order: four waiters, staggered, behind one holder
 : > "$T/log13"
 bash "$S" --wait 20 --who holder13c -- sleep 2 & BG=$!
-waitfor "[ -s '$H' ]"
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]"
 pids=""
 for i in 1 2 3 4; do
   bash "$S" --wait 60 -- bash -c 'echo "$1" >> "$0"; sleep 0.3' "$T/log13" "$i" 2>/dev/null & pids="$pids $!"
@@ -400,6 +402,33 @@ j=$(sigbits "$T/ign16d")
 [ $rc -eq 0 ] && grep -q 'lane-tmp-run\.sh' "$T/ign16d" && [ "$j" = 0 ] \
   && ok "inherited HUP+INT ignores are reset in the lane-tmp-run wrapper too" \
   || bad "16d: rc $rc, wrapper bits $j, out [$(tr '\n' ' ' < "$T/ign16d")] stderr [$(cat "$T/e16d")]"
+# 16f. SIGPIPE too (friction 2026-12-27 06:03): a systemd user unit, so every --detach job, starts with SIGPIPE ignored
+# (IgnoreSIGPIPE= defaults to yes), and a Claude Code session's shell hands it on ignored as well; a suite that tests
+# SIGPIPE was then red only through heavy-run. Control first, as in 16; uncapped, capped and --small.
+pipebit() { local v; v=$(sed -n 's/^SigIgn:[[:space:]]*//p' "$1"); [ -n "$v" ] || { echo x; return; }; echo $(( (0x$v >> 12) & 1 )); }
+bash -c 'trap "" PIPE; exec grep ^SigIgn: /proc/self/status' > "$T/ign-ctl-pipe"
+c=$(pipebit "$T/ign-ctl-pipe")
+# The --small case runs only where --small runs at all: a gate host that is not a lane host refuses --small by design
+# (#555), so there the case is SKIPPED with a line naming why, never forced through a HEAVY_RUN_LANE_HOSTS override
+# (gpu0 read this row red after #796, Sen 2026-12-27 22:31). The lists are heavy-run's own defaults unless set.
+me16f=$(hostname -s 2>/dev/null || hostname); me16f=$(printf '%s' "${me16f%%.*}" | tr 'A-Z' 'a-z')
+gates16f=${HEAVY_RUN_HOSTS-$(sed -n 's/.*HEAVY_RUN_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)}
+lanes16f=${HEAVY_RUN_LANE_HOSTS-$(sed -n 's/.*HEAVY_RUN_LANE_HOSTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)}
+gates16f=$(printf '%s' "$gates16f" | tr ',\n' '  ' | tr 'A-Z' 'a-z'); lanes16f=$(printf '%s' "$lanes16f" | tr ',\n' '  ' | tr 'A-Z' 'a-z')
+gateonly16f=0
+case " $gates16f " in *" $me16f "*) case " $lanes16f " in *" $me16f "*) ;; *) gateonly16f=1 ;; esac ;; esac
+for how in "0" "60" "0 --small"; do
+  read -r hold cls <<< "$how"
+  if [ "$cls" = --small ] && [ "$gateonly16f" = 1 ]; then
+    echo "SKIP: 16f ($how): this host ($me16f) is a gate host (HEAVY_RUN_HOSTS: $gates16f) and not a lane host (HEAVY_RUN_LANE_HOSTS: $lanes16f), where --small never runs (#555); the case runs on a lane host"
+    continue
+  fi
+  HEAVY_RUN_MAX_HOLD=$hold bash -c "trap '' PIPE; exec bash '$S' --wait 20 $cls -- grep ^SigIgn: /proc/self/status" > "$T/ign16f" 2> "$T/e16f"; rc=$?
+  j=$(pipebit "$T/ign16f")
+  [ "$c" = 1 ] && [ $rc -eq 0 ] && [ "$j" = 0 ] \
+    && ok "an inherited SIGPIPE ignore is reset to default in the job (hold $hold${cls:+, $cls}; control saw it set)" \
+    || bad "16f ($how): control bit $c, rc $rc, job bit $j, stderr [$(cat "$T/e16f")]"
+done
 # 16b. the reset keeps the job's own status and its arguments exactly (a dash-led one among them)
 HEAVY_RUN_MAX_HOLD=0 bash -c "trap '' HUP INT; exec bash '$S' --wait 20 -- bash -c 'printf \"%s|\" \"\$@\"; exit 9' x -i 'a b'" > "$T/o16b" 2>&1; rc=$?
 [ $rc -eq 9 ] && [ "$(cat "$T/o16b")" = "-i|a b|" ] && ok "after the reset: CMD's status (9) and its arguments arrive exactly" \
@@ -489,6 +518,29 @@ grep -qx "cc=none np=none lock=$T/lock" "$T/d17/job.log" && ok "the unit gets PA
   || bad "17f env: $(cat "$T/d17/job.log")"
 grep -qx -- '--user' "$STUB_SDR_LOG" && grep -qx -- '--collect' "$STUB_SDR_LOG" && grep -qx -- '--attached' "$STUB_SDR_LOG" \
   && ok "a collected user unit, its inner run --attached" || bad "17f args: $(tr '\n' ' ' < "$STUB_SDR_LOG")"
+# 17f2. a unit that starts with SIGPIPE ignored, as systemd's do: the detached job still has it at default (see 16f)
+bash -c "trap '' PIPE; exec bash '$S' --detach '$T/d17/pipe.log' --who pipe --wait 20 -- grep ^SigIgn: /proc/self/status" 2> "$T/e17f2"; rc=$?
+waitfor "grep -q '^heavy-run: exit' '$T/d17/pipe.log' 2>/dev/null" || sleep 5
+j=$(pipebit "$T/d17/pipe.log")
+[ $rc -eq 0 ] && [ "$j" = 0 ] && ok "--detach: a unit's SIGPIPE ignore is reset to default in the job" \
+  || bad "17f2: rc $rc, job bit $j, log [$(cat "$T/d17/pipe.log")] $(cat "$T/e17f2")"
+# 17j. --detach: the unit's PATH has no entry under ~/.claude (a session's rm-guard shim, 2026-12-20: a suite that forbids
+# touching ~/.claude read 87 setup errors); every other entry stays, in order. An attached run keeps the caller's PATH.
+c17=$HOME/.claude; p17=$PATH   # the test's own PATH, with its df stub
+PATH="$c17/rm-guard/ab12:$T/x dir:$c17:$HOME/.claude-other/bin:$c17/plugins/bin:$p17:$HOME/x/.claude/bin:$c17/last" \
+  bash "$S" --detach "$T/d17/path.log" --wait 20 -- bash -c 'echo "path=$PATH"' 2> "$T/e17j"; rc=$?
+[ $rc -eq 0 ] && grep -qxF "PATH=$T/x dir:$HOME/.claude-other/bin:$p17:$HOME/x/.claude/bin" "$STUB_SDR_LOG" \
+  && ok "--detach: ~/.claude and its subdirectories dropped from the unit's PATH, the rest kept in order" \
+  || bad "17j: rc $rc $(grep '^PATH=' "$STUB_SDR_LOG") $(cat "$T/e17j")"
+waitfor "grep -q '^heavy-run: exit' '$T/d17/path.log' 2>/dev/null" || sleep 5
+grep -q '^path=' "$T/d17/path.log" && ! grep '^path=' "$T/d17/path.log" | tr ':=' '\n\n' | grep -qE "^$c17(/|\$)" \
+  && ok "the detached job itself sees no ~/.claude entry" || bad "17j job: $(cat "$T/d17/path.log")"
+PATH="$p17:/opt/a b/bin" bash "$S" --detach "$T/d17/path2.log" --wait 20 -- true 2>/dev/null
+grep -qxF "PATH=$p17:/opt/a b/bin" "$STUB_SDR_LOG" && ok "control: a PATH with no ~/.claude entry is passed as it is" \
+  || bad "17j control: $(grep '^PATH=' "$STUB_SDR_LOG")"
+waitfor "grep -q '^heavy-run: exit' '$T/d17/path2.log' 2>/dev/null" || sleep 5
+o17=$(PATH="$c17/rm-guard/ab12:$p17" bash "$S" --wait 20 -- bash -c 'echo "$PATH"' 2>/dev/null)
+case $o17 in "$c17/rm-guard/ab12:$p17"*) ok "control: an attached run keeps the caller's PATH" ;; *) bad "17j attached: $o17" ;; esac
 # 17g. --detach refusals: a relative log, a log with no directory, with --attached, with --probe (22); CMD never runs
 for args in "--detach rel.log" "--detach $T/nodir/x.log" "--detach $T/d17/y.log --attached"; do
   bash "$S" $args --wait 20 -- touch "$T/ran17g" 2>/dev/null; rc=$?
@@ -958,7 +1010,7 @@ rm -f "$T/ran19d"
 HEAVY_RUN_SMALL_WARN=1 bash "$S" --small --wait 20 --who warn-a -- bash -c 'cat "$0" > "$1"; sleep 3; exit 5' "$SH19" "$T/s19e" 2> "$T/e19e"; rc=$?
 [ $rc -eq 5 ] && [ "$(grep -c 'heavy-run: past 1s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule)' "$T/e19e")" = 1 ] && grep -q 'run a job this long with --long' "$T/e19e" \
   && ok "--small past HEAVY_RUN_SMALL_WARN: warned once, ran on to its status (5)" || bad "19e: rc $rc $(cat "$T/e19e")"
-grep -q ' class=small pid=[0-9]* start=20[^ ]* slot=1/1 long-after=[0-2][0-9]:[0-5][0-9] cwd=' "$T/s19e" && ok "--small: the holder line says long-after=HH:MM" || bad "19e holder: $(cat "$T/s19e" 2>/dev/null)"
+grep -q ' class=small pid=[0-9]* start=20[^ ]* submitted=20[^ ]* slot=1/1 long-after=[0-2][0-9]:[0-5][0-9] cwd=' "$T/s19e" && ok "--small: the holder line says long-after=HH:MM" || bad "19e holder: $(cat "$T/s19e" 2>/dev/null)"
 # a job shorter than the mark: no warn, and the run does not wait out the mark
 t0=$SECONDS; HEAVY_RUN_SMALL_WARN=30 bash "$S" --small --wait 20 -- true 2> "$T/e19e2"; rc=$?
 [ $rc -eq 0 ] && [ $((SECONDS - t0)) -lt 10 ] && ! grep -q 'past ' "$T/e19e2" && ok "--small under the mark: no warn, returns at once" || bad "19e short: rc $rc $((SECONDS - t0))s $(cat "$T/e19e2")"
@@ -979,15 +1031,18 @@ HEAVY_RUN_SMALL_WARN=1 bash "$S" --wait 20 -- sleep 2 2> "$T/e19e6"; rc=$?
 # a leftover sleep is killed (by pid) once seen: it would hold the caller's stdout pipe open for its whole mark, so a
 # gate reading this suite's output through $( ) stalls ~2 h on a red here (the 595 mutant gate, 12-22 13:04)
 reap_mark() { local p; for p in $(pgrep -x sleep -a 2>/dev/null | awk -v w="$1" '$3 == w {print $1}'); do kill "$p" 2>/dev/null; done; }
+# the marks are this run's own (from its pid): pgrep reads the whole host, and two runs of this suite at once saw each
+# other's sleeps when the values were fixed (serialhub 2026-12-27)
+M19=$((100000 + $$ % 90000 * 10))
 left=""
 for k in 1 2 3 4 5; do
-  HEAVY_RUN_SMALL_WARN=$((7730 + k)) bash "$S" --small --wait 20 -- true 2>/dev/null
-  pgrep -x sleep -a 2>/dev/null | grep -q " $((7730 + k))\$" && left="$left $((7730 + k))"
+  HEAVY_RUN_SMALL_WARN=$((M19 + k)) bash "$S" --small --wait 20 -- true 2>/dev/null
+  pgrep -x sleep -a 2>/dev/null | grep -q " $((M19 + k))\$" && left="$left $((M19 + k))"
 done
 for k in $left; do reap_mark "$k"; done
 [ -z "$left" ] && ok "the mark's sleep is gone with the job (5 immediate jobs)" || bad "19e warner left:$left"
 for sg in TERM HUP; do
-  w=$([ "$sg" = TERM ] && echo 7741 || echo 7742)
+  w=$([ "$sg" = TERM ] && echo $((M19 + 6)) || echo $((M19 + 7)))
   # the mark's sleep up means the trap is set (it is set first); the pause lets the wrapper reach its wait, the place
   # a signal must not be read as the mark (L13 of the 595 gate survived when the signal came before it, 12-22)
   HEAVY_RUN_SMALL_WARN=$w bash "$S" --small --wait 20 --who sig-$sg -- sleep 30 2> "$T/e19s$sg" & BG=$!; waitfor "[ -s '$SH19' ]"
@@ -1033,7 +1088,7 @@ j=$(bash "$S" --queue --json 2>&1); rc=$?
 printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["free"] is True and d["holder"] is None and d["queue"] == [] and d["class"] == "heavy" and d["host"], d' 2>/dev/null \
   && [ $rc -eq 0 ] && ok "queue --json: a free host" || bad "20 json free: rc $rc $j"
 bash "$S" --wait 30 --who q-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20" & BG=$!
-waitfor "[ -s '$H' ]" || bad "20: holder never appeared"
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20: holder never appeared"
 bash "$S" --wait 30 --who q-first -- true 2>/dev/null & W1=$!
 waitfor "[ \$(qcount) -ge 1 ]" || bad "20: first waiter never queued"
 bash "$S" --wait 30 --who q-second -- true 2>/dev/null & W2=$!
@@ -1180,7 +1235,7 @@ l=$(jl jr-a)
   && ok "record: end, host, who, class, queue 0, holder -, wait 0 or 1, run >=1 s, exit 3, cmd" || bad "record line: [$l]"
 # 21b. a waiter behind a holder and a queued run: queue 1 at entry, the holder named, its wait counted; the give-up is a line too
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold -- sleep 3 & BG=$!
-waitfor "[ -s '$JLK.holder' ]" || bad "record: the holder never took the lock"
+waitfor "[ -s '$JLK.holder' ] && [ -z \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the holder never took the lock"
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q1 -- true 2>/dev/null & Q1=$!
 waitfor "[ -n \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the first waiter never queued"
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 0 --who jr-busy -- true 2>/dev/null; rc=$?
@@ -1188,12 +1243,14 @@ HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-q2 -- 
 wait $BG $Q1 2>/dev/null; BG=""
 [ $rc -eq 75 ] && [[ "$(jl jr-busy)" =~ \ queue=1\ holder=jr-hold\ wait=[01]\ run=0\ exit=75\ cmd=true$ ]] \
   && ok "record: a --wait 0 give-up is a line: queue 1, the holder named, run 0, exit 75" || bad "record give-up: rc $rc [$(jl jr-busy)]"
-[ $rc2 -eq 0 ] && [[ "$(jl jr-q2)" =~ \ queue=1\ holder=jr-hold\ wait=[1-9][0-9]*\ run=0\ exit=0\ cmd=true$ ]] \
+# run= is whole seconds too (SECONDS before and after CMD), so `true` reads run=1 when the two land in different seconds,
+# as on a loaded gate host (two of them 12-24, the line: ... wait=4 run=1 exit=0 cmd=true): bound it like wait= in 21a.
+[ $rc2 -eq 0 ] && [[ "$(jl jr-q2)" =~ \ queue=1\ holder=jr-hold\ wait=[1-9][0-9]*\ run=[01]\ exit=0\ cmd=true$ ]] \
   && ok "record: a waiter behind a queued run: queue 1 at entry, the holder named, its wait counted" || bad "record waiter: rc $rc2 [$(jl jr-q2)]"
 [ "$(wc -l < "$JL")" -eq 5 ] && ok "record: five runs, five lines (the holder and the first waiter too)" || bad "record: $(wc -l < "$JL") lines"
 # 21b2. a --wait N timeout (not acquired in N s) is a line too: its wait counted, run 0, exit 75
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold2 -- sleep 4 & BG=$!
-waitfor "[ -s '$JLK.holder' ]" || bad "record: the second holder never took the lock"
+waitfor "[ -s '$JLK.holder' ] && [ -z \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the second holder never took the lock"
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 1 --who jr-tmo -- true 2>/dev/null; rc=$?
 wait $BG 2>/dev/null; BG=""
 [ $rc -eq 75 ] && [[ "$(jl jr-tmo)" =~ \ queue=0\ holder=jr-hold2\ wait=[1-9][0-9]*\ run=0\ exit=75\ cmd=true$ ]] \
@@ -1240,58 +1297,93 @@ touch "$T/rel21j"; wait $BG $B2 2>/dev/null; BG=""
 [ $rc -eq 75 ] && [[ "$(jl jr-s3)" =~ \ holder=jr-s2\ .*\ exit=75\ cmd=true$ ]] \
   && ok "record: on a 2-slot host a holder in slot 2 is named" || bad "record 2-slot holder: rc $rc [$(jl jr-s3)]"
 
-# 22. the hold cap ends every descendant (Flow 221f413b): timeout's TERM goes to the job's process group, and a child in
+# 22. the perturb bar's look at a job script (Flow 6c4676a8, 80c91003).
+# 22a-b (6c4676a8): the script is read whole. A long script whose FIRST line runs a perturb was let through: under
+# pipefail the reader's early exit on a match (grep -q) left the comment filter to die of SIGPIPE (141), and the
+# pipeline's status read as "no match". A long benign script still runs (control).
+rm -f t18h/ran-p t18h/ran-m t18h/ran-d
+{ echo 'bash t18h/perturb-y.sh'; for _ in $(seq 1 4000); do echo ': benign line padding the script well past one pipe buffer of text, 64 KiB and more'; done; } > t18h/big-m.sh
+{ echo 'touch t18h/ran-d'; for _ in $(seq 1 4000); do echo ': benign line padding the script well past one pipe buffer of text, 64 KiB and more'; done; } > t18h/big-ok.sh
+dflt serialhub bash "$S" --wait 5 -- bash t18h/big-m.sh 2> "$T/e22a"; rc=$?
+[ $rc -eq 22 ] && nojob && grep -q 'never runs on a gate host' "$T/e22a" \
+  && ok "22a: a long job script whose first line runs a perturb is barred (22)" || bad "22a long perturb script: rc $rc $(head -c 300 "$T/e22a")"
+rm -f t18h/ran-d
+dflt serialhub bash "$S" --wait 5 -- bash t18h/big-ok.sh 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-d ] && ok "22b: a long benign job script runs (control)" || bad "22b long benign script: rc $rc"
+# 22c-h (80c91003): only the script in execution position is read (CMD's program, or the first operand of an
+# interpreter, after wrappers such as env, timeout, nice); an operand the script reads as data is not. A data file that
+# names mutant records, handed to a benign job, runs (c). Still barred: a wrapped job script (d: timeout; e: env with
+# -u and VAR=val), a job script run as the program itself (f), a python job (g), a script after interpreter options (h).
+printf 'touch t18h/ran-d\n' > t18h/job-d.sh
+printf 'mutant records read by the job: none of them run here\n' > t18h/notes.txt
+rm -f t18h/ran-d
+dflt serialhub bash "$S" --wait 5 -- bash t18h/job-d.sh t18h/notes.txt 2> "$T/e22c"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-d ] && ok "22c: a benign job given a data file that names mutants runs" || bad "22c data file: rc $rc $(head -c 300 "$T/e22c")"
+dflt serialhub bash "$S" --wait 5 -- timeout -k 5 30 bash t18h/job-m.sh 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22d: a job script under timeout that runs a perturb is barred (22)" || bad "22d timeout wrapper: rc $rc"
+dflt serialhub bash "$S" --wait 5 -- env -u XX FOO=1 bash t18h/job-m.sh 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22e: a job script under env -u X VAR=val that runs a perturb is barred (22)" || bad "22e env wrapper: rc $rc"
+cp t18h/job-m.sh t18h/job-mx.sh; chmod +x t18h/job-mx.sh
+dflt serialhub bash "$S" --wait 5 -- t18h/job-mx.sh 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22f: a job script run as the program that runs a perturb is barred (22)" || bad "22f program script: rc $rc"
+printf 'import subprocess\nsubprocess.run(["bash", "t18h/mutant-z.sh"])\n' > t18h/job-p.py
+dflt serialhub bash "$S" --wait 5 -- python3 -u t18h/job-p.py 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22g: a python job (after -u) that runs a mutant is barred (22)" || bad "22g python job: rc $rc"
+dflt serialhub bash "$S" --wait 5 -- bash -e t18h/job-m.sh t18h/notes.txt 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && nojob && ok "22h: bash -e JOB DATA: the job script is still read and barred (22)" || bad "22h bash -e: rc $rc"
+rm -f t18h/ran-p t18h/ran-m t18h/ran-d
+# 23. the hold cap ends every descendant (Flow 221f413b): timeout's TERM goes to the job's process group, and a child in
 # a group of its own (a nested timeout, setsid) outlived the cap and ran on outside any slot. Each process the job starts
 # carries the run's tag in its environment; at the cap every one still running is named, sent TERM, KILL after
 # HEAVY_RUN_CAP_GRACE seconds, and one still running after that is named as running outside any slot.
 gone() { [ -n "$1" ] && ! kill -0 "$1" 2>/dev/null; }
-reap22() { local p; for p in "$@"; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done; }   # a red run leaves no stray
-# 22a. a nested timeout (its own process group) and its child: both ended at the cap, the escapee named
-cat > "$T/job22a.sh" <<'EOF'
-timeout 300 bash -c 'echo $$ > "$1"; exec sleep 300' x "$1/in22a" &
-echo $! > "$1/to22a"
+reap23() { local p; for p in "$@"; do [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; done; }   # a red run leaves no stray
+# 23a. a nested timeout (its own process group) and its child: both ended at the cap, the escapee named
+cat > "$T/job23a.sh" <<'EOF'
+timeout 300 bash -c 'echo $$ > "$1"; exec sleep 300' x "$1/in23a" &
+echo $! > "$1/to23a"
 sleep 30
 EOF
 t0=$SECONDS
-HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=2 bash "$S" --wait 10 -- bash "$T/job22a.sh" "$T" 2> "$T/e22a"; rc=$?; el=$((SECONDS - t0))
-to=$(cat "$T/to22a" 2>/dev/null); in=$(cat "$T/in22a" 2>/dev/null)
-[ $rc -eq 124 ] && ok "22a: a capped job with a nested timeout: 124" || bad "22a: rc $rc $(cat "$T/e22a")"
-waitfor "gone '$to' && gone '$in'" && ok "22a: the nested timeout ($to) and its child ($in) ended at the cap" \
-  || bad "22a: still running after the cap: timeout $to $(kill -0 "$to" 2>/dev/null && echo alive) child $in $(kill -0 "$in" 2>/dev/null && echo alive)"
-grep -q "hold cap: .*outlived.*pid=$to timeout 300 " "$T/e22a" && ok "22a: the escaped timeout is named (pid and command)" || bad "22a: escapee not named: $(cat "$T/e22a")"
-[ $el -le 12 ] && ok "22a: ended in ${el}s" || bad "22a: took ${el}s"
-reap22 "$to" "$in"
-# 22b. an escapee (setsid) that ignores TERM gets KILL after the grace, and the KILL is said
-cat > "$T/job22b.sh" <<'EOF'
-setsid bash -c 'trap "" TERM; echo $$ > "$1"; while :; do sleep 0.2; done' x "$1/in22b" &
+HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=2 bash "$S" --wait 10 -- bash "$T/job23a.sh" "$T" 2> "$T/e23a"; rc=$?; el=$((SECONDS - t0))
+to=$(cat "$T/to23a" 2>/dev/null); in=$(cat "$T/in23a" 2>/dev/null)
+[ $rc -eq 124 ] && ok "23a: a capped job with a nested timeout: 124" || bad "23a: rc $rc $(cat "$T/e23a")"
+waitfor "gone '$to' && gone '$in'" && ok "23a: the nested timeout ($to) and its child ($in) ended at the cap" \
+  || bad "23a: still running after the cap: timeout $to $(kill -0 "$to" 2>/dev/null && echo alive) child $in $(kill -0 "$in" 2>/dev/null && echo alive)"
+grep -q "hold cap: .*outlived.*pid=$to timeout 300 " "$T/e23a" && ok "23a: the escaped timeout is named (pid and command)" || bad "23a: escapee not named: $(cat "$T/e23a")"
+[ $el -le 12 ] && ok "23a: ended in ${el}s" || bad "23a: took ${el}s"
+reap23 "$to" "$in"
+# 23b. an escapee (setsid) that ignores TERM gets KILL after the grace, and the KILL is said
+cat > "$T/job23b.sh" <<'EOF'
+setsid bash -c 'trap "" TERM; echo $$ > "$1"; while :; do sleep 0.2; done' x "$1/in23b" &
 sleep 30
 EOF
 t0=$SECONDS
-HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash "$T/job22b.sh" "$T" 2> "$T/e22b"; rc=$?; el=$((SECONDS - t0))
-in=$(cat "$T/in22b" 2>/dev/null)
-[ $rc -eq 124 ] && waitfor "gone '$in'" && ok "22b: a TERM-ignoring escapee ($in) is ended (124)" || bad "22b: rc $rc, $in still runs: $(cat "$T/e22b")"
-[ $el -le 10 ] && ok "22b: KILL came after HEAVY_RUN_CAP_GRACE=1, not the default (${el}s)" || bad "22b: took ${el}s"
+HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash "$T/job23b.sh" "$T" 2> "$T/e23b"; rc=$?; el=$((SECONDS - t0))
+in=$(cat "$T/in23b" 2>/dev/null)
+[ $rc -eq 124 ] && waitfor "gone '$in'" && ok "23b: a TERM-ignoring escapee ($in) is ended (124)" || bad "23b: rc $rc, $in still runs: $(cat "$T/e23b")"
+[ $el -le 10 ] && ok "23b: KILL came after HEAVY_RUN_CAP_GRACE=1, not the default (${el}s)" || bad "23b: took ${el}s"
 gg=$(sed -n 's/.*HEAVY_RUN_CAP_GRACE:-\([0-9]*\)}.*/\1/p' "$S" | head -n 1)
-[ "$gg" = 30 ] && ok "22b: the default grace is 30 s (timeout's own -k 30)" || bad "22b: default grace [$gg]"
-grep -q "hold cap: KILL .*pid=$in " "$T/e22b" && ok "22b: its KILL after the grace is said" || bad "22b: no KILL line: $(cat "$T/e22b")"
-! grep -q 'still running after KILL' "$T/e22b" && ok "22b: no survivor claimed when KILL worked" || bad "22b: a survivor claimed: $(cat "$T/e22b")"
-reap22 "$in"
-# 22c. one still running after KILL is named (a process table seam, HEAVY_RUN_PROC: a pid above pid_max never dies)
-F22=$T/proc22; mkdir -p "$F22"
-HEAVY_RUN_PROC="$F22" HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c '
+[ "$gg" = 30 ] && ok "23b: the default grace is 30 s (timeout's own -k 30)" || bad "23b: default grace [$gg]"
+grep -q "hold cap: KILL .*pid=$in " "$T/e23b" && ok "23b: its KILL after the grace is said" || bad "23b: no KILL line: $(cat "$T/e23b")"
+! grep -q 'still running after KILL' "$T/e23b" && ok "23b: no survivor claimed when KILL worked" || bad "23b: a survivor claimed: $(cat "$T/e23b")"
+reap23 "$in"
+# 23c. one still running after KILL is named (a process table seam, HEAVY_RUN_PROC: a pid above pid_max never dies)
+F23=$T/proc23; mkdir -p "$F23"
+HEAVY_RUN_PROC="$F23" HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c '
   mkdir -p "$1/4194999"; cat /proc/$$/environ > "$1/4194999/environ"; cat /proc/$$/stat > "$1/4194999/stat"
-  printf "fake\0survivor\0" > "$1/4194999/cmdline"; sleep 30' x "$F22" 2> "$T/e22c"; rc=$?
-[ $rc -eq 124 ] && grep -q 'hold cap: still running after KILL, outside any slot: pid=4194999 fake survivor' "$T/e22c" \
-  && ok "22c: a process still running after KILL is named as outside any slot" || bad "22c: rc $rc $(cat "$T/e22c")"
-# 22d. negative controls: a capped job whose children all end with its group says nothing more; a job that ends under
+  printf "fake\0survivor\0" > "$1/4194999/cmdline"; sleep 30' x "$F23" 2> "$T/e23c"; rc=$?
+[ $rc -eq 124 ] && grep -q 'hold cap: still running after KILL, outside any slot: pid=4194999 fake survivor' "$T/e23c" \
+  && ok "23c: a process still running after KILL is named as outside any slot" || bad "23c: rc $rc $(cat "$T/e23c")"
+# 23d. negative controls: a capped job whose children all end with its group says nothing more; a job that ends under
 # the cap leaves what it leaves (no sweep: only the cap ends a job's processes)
-HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c 'sleep 30 & sleep 30' 2> "$T/e22d"; rc=$?
-[ $rc -eq 124 ] && ! grep -q 'outlived\|KILL' "$T/e22d" && ok "22d: children in the job's group: no escapee line" || bad "22d: rc $rc $(cat "$T/e22d")"
-HEAVY_RUN_MAX_HOLD=30 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c 'setsid sleep 30 < /dev/null > /dev/null 2>&1 & echo $! > "$1"' x "$T/in22d" 2> "$T/e22d2"; rc=$?
-in=$(cat "$T/in22d" 2>/dev/null); sleep 0.3
-[ $rc -eq 0 ] && [ -n "$in" ] && kill -0 "$in" 2>/dev/null && ! grep -q 'hold cap' "$T/e22d2" \
-  && ok "22d: a job that ends under the cap: its leftover is not swept (0)" || bad "22d2: rc $rc in [$in] $(cat "$T/e22d2")"
-reap22 "$in"
+HEAVY_RUN_MAX_HOLD=1 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c 'sleep 30 & sleep 30' 2> "$T/e23d"; rc=$?
+[ $rc -eq 124 ] && ! grep -q 'outlived\|KILL' "$T/e23d" && ok "23d: children in the job's group: no escapee line" || bad "23d: rc $rc $(cat "$T/e23d")"
+HEAVY_RUN_MAX_HOLD=30 HEAVY_RUN_CAP_GRACE=1 bash "$S" --wait 10 -- bash -c 'setsid sleep 30 < /dev/null > /dev/null 2>&1 & echo $! > "$1"' x "$T/in23d" 2> "$T/e23d2"; rc=$?
+in=$(cat "$T/in23d" 2>/dev/null); sleep 0.3
+[ $rc -eq 0 ] && [ -n "$in" ] && kill -0 "$in" 2>/dev/null && ! grep -q 'hold cap' "$T/e23d2" \
+  && ok "23d: a job that ends under the cap: its leftover is not swept (0)" || bad "23d2: rc $rc in [$in] $(cat "$T/e23d2")"
+reap23 "$in"
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]
