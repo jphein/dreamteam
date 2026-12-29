@@ -286,6 +286,24 @@ printf '%s\n' "{\"memory\":{$OV_MEM,\"maxPerSession\":9},$OV_REST}" > "$R/config
 # the overlay check never writes the overlay
 R=$(mkroot ov-ro "$GREEN"); printf '%s\n' "{\"memory\":{$OV_MEM,\"maxPerSession\":4},$OV_REST}" > "$R/config.familiar.json"; S0=$(sha256sum < "$R/config.familiar.json"); audit "$R"
 [ "$(sha256sum < "$R/config.familiar.json")" = "$S0" ] && ok "overlay: the audit leaves the overlay as it found it" || bad "overlay changed"
+# Oracle row on #788 (12-29): an overlay the audit cannot read, or that is not a regular file (a directory, a named pipe
+# that would block jq), is "unreadable", not "not one JSON object", and never hangs the audit
+ovsp() {  # ovsp <name> <make: a command run with $1 = the overlay path> <what>
+  local r; r=$(mkroot "$1" "$GREEN"); "$2" "$r/config.familiar.json"
+  HOME="$r/home" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$r" DREAMTEAM_STATE="$r/state" DREAMTEAM_CHECKS_DIR="$r/checks" \
+    DREAMTEAM_CHECK_NAME=dreamteam-audit timeout -k 2 20 bash "$r/scripts/self-audit.sh" > "$r/out" 2>&1; echo $? > "$r/rc"; L=$(line "$r")
+  [[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit fail · "*"familiar overlay off (unreadable"* ]] \
+    && ok "overlay: $3 is unreadable, fails the audit, no hang (rc $(cat "$r/rc"))" || bad "overlay $3: rc $(cat "$r/rc") '$L'"
+}
+mk_dir() { mkdir -p "$1"; }
+mk_fifo() { mkfifo "$1"; }
+mk_noread() { printf '{}\n' > "$1"; chmod 000 "$1"; }
+ovsp ov-dir mk_dir "a directory"
+ovsp ov-fifo mk_fifo "a named pipe"
+mk_dangle() { ln -s "$1.gone" "$1"; }
+ovsp ov-dangle mk_dangle "a link to nothing"
+if [ "$(id -u)" != 0 ]; then ovsp ov-noread mk_noread "a file with no read permission"
+else echo "  SKIP: overlay with no read permission (root reads it anyway)"; fi
 # the hermetic half: test-gates.sh no longer reads the plugin root's overlay
 # (its own fixtures under a temp root may still be called config.familiar.json: only the plugin root's is the host's)
 grep -qE '\$\{?ROOT\}?/config\.familiar\.json' "$ROOT/tests/test-gates.sh" && bad "test-gates.sh still reads \$ROOT/config.familiar.json (a suite reading the host it runs on)" || ok "test-gates.sh does not read the host overlay"
