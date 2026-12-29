@@ -573,7 +573,7 @@ if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-
   SHORT=$MYID; onlane=0
   for l in "${LL[@]}"; do [ "$(ident "$l")" != "$SHORT" ] || onlane=1; done
   for g in "${GL[@]}"; do
-    [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
+    [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || [ "$NEXTSET" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
   done
 fi
 jobscript() {   # the readable script CMD runs, printed; 1 when there is none
@@ -1474,7 +1474,9 @@ while :; do
  done
  [ "$have" = 1 ] || break
  if underfloor; then why=mem   # memory fell between the look and the lock: let it go at once, wait again
- elif [ -e "$LOCK.next" ] && { scan; [ "$(nfree)" -lt "$AHEAD" ]; }; then why=next   # the lead's next mark came while we took the slot: it goes first
+ elif mk=$(markname) && [ "$mk" != "$ME" ] && { scan; [ "$(nfree)" -lt "$AHEAD" ]; }; then why=next   # the lead's next mark came while we took the slot: it goes first
+   # (only a LIVE mark on ANOTHER ticket: ours is gone from the queue once we hold the slot, so "no live mark" here is never
+   # a reason to count the waiters ahead and give the slot back; gpu1 12-28, 23 and 23p)
    echo "heavy-run: the lead's next mark came while this job took the slot: the slot is let go to it$(nextsays)" >&2
  elif lane_claim "$@"; then break   # the lane lock: still under the cap, and our holder file is written (see THE LANE LOCK)
  else why=lane; fi
