@@ -12,10 +12,12 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 export DREAMTEAM_TEST=1 DREAMTEAM_STATE="$TMP/st" CLAUDE_PLUGIN_ROOT="$ROOT"
-unset TMUX COMPACT_LOG_MAX
+unset TMUX COMPACT_LOG_MAX HOOK BASE_HOOK
 # The HANDOFF rotation compact-guard.sh launches on PreCompact: a fixture host (its overlay never exists, so the shipped
 # config's empty lane list applies), a temp lane registry and a temp log; never this host's overlay or real state
 # (tests/test-compact-guard-hermetic.sh runs this suite standalone on a lane host's shape to prove it).
+# an empty teams dir: the roster line in stdout read this host's live teams, which could change between the two hooks compared
+export DREAMTEAM_TEAMS_DIR="$TMP/teams"
 export DREAMTEAM_HOST=dreamteam-test DREAMTEAM_LANE_REGISTRY="$TMP/lane-registry" DREAMTEAM_HANDOFF_ROTATE_LOG="$TMP/handoff-rotation.log"
 # and no seam inherited from the caller reaches it (xreview #556 r1 item 7): a config, a registry log, the tests-only pauses and trace
 export DREAMTEAM_LANE_REGISTRY_LOG="$TMP/lane-registry.log"; unset DREAMTEAM_CONFIG DREAMTEAM_HANDOFF_ROTATE_PAUSE DREAMTEAM_HANDOFF_ROTATE_PAUSE_COMMIT DREAMTEAM_HANDOFF_ROTATE_TRACE
@@ -27,15 +29,18 @@ LOG="$TMP/st/compactions-$HOST.jsonl"
 pre() { jq -cn --arg sid "$1" --arg cwd "$2" --arg tr "${3:-auto}" \
           '{hook_event_name:"PreCompact", trigger:$tr, session_id:$sid, cwd:$cwd, transcript_path:"/x/secret-transcript.jsonl", custom_instructions:"TRANSCRIPT TEXT"}'; }
 run() { local t0=$SECONDS
-  printf '%s' "$1" | bash "$CG" >"$TMP/out" 2>"$TMP/err"; RC=$?; SECS=$((SECONDS - t0))
+  printf '%s' "$1" | bash "${HOOK:-$CG}" >"$TMP/out" 2>"$TMP/err"; RC=$?; SECS=$((SECONDS - t0))
   OUT="$(cat "$TMP/out")"; ERR="$(cat "$TMP/err")"
-  printf '%s' "$1" | bash "$TMP/cg-base.sh" >"$TMP/base" 2>/dev/null; }
+  t0=$SECONDS; printf '%s' "$1" | bash "${BASE_HOOK:-$TMP/cg-base.sh}" >"$TMP/base" 2>/dev/null; BASE_S=$((SECONDS - t0)); }
+# within <s>: the hook took at most <s> seconds, plus twice what the hook without the logger took just after (0 at rest;
+# seconds on a loaded host, where 8 s read as a hang, 2026-12-27)
+within() { [ "$SECS" -le $(($1 + 2 * BASE_S)) ]; }
 same() { cmp -s "$TMP/out" "$TMP/base" && [ -s "$TMP/out" ]; }          # byte for byte, trailing newlines too
 errn() { wc -l < "$TMP/err" | tr -d ' '; }
 
 # 1. one line with exactly the seven fields; stdout byte for byte main's
 run "$(pre 7c1e-sid /home/jp/srv/plan.realm.watch manual)"
-[ "$RC" = 0 ] && same && ok "exit 0, stdout identical to main's hook" || bad "rc $RC or stdout differs: [$OUT] vs [$BASE]"
+[ "$RC" = 0 ] && same && ok "exit 0, stdout identical to main's hook" || bad "rc $RC or stdout differs: [$OUT] vs [$(cat "$TMP/base")]"
 [ "$(errn)" = 0 ] && ok "nothing on stderr when it works" || bad "stderr: $ERR"
 [ "$(wc -l < "$LOG" 2>/dev/null)" = 1 ] && ok "one line" || bad "lines: $(cat "$LOG" 2>&1)"
 L="$(tail -1 "$LOG")"
@@ -45,8 +50,11 @@ printf '%s' "$L" | jq -e --arg h "$HOST" '.event=="PreCompact" and .trigger=="ma
 printf '%s' "$L" | jq -e '.ts | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[+-][0-9]{2}:[0-9]{2}$")' >/dev/null && ok "ts carries its offset" || bad "ts: $L"
 grep -q -e TRANSCRIPT -e secret-transcript "$LOG" && bad "transcript text or path in the log" || ok "no transcript text or path"
 
-# 2. PostCompact adds nothing
-run '{"hook_event_name":"PostCompact"}'
+# 2. PostCompact adds nothing. Its texts have fallbacks for when the hook's 6 s budget runs out, so on a loaded host the
+#    two hooks said different things: here both run as copies with a 60 s budget (the budget is not what this case tests)
+for f in "$CG" "$TMP/cg-base.sh"; do sed 's/\[ "\$_b" -le 6500 \] || _b=6500/_b=60000/' "$f" > "$TMP/long-${f##*/}"; done
+[ "$(grep -l '_b=60000' "$TMP"/long-*.sh | wc -l)" = 2 ] || { echo "the long-budget copies kept their budget"; exit 2; }
+HOOK="$TMP/long-${CG##*/}" BASE_HOOK="$TMP/long-cg-base.sh" run '{"hook_event_name":"PostCompact"}'
 [ "$(wc -l < "$LOG")" = 1 ] && same && ok "PostCompact: no line, stdout unchanged" || bad "PostCompact wrote or changed: $(cat "$LOG")"
 
 # 3. hostile session id, trigger and cwd: data, one valid line, nothing run
@@ -68,13 +76,13 @@ rmdir "$LOG"
 # 5. the log path is a FIFO with no reader: no hang
 mkfifo "$LOG"
 run "$(pre s3 /tmp/f)"
-[ "$RC" = 0 ] && same && [ "$SECS" -le 6 ] && ok "log is a FIFO: no hang ($SECS s), same stdout" || bad "fifo: rc $RC secs $SECS"
+[ "$RC" = 0 ] && same && within 6 && ok "log is a FIFO: no hang ($SECS s), same stdout" || bad "fifo: rc $RC secs $SECS base $BASE_S"
 rm -f "$LOG"
 
 # 6. the lock path is a FIFO (the open blocks): the 3 s deadline ends it
 rm -f "$LOG.lock"; mkfifo "$LOG.lock"
 run "$(pre s4 /tmp/g)"
-[ "$RC" = 0 ] && same && [ "$SECS" -le 7 ] && ok "lock open blocks: deadline ends it ($SECS s)" || bad "lock fifo: rc $RC secs $SECS"
+[ "$RC" = 0 ] && same && within 7 && ok "lock open blocks: deadline ends it ($SECS s)" || bad "lock fifo: rc $RC secs $SECS base $BASE_S"
 [ "$(errn)" = 1 ] && grep -q "didn't finish" <<< "$ERR" && ok "deadline: one stderr line" || bad "deadline stderr: $ERR"
 rm -f "$LOG.lock"; mv "$LOG.keep" "$LOG"
 
@@ -97,12 +105,37 @@ PATH="$TMP/shim:$PATH" run "$(pre s8 /tmp/j)"
 [ "$RC" = 0 ] && same && [ "$(wc -l < "$LOG")" = "$n0" ] && ok "jq fails for the line: exit 0, same stdout, no line" || bad "jq shim: rc $RC"
 [ "$(errn)" = 1 ] && grep -q "couldn't build the line" <<< "$ERR" && ok "jq fails: one stderr line" || bad "jq stderr: $ERR"
 
-# 9. twenty sessions at once, across a trim: every new line kept, every line valid
+# 9. twenty sessions at once, across a trim: no line lost, every line valid. LOST means a session's line is not in the
+#    log AND the session said nothing: a lock not taken within 1 s skips the line and says so on stderr (the logger's
+#    design, scripts/compaction-log.sh), and how many skip depends on the host's load, so a said skip is counted apart,
+#    never as lost. A trim that dropped another session's line leaves that line missing with nothing said: lost.
+# outcomes <prefix>: KEPT, SAID and LOST over sessions <prefix>-1..20, each session's stderr in $TMP/err.<prefix>.<i>
+outcomes() { KEPT=0; SAID=0; LOST=0; local i
+  for i in $(seq 1 20); do
+    if grep -q "\"$1-$i\"" "$LOG"; then KEPT=$((KEPT+1))
+    elif grep -q '^compact-guard: compaction log: ' "$TMP/err.$1.$i" 2>/dev/null; then SAID=$((SAID+1))
+    else LOST=$((LOST+1)); fi
+  done; }
 : > "$LOG"; for i in $(seq 1 1195); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
-for i in $(seq 1 20); do (pre "par-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=0.3 bash "$CG" >/dev/null 2>>"$TMP/par.err") & sleep 0.05; done; wait
-miss=0; for i in $(seq 1 20); do grep -q "\"par-$i\"" "$LOG" || miss=$((miss+1)); done
-[ "$miss" = 0 ] && ok "20 at once across a trim: no line lost" || bad "20 at once: $miss lost; $(sort "$TMP/par.err" | uniq -c | head -3)"
+for i in $(seq 1 20); do (pre "par-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=0.3 bash "$CG" >/dev/null 2>"$TMP/err.par.$i") & sleep 0.05; done; wait
+outcomes par
+[ "$LOST" = 0 ] && [ "$KEPT" -ge 1 ] && ok "20 at once across a trim: no line lost ($KEPT kept, $SAID skipped and said so)" || bad "20 at once: $LOST lost, $KEPT kept, $SAID said; $(cat "$TMP"/err.par.* | sort | uniq -c | head -3)"
 jq -e . "$LOG" >/dev/null 2>&1 && [ "$(wc -l < "$LOG")" -le 1200 ] && ok "every line valid JSON, under the soft cap" || bad "corrupt or over: $(wc -l < "$LOG")"
+# 9b. the same with the trim holding the lock past the 1 s wait (COMPACT_LOG_TEST_DELAY=2; the seam takes 0.N, 0.NN or
+#     a whole 1-5): what a loaded host does to case 9 (a sharded gate, 2026-12-24: "20 at once: 3 lost"). The log starts
+#     at the soft cap, so the first line kept trims, and the sessions that arrive during the trim wait longer than 1 s.
+: > "$LOG"; for i in $(seq 1 1200); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
+for i in $(seq 1 20); do (pre "slow-$i" /tmp/p | COMPACT_LOG_MAX=1000 COMPACT_LOG_TEST_DELAY=2 bash "$CG" >/dev/null 2>"$TMP/err.slow.$i") & sleep 0.05; done; wait
+outcomes slow
+[ "$LOST" = 0 ] && [ "$KEPT" -ge 1 ] && [ "$SAID" -ge 1 ] && ok "a trim past the lock wait: no line lost ($KEPT kept, $SAID skipped and said so)" || bad "a trim past the lock wait: $LOST lost, $KEPT kept, $SAID said; $(cat "$TMP"/err.slow.* | sort | uniq -c | head -3)"
+#     The hook ends the logger after 3 s, so on a loaded host the 2 s hold can be cut before the trim lands (serialhub,
+#     2026-12-27: 1201 to 1207 lines, 4 of 4 runs). That is by design, but only when a session said so, and the next
+#     session without the hold must then trim.
+n="$(wc -l < "$LOG")"; cut_said="$(cat "$TMP"/err.slow.* | grep -c "^compact-guard: compaction log: didn't finish")"
+if [ "$n" -gt 1020 ] && [ "$cut_said" -ge 1 ]; then
+  COMPACT_LOG_MAX=1000 run "$(pre slow-next /tmp/p)"; n="$(wc -l < "$LOG")"
+fi
+[ "$n" -le 1020 ] && jq -e . "$LOG" >/dev/null 2>&1 && ok "a trim past the lock wait: the trim ran, every line valid JSON" || bad "trim past the wait: $n lines, $cut_said cut at the deadline and said so"
 
 # 10. DREAMTEAM_STATE unset (the usual case): the hook's own state dir, $ROOT/state
 mkdir -p "$TMP/root"; cp -r "$ROOT/scripts" "$TMP/root/"
@@ -128,7 +161,7 @@ ls "$TMP/st" | grep -q -e 'jsonl\.[A-Za-z0-9]\{6\}$' -e 'jsonl\.trim' && bad "TE
 # 13. the delay seam is inert outside tests
 : > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done
 t0=$SECONDS; printf '%s' "$(pre s13 /tmp/d)" | env -u DREAMTEAM_TEST COMPACT_LOG_MAX=10 COMPACT_LOG_TEST_DELAY=5 DREAMTEAM_STATE="$TMP/st" bash "$ROOT/scripts/compaction-log.sh" >/dev/null 2>&1
-[ $((SECONDS - t0)) -le 2 ] && [ "$(wc -l < "$LOG")" = 10 ] && ok "delay ignored without DREAMTEAM_TEST" || bad "delay seam live outside tests: $((SECONDS - t0)) s"
+[ $((SECONDS - t0)) -lt 5 ] && [ "$(wc -l < "$LOG")" = 10 ] && ok "delay ignored without DREAMTEAM_TEST" || bad "delay seam live outside tests: $((SECONDS - t0)) s"
 
 # 14. a KILL's leftover trim file is cleared by the next trim
 : > "$LOG"; for i in $(seq 1 13); do printf '{"n":%d}\n' "$i" >> "$LOG"; done; echo stale > "$LOG.trim.Ab12Cd"

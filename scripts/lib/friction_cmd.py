@@ -20,7 +20,9 @@ In order:
   3. CR LF and a bare CR become LF, a tab a space, any other control character \\xNN; leading and trailing blank lines go.
   4. "fixed:", "due:" and "closed:" (whole words) are written "fixed\\:" and so on, so the command can never read as one of
      the ledger's marks (friction-row.sh --count, --dated, --closed match those shapes anywhere in a row).
-  5. every '|' becomes '\\|' (the row cannot gain or forge a column; decoding is the reverse: each '\\|' is a '|').
+  5. every '|' is escaped so GitHub cannot split a cell there (it counts backslash parity: a '|' after an EVEN run of
+     backslashes is a cell break): k backslashes and a '|' become 2k+1 backslashes and the '|' ('|' -> '\\|', '\\|' ->
+     '\\\\\\|'). Decoding is the reverse: m backslashes before a '|' (always odd) are (m-1)/2 of them and a '|'.
   6. each line break becomes '⏎' (one row is one line).
   7. capped at 600 characters, then '…[cut: N more characters]'. The cut comes after the redaction, never before it.
 
@@ -93,6 +95,9 @@ def redact(s):
     return s
 
 
+PIPE_RUN = re.compile(r"(\\*)\|")   # a '|' and the run of backslashes before it (rule 5)
+
+
 def control(ch):
     return ch if ch == "\n" else ("\\x%02x" % ord(ch))
 
@@ -107,7 +112,7 @@ def encode(raw):
     if not s:
         return None
     s = MARKWORD.sub(lambda m: m.group(1) + "\\:", s)
-    s = s.replace("|", "\\|")
+    s = PIPE_RUN.sub(lambda m: "\\" * (2 * len(m.group(1)) + 1) + "|", s)
     s = s.replace("\n", "⏎")
     if len(s) > CAP:
         s = s[:CAP] + "…[cut: %d more characters]" % (len(s) - CAP)

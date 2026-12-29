@@ -30,9 +30,24 @@ f="$TA_TEST_PALACE/$(basename "$p").json"
 cat "$f"
 EOF
 # lane-registry stub: rows from $TA_TEST_REG (name host parked sid cwd model, tab-separated).
+# With TA_TEST_APPEND=<file>, its SECOND read (the re-read after the post-copy check, before the marker and the removal)
+# appends one line to <file>: a writer that appends after the check (Flow fa909e8d, xreview #601 r1 point 4).
 cat > "$T/bin/lane-registry" <<'EOF'
 #!/usr/bin/env bash
 [ "$1 ${2:-}" = "list --all" ] || exit 2
+if [ -n "${TA_TEST_APPEND:-}" ]; then
+  n=$(( $(cat "$TA_TEST_APPEND.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TA_TEST_APPEND.n"
+  [ "$n" = 2 ] && echo 'appended-after-the-check' >> "$TA_TEST_APPEND"
+fi
+# With TA_TEST_FLIP=<file>, its second read rewrites the first byte in place and puts the mtime back: same size, same
+# mtime, other bytes (only the sha256 can see it).
+if [ -n "${TA_TEST_FLIP:-}" ]; then
+  n=$(( $(cat "$TA_TEST_FLIP.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TA_TEST_FLIP.n"
+  if [ "$n" = 2 ]; then
+    m=$(stat -c %Y "$TA_TEST_FLIP"); c=$(head -c 1 "$TA_TEST_FLIP"); [ "$c" = Q ] && r=R || r=Q
+    printf '%s' "$r" | dd of="$TA_TEST_FLIP" bs=1 count=1 conv=notrunc 2>/dev/null; touch -d "@$m" "$TA_TEST_FLIP"
+  fi
+fi
 cat "$TA_TEST_REG" 2>/dev/null; exit 0
 EOF
 # ssh stub: run the remote command here (the destination path is a local dir in the tests).
@@ -118,6 +133,31 @@ fresh live3
 printf 'session=%s\npane=%%1\n' "$SID" > "$C/state/lead.session"
 run --real; kept "lead.session keeps it" "lead"
 
+# 6c. a writer appends after the post-copy check, before the removal: its bytes are never lost (Flow fa909e8d). The source
+#     is renamed aside, re-verified, and only then unlinked; a mismatch puts it back, drops the marker, and fails the file.
+fresh appendrace
+orig=$(sha256sum < "$F" | cut -d' ' -f1)
+EXTRA_ENV="TA_TEST_APPEND=$F" run --real; EXTRA_ENV=""
+if [ -f "$F" ] && grep -q '^appended-after-the-check$' "$F" && [ ! -e "$F.archived" ] && [ "$RC" != 0 ] \
+   && grep -q "FAILED .*$SID.jsonl: the source changed after the check" <<<"$OUT" \
+   && [ -z "$(ls -A "$C/src/-p-one" | grep -v "^$SID.jsonl" | grep -v '\.n$')" ]; then
+  ok "a write after the post-copy check: the source is back with the appended line, no marker, FAILED, nothing left aside"
+else bad "append race (rc=$RC) left=[$(ls -A "$C/src/-p-one" | tr '\n' ' ')] $OUT"; fi
+# 6e. same size, same mtime, other bytes after the check: only the sha256 re-read sees it; put back, no marker
+fresh fliprace
+EXTRA_ENV="TA_TEST_FLIP=$F" run --real; EXTRA_ENV=""
+if [ -f "$F" ] && [ ! -e "$F.archived" ] && [ "$RC" != 0 ] && grep -q "FAILED .*$SID.jsonl: the source changed after the check" <<<"$OUT" \
+   && ! cmp -s "$F" "$C/dest/hostx/-p-one/$SID.jsonl" && [ "$(cat "$F.n")" = 2 ]; then
+  ok "a same-size, same-mtime rewrite after the check: the sha256 re-read puts it back, no marker, FAILED"
+else bad "flip race (rc=$RC) $OUT"; fi
+# 6d. control: the counter runs, but a re-read with no append still moves it (the rename and re-verify pass)
+fresh appendctl
+EXTRA_ENV="TA_TEST_APPEND=$C/elsewhere" run --real; EXTRA_ENV=""
+if [ "$RC" = 0 ] && [ ! -e "$F" ] && [ -f "$F.archived" ] && [ "$(cat "$C/elsewhere.n")" = 2 ] \
+   && [ -z "$(ls -A "$C/src/-p-one" | grep -v "^$SID.jsonl.archived$")" ]; then
+  ok "control: a write elsewhere at the same moment, the file is archived and nothing is left aside"
+else bad "append control (rc=$RC) left=[$(ls -A "$C/src/-p-one" | tr '\n' ' ')] $OUT"; fi
+
 # 7. another host's file (origin stub says foreign)
 fresh foreign
 cat > "$C/origin" <<'EOF'
@@ -187,7 +227,7 @@ mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; echo more >> "$src"
 EOF
 chmod +x "$T/bin/rsync-grow"
 EXTRA_ENV="TA_RSYNC=$T/bin/rsync-grow" run --real; EXTRA_ENV=""
-if [ -f "$F" ] && [ ! -e "$F.archived" ] && [ "$RC" = 1 ] && grep -q "changed" <<<"$OUT"; then ok "a source that changed after the copy is kept (rc 1)"
+if [ -f "$F" ] && [ ! -e "$F.archived" ] && [ "$RC" = 1 ] && grep -q "FAILED .*: the source changed during the copy: kept" <<<"$OUT"; then ok "a source that changed during the copy is kept by the check before the marker (rc 1)"
 else bad "grew (rc=$RC) $OUT"; fi
 
 # 14. a different file of that name already at the archive
