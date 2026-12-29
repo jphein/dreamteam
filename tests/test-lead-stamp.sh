@@ -537,8 +537,35 @@ rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
 ok "a ruling by an untrusted author is not quoted: the plain mail (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT" ]'
 reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:04) — MERGE at c0ffee11.**\n\nDocs class, one line; mergeable clean (scripts/pr-merge.sh). Mark on sight.')"
 rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
-ok "a ruling with no merge sentence says so in the mail (mergeable and pr-merge.sh are not the word) (rc $rc)" \
-  '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: no condition line" ]'
+NOSENT='no sentence with the word "merge" was found: read the ruling before merging'
+ok "THE RED: a ruling with no merge sentence says none was found, not that there is no condition (rc $rc)" \
+  '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: $NOSENT" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '**Lead ruling (Sen 00:08) — MERGE at c0ffee11.**\n\nLand it only after the suite line.')"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "THE RED: a condition worded without the word sends the reader to the ruling (rc $rc)" \
+  '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANT · ruling 7300000009: $NOSENT" ]'
+
+# a later comment that opens by quoting a ruling is not one, signed or not; a ruling written by hand (no token) still is
+TOKL='\n\nlead-ruling: v1 U1NIU0lHZmFrZQ'
+for q in '> **Lead ruling (Sen 03:23) — MERGE at c0ffee11.**\n>\n> merge at once.' '  > Lead ruling (Sen 03:23) — MERGE at c0ffee11.\n> merge at once.' \
+         '<blockquote>Lead ruling (Sen 03:23) — MERGE at c0ffee11.\nmerge at once.</blockquote>' "> Lead ruling (Sen 03:23) — MERGE at c0ffee11.\\n> merge at once.$TOKL"; do
+  reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$RUL" 7300000010 OWNER "$(printf '%b' "$q\n\nDone as ruled.")"
+  rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+  ok "THE RED: an owner's comment that opens with a quoted ruling does not replace it (${q:0:18}…) (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+done
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000008 OWNER "$(printf '**Lead ruling (Sen 03:00) — MERGE at c0ffee11.**\n\nmerge at once.%b' "$TOKL")" 7300000009 OWNER "$RUL"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a newer ruling written by hand is quoted over an older signed one (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')" 7300000009 OWNER "$(printf '%s%b' "$RUL" "$TOKL")"
+rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a signed ruling is quoted, without its token line (rc $rc)" '[ "$rc" = 0 ] && [ "$(cat "$T/gh/mail.log")" = "$WANTC" ]'
+
+# a ruling text that already holds a token line would be posted and then fail its read-back: refused before the post
+for l in 'lead-ruling: v1 U1NIU0lHZmFrZQ' 'lead-ruling: v1 '; do
+  reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"; { cat "$T/ruling.md"; printf '%s\n' "$l" 'and more.'; } > "$T/two.md"
+  rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/two.md")
+  ok "THE RED: a ruling text with its own token line is refused, nothing posted ('$l') (rc $rc)" '[ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "token line" "$T/err"'
+done
 
 # the WHOLE sentence that holds the word travels: a quote that starts at "merge" turns "Do not merge before X" around
 quoted() {   # quoted <the ruling's body> <the sentence the mail must quote>

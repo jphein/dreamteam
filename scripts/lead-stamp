@@ -54,8 +54,8 @@ unseen, because a stamp was a PR comment only and nothing told the lane that gat
 but there was no mail to wake on. So both stamp modes take --mail <lane@host> (required: a stamp with no mail sent is a
 failed stamp) and, once the posted comment's read-back verifies, send that lane one raven mail through agent-mail:
 "stamped <owner/repo>#N at <sha40>: merge --gated-sha", followed by the newest trusted ruling's condition when the PR
-has a ruling: ' · condition (ruling <id>): "<the sentence that starts at the word merge in its body>"', or ' · ruling
-<id>: no condition line' (Flow 343a0ea8, 2026-12-25: the condition stayed on the PR and the merge went first; the
+has a ruling: ' · condition (ruling <id>): "<the sentence that holds the word merge in its body>"', or ' · ruling
+<id>: no sentence with the word "merge" was found: read the ruling before merging' (Flow 343a0ea8, 2026-12-25: the condition stayed on the PR and the merge went first; the
 comments are read before the post, so an unreadable list posts nothing). A mail that fails is exit 6: the stamp is on
 the PR, the lane was not told, mail it by hand. A read-back that fails (exit 4) sends no mail: that stamp is not to be merged on.
 --dry-run prints the comment and the mail and sends neither. A ruling mails nobody: the stamp that follows it does.
@@ -403,6 +403,7 @@ def mail_line(target: str, sha: str, cond: str = "") -> str:
 MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?![\w/-]|\.\w)")   # never "MERGE": that is a verdict ("r2 MERGE (rounds 2)")
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 COND_MAX = 400
+QUOTED = re.compile(r"\s*(?:>|<blockquote\b)", re.I)   # a comment that opens by quoting a ruling is an answer to it, not a ruling
 RULERS = {"OWNER", "MEMBER"}   # the authors pr-merge.sh takes a stamp from: a COLLABORATOR's comment sets no condition
 
 
@@ -412,14 +413,15 @@ def ruling_condition(cs: list[dict]) -> str:
         if str(c.get("author_association") or "").upper() not in RULERS:
             continue
         lines = str(c.get("body") or "").replace("\r", "").split("\n")
-        if not _plain(lines[0]).startswith("Lead ruling (Sen"):
+        if QUOTED.match(lines[0]) or not _plain(lines[0]).startswith("Lead ruling (Sen"):
             continue
         cid = c.get("id")
         body = " ".join(_plain(x) for x in lines[1:] if not x.startswith("lead-ruling: v1 "))
         body = " ".join(body.split())
         m = MERGE_WORD.search(body)
         if not m:
-            return f" · ruling {cid}: no condition line"
+            # none found is not none there: "land after X" is a condition too
+            return f' · ruling {cid}: no sentence with the word "merge" was found: read the ruling before merging'
         end = SENTENCE_END.search(body, m.start())
         start = max((e.end() for e in SENTENCE_END.finditer(body, 0, m.start())), default=0)
         sent = body[start:end.end() if end else len(body)].strip()
@@ -539,6 +541,8 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
         text = fh.read().rstrip("\n")
     if not text.startswith("Lead ruling (Sen"):
         raise Refused("the ruling text's first line must start 'Lead ruling (Sen'")
+    if any(x.startswith("lead-ruling: v1 ") for x in text.split("\n")):
+        raise Refused("the ruling text already holds a 'lead-ruling: v1' token line: take it out, this tool adds its own")
     if not re.search(rf"(?:#issuecomment-|\bcomments?\s*(?:#|id\s+)?){verdict_id}(?!\d)", text):
         raise Refused(f"the ruling text must cite the verdict as 'comment {verdict_id}'")
     public_half(key)
