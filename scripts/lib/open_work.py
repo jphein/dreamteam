@@ -523,14 +523,39 @@ FIXED_MARK = re.compile(r"fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,4
 CLOSED_MARK = re.compile(r"closed: .+ \d{4}-\d{2}-\d{2}\s*")
 
 
+MARK_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*$")
+STILL_OPEN = re.compile(r"\W*STILL OPEN\b")
+FIX_UNDONE = re.compile(r"\b(not|never|still|again|fail\w*|broken|regress\w*|reopen\w*|came back)\b", re.I)   # words after a fixed mark that undo it
+
+
+def _mark_date_ok(d):
+    """A mark's date is a real day and not later than tomorrow (a day of slack for time zones): a hand-edited closed
+    mark dated ahead ("once #712 lands 2027-01-15") is a plan, not a close (Oracle on #711)."""
+    try:
+        return dt.date.fromisoformat(d) <= dt.date.today() + dt.timedelta(days=1)
+    except ValueError:
+        return False
+
+
 def final_mark(fix):
     """True when the cell carries a closed or fixed mark with no reopened mark after it (the last one wins). The mark is
-    the ruling: what the cell said before it, and the words of a closed reason, do not reopen the row."""
+    the ruling: what the cell said before it, and the words of a closed reason, do not reopen the row. Not a mark
+    (Oracle rows on #711, 12-29, each a hand edit friction-row.sh never writes): one inside a quote that the cell
+    opened before it; one dated later than tomorrow; a fixed mark whose own part goes on to name unfinished work. A
+    later part that begins STILL OPEN (the ledger's re-verification line) reopens the row, as reopened: does."""
     final = False
-    for part in fix.split("; ")[1:]:
-        if FIXED_MARK.match(part) or CLOSED_MARK.fullmatch(part):
-            final = True
-        elif part.startswith("reopened: "):
+    parts = fix.split("; ")
+    for i, part in enumerate(parts[1:], 1):
+        if "; ".join(parts[:i]).count('"') % 2:   # inside a quote the cell opened before this part
+            continue
+        m = FIXED_MARK.match(part)
+        if m:
+            if _mark_date_ok(part[m.end() - 10:m.end()]) and not FIX_UNDONE.search(part[m.end():]):
+                final = True
+        elif CLOSED_MARK.fullmatch(part):
+            if _mark_date_ok(MARK_DATE.search(part).group(1)):
+                final = True
+        elif part.startswith("reopened: ") or STILL_OPEN.match(part):
             final = False
     return final
 
