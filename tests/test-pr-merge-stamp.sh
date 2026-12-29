@@ -71,8 +71,9 @@ SSF="sen-stamp: $HEAD\\nsen-stamp-sig: v1 $TOK"
 # each run gets an empty TMPDIR, and whatever exit the script took must leave it empty (cb11: #810's refresh exits left
 # pr-merge.XXXXXX files that run.sh refused the suite for; teamclaude, 2026-12-29)
 run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved" "$t/refreshed"; rm -rf "$t/tmpx"; mkdir "$t/tmpx"
-  out=$(TMPDIR="$t/tmpx" bash "$M" "$@" o/r 7 2>&1); rc=$?
-  local left; left=$(ls -A "$t/tmpx"); [ -z "$left" ] || bad "exit $rc left a temp file ($left): ${out:0:100}"; }
+  mkdir -p "$t/xdg"; chmod 700 "$t/xdg"
+  out=$(TMPDIR="$t/tmpx" XDG_RUNTIME_DIR="$t/xdg" bash "$M" "$@" o/r 7 2>&1); rc=$?
+  local left; left=$(ls -A "$t/tmpx" "$t/xdg" | grep -v -e '^$' -e ':$'); [ -z "$left" ] || bad "exit $rc left a temp file ($left): ${out:0:100}"; }
 patched(){ grep -q -- "-X PATCH repos/o/r/pulls/7 -f base=main" "$t/calls"; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
@@ -411,6 +412,33 @@ sen_stamp o/r 7 "$HEAD" > "$t/comments"; DREAMTEAM_STAMP_SIGNERS="$t/no-such-all
 [ "$rc" = 3 ] && ! merged && ok "signed: an EMPTY allowed_signers file fails closed (exit 3)" || bad "signed-emptyfile [$rc $out]"
 grep -qE '^lead-stamp@realm namespaces="[^"]*sen-stamp[^"]*"[^ ]* ssh-ed25519 [A-Za-z0-9+/]{68}' "$(dirname "$M")/lead-stamp.allowed_signers" 2>/dev/null \
   && ok "signed: the repo ships scripts/lead-stamp.allowed_signers with the lead key for namespace sen-stamp" || bad "signed: no scripts/lead-stamp.allowed_signers line for sen-stamp"
+
+# ---- dt#837 r1 nits (Flow fde5df37, 0817fe8f): an allowed_signers file that is not the repo's own is NAMED on every
+# run (DREAMTEAM_STAMP_SIGNERS pointed at another key's file merged with no line saying so), and sig_ok's temp dir is
+# made in XDG_RUNTIME_DIR, never in /tmp (it was mktemp -d with no directory: /tmp when TMPDIR is unset).
+KG=$(command -v ssh-keygen); mkdir -p "$t/kg"
+cat > "$t/kg/ssh-keygen" <<EOS
+#!/usr/bin/env bash
+# a spy: logs the directory of the signature file (-s) it was handed, then runs the real ssh-keygen
+p=""; prev=""; for a in "\$@"; do [ "\$prev" = -s ] && p=\$a; prev=\$a; done
+[ -z "\$p" ] || dirname -- "\$p" >> "$t/kglog"
+exec "$KG" "\$@"
+EOS
+chmod +x "$t/kg/ssh-keygen"
+nopages; printf 'src/app.py\n' > "$t/files"; sen_stamp o/r 7 "$HEAD" > "$t/comments"
+run; [ "$rc" = 0 ] && merged && grep -qF "stamp gate: the allowed_signers file is NOT the default one: $DREAMTEAM_STAMP_SIGNERS" <<<"$out" \
+  && ok "signers: a stamp verified against a non-default allowed_signers file merges WITH a line naming that file (fde5df37)" || bad "signers-named [$rc $out]"
+DEF="$(dirname "$M")/../scripts/lead-stamp.allowed_signers"; DREAMTEAM_STAMP_SIGNERS="$DEF" run
+[ "$rc" = 4 ] && ! grep -q "NOT the default" <<<"$out" && ok "signers: the repo's own file (spelled another way) is not named as non-default (control; the throwaway stamp does not verify there, exit 4)" || bad "signers-default [$rc $out]"
+mkdir -p "$t/xdg"; chmod 700 "$t/xdg"; : > "$t/calls"; rm -f "$t/kglog" "$t/creads"
+out=$(env -u TMPDIR -u TMP -u TEMP XDG_RUNTIME_DIR="$t/xdg" PATH="$t/kg:$PATH" bash "$M" o/r 7 2>&1); rc=$?
+# (the stamp is read twice, the second time just before the merge: every signature check is logged, all must be there)
+[ "$rc" = 0 ] && merged && [ -s "$t/kglog" ] && ! grep -qv "^$t/xdg/pr-merge-sig\." "$t/kglog" && [ -z "$(ls -A "$t/xdg")" ] \
+  && ok "sig_ok: with TMPDIR unset every signature check's temp dir is made in XDG_RUNTIME_DIR, and removed (0817fe8f)" || bad "sig_ok temp dir [$rc] in [$(cat "$t/kglog" 2>/dev/null)] left [$(ls -A "$t/xdg")]: ${out:0:160}"
+: > "$t/calls"; rm -f "$t/kglog" "$t/creads"; rm -rf "$t/tmpx"; mkdir "$t/tmpx"
+out=$(env -u XDG_RUNTIME_DIR TMPDIR="$t/tmpx" PATH="$t/kg:$PATH" bash "$M" o/r 7 2>&1); rc=$?
+[ "$rc" = 3 ] && ! merged && [ ! -s "$t/kglog" ] && grep -q "XDG_RUNTIME_DIR" <<<"$out" \
+  && ok "sig_ok: no XDG_RUNTIME_DIR fails closed (exit 3, named), never a temp dir elsewhere" || bad "no XDG_RUNTIME_DIR [$rc] kg=[$(cat "$t/kglog" 2>/dev/null)]: ${out:0:160}"
 
 [ "$fails" = 0 ] && echo "pr-merge-stamp: all ok" || echo "pr-merge-stamp: $fails FAILED"
 exit "$fails"

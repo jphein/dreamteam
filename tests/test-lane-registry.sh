@@ -105,7 +105,7 @@ chmod +x "$T/bin/raven"; printf 'money\nfresh1\n' > "$T/raven.known"
 
 proj() { printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g'; }   # Claude Code's project dir name for a directory
 fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SID4 was made somewhere else
-  rm -rf "$T/st" "$T/lanes" "$T/projects" "$T/checks" "$T/parked" "$T/cfg.json" "$T/sess"; mkdir -p "$T/st/sess" "$T/projects/-elsewhere" "$T/checks" "$T/work/a" "$T/work/b"
+  rm -rf "$T/st" "$T/lanes" "$T/projects" "$T/checks" "$T/parked" "$T/cfg.json" "$T/sess" "$T/clear"; mkdir -p "$T/st/sess" "$T/projects/-elsewhere" "$T/checks" "$T/work/a" "$T/work/b"
   : > "$T/st/log"; : > "$T/st/ps"; : > "$T/parked"
   for d in a b; do mkdir -p "$T/projects/$(proj "$T/work/$d")"; trx "$T/work/$d" > "$T/projects/$(proj "$T/work/$d")/$SID1.jsonl"; trx "$T/work/$d" > "$T/projects/$(proj "$T/work/$d")/$SID2.jsonl"; done
   trx /elsewhere > "$T/projects/-elsewhere/$SID4.jsonl"
@@ -114,7 +114,7 @@ fresh() {   # a clean world: both sessions were made in work/a AND in work/b; SI
 trx() { printf '{"type":"mode","mode":"normal"}\nnot json at all\n{"type":"user","cwd":"%s","message":"hi"}\n{"type":"user","cwd":"/later/dir"}\n' "$1"; }   # a transcript of a session started in $1
 E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_REGISTRY_INNER -u CLAUDE_CODE_ENTRYPOINT -u DREAMTEAM_LANE_HOOK_SELF -u DREAMTEAM_LANE_PROC_ROOT "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st" "DREAMTEAM_LANE_REGISTRY=$T/lanes" "DREAMTEAM_PARKED_LANES=$T/parked" "DREAMTEAM_CLAUDE_PROJECTS=$T/projects"
    "DREAMTEAM_CHECK_HOST=hosta" "DREAMTEAM_CHECKS_DIR=$T/checks" "DREAMTEAM_CONFIG=$T/cfg.json" "DREAMTEAM_LANE_PROC_ROOT=$T/proc" "LEAD_LAUNCH_ENV=/etc/lane-env.sh" "LANE_RELAUNCH_SCOPE=off"
-   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_CLAUDE_SESSIONS=$T/sess" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log")
+   "LANE_RELAUNCH_PAUSE_S=0.4" "LANE_RELAUNCH_STEP_S=0.05" "LANE_RELAUNCH_READY_S=3" "LANE_RELAUNCH_BRIEF=read your handoff" "HOME=$T/home" "DREAMTEAM_CLAUDE_SESSIONS=$T/sess" "DREAMTEAM_LANE_REGISTRY_LOG=$T/hook.log" "LANE_RELAUNCH_LOG=$T/rlog/relaunch.log" "DREAMTEAM_LANE_CLEAR_DIR=$T/clear")
 mkdir -p "$T/rlog"
 reg() { "${E[@]}" bash "$REG" "$@" > "$T/out" 2> "$T/err"; }
 rel() { "${E[@]}" bash "$REL" "$@" > "$T/out" 2> "$T/err"; }
@@ -1039,13 +1039,82 @@ printf '0::/app.slice/lane-up.scope/sub\n1:name=x:/lane-up.scope\n' > "$T/proc/4
 [ "$L" = "CHECK lane-liveness-hosta ok · 1 of 1 registered lanes running, 0 of 1 lanes scoped · every 10 min, owner Sen" ] && ok "check: only the last component of the v2 line counts (a child cgroup or a v1 line does not)" || bad "v2 last component: $L"
 rm -f "$T/proc/4301/cgroup"
 
+# 7c. sid_of's OWN guards (dt#695 Oracle r2 row 1, Flow da151ab1): the sessions file's owner, the open descriptor a
+# regular file, the 64 KiB cap and the session id's shape each survived their removal, because the reader
+# (lib/session_meta.py) refuses most of the same things after them. Here sid_of runs ALONE, the function as the script
+# defines it, with the reader replaced by one that believes anything (it prints the id in SO_SID for any input): each
+# guard is then the only thing between a bad file and an answer, and removing it turns its row red.
+SO="$T/so"; rm -rf "$SO"; mkdir -p "$SO/scripts/lib" "$SO/bin"
+cat > "$SO/scripts/lib/session_meta.py" <<'EOS'
+import os, sys
+sys.stdin.buffer.read()
+print(sys.argv[1], os.environ.get("SO_SID", ""), "/w", os.environ.get("SO_PST", "424242"))
+EOS
+REALSTAT=$(command -v stat)
+cat > "$SO/bin/stat" <<EOS
+#!/usr/bin/env bash
+# SO_FOREIGN: the open descriptor reads as another user's file (a test cannot chown); every other call is the real stat
+if [ -n "\${SO_FOREIGN:-}" ] && [ "\$*" = "-L -c %u /dev/fd/4" ]; then echo 4242; exit 0; fi
+exec "$REALSTAT" "\$@"
+EOS
+chmod +x "$SO/bin/stat"
+so() {  # so <pid>: "rc=<sid_of's exit> sid=[<SID_OF>]" (nothing when it took over 5 s)
+  SO_SID="${SO_SID-$SID5}" PATH="$SO/bin:$PATH" timeout -k 1 5 bash -c 'set -u; eval "$(sed -n "/^RX_SID=/p; /^sid_of() {/,/^}/p" "$1")"
+    SESSIONS=$2; MYUID=$(id -u); ROOT=$3; DREAMTEAM_LANE_PROC_ROOT=$4; sid_of "$5"; echo "rc=$? sid=[$SID_OF]"' _ "$REG" "$T/sess" "$SO" "$T/proc" "$1" 2>&1; }
+fresh; sess 7600 "$SID5"
+[ "$(so 7600)" = "rc=0 sid=[$SID5]" ] && [ "$(SO_SID=$SID6 so 7600)" = "rc=0 sid=[$SID6]" ] \
+  && ok "sid_of alone: a good sessions file answers, and the answer is the stand-in reader's (control: what follows tests sid_of's own guards)" || bad "sid_of control: $(so 7600) / $(SO_SID=$SID6 so 7600)"
+[ "$(SO_FOREIGN=1 so 7600)" = "rc=1 sid=[]" ] && ok "sid_of: a sessions file whose open descriptor is another user's is not believed (the owner guard alone)" || bad "sid_of took another user's file: $(SO_FOREIGN=1 so 7600)"
+rm -f "$T/sess/7600.json"; mkdir "$T/sess/7600.json"
+[ "$(so 7600)" = "rc=1 sid=[]" ] && ok "sid_of: a sessions 'file' that opens as a directory is not believed (the regular-file guard on the open descriptor alone)" || bad "sid_of took a directory: $(so 7600)"
+rmdir "$T/sess/7600.json"; mkfifo "$T/sess/7600.json"
+[ "$(so 7600)" = "rc=1 sid=[]" ] && ok "sid_of: a FIFO in its place is refused before the open (which would block), within 5 s" || bad "sid_of on a FIFO: [$(so 7600)]"
+rm -f "$T/sess/7600.json"; sess 7600 "$SID5"; head -c 65537 /dev/zero | tr '\0' ' ' >> "$T/sess/7600.json"
+[ "$(so 7600)" = "rc=1 sid=[]" ] && ok "sid_of: a sessions file over 64 KiB is not read (the cap alone)" || bad "sid_of read an oversized file: $(so 7600)"
+sess 7600 "$SID5"; truncate -s 65536 "$T/sess/7600.json"
+[ "$(so 7600)" = "rc=0 sid=[$SID5]" ] && ok "…and one of exactly 64 KiB is (the cap's control)" || bad "sid_of at 64 KiB: $(so 7600)"
+n=0; for s in not-a-uuid "${SID5^^}" "${SID5}0" "x$SID5" ""; do [ "$(SO_SID="$s" so 7600)" = "rc=1 sid=[]" ] && n=$((n + 1)) || echo "  (sid '$s': $(SO_SID="$s" so 7600))"; done
+[ "$n" = 5 ] && ok "sid_of: a session id that is not a lowercase uuid is never the answer, whatever the reader printed (the id's shape alone; 5 forms)" || bad "sid_of id shape: $n of 5"
+
+# 7d. a lane's /clear (dt#695 Oracle r2 row 2, Flow cc41c02a): /clear gives the SAME Claude process a new session id.
+# The record kept the old one, so alive read the lane down (its Claude now runs another session) and the relaunch
+# resumed the old session as a second Claude. Claude Code runs SessionEnd (reason clear, the OLD id) and then
+# SessionStart (source clear, the NEW id) in that process: the first leaves a marker keyed on the process (pid AND its
+# start time), the second takes it and records the new id. Fixtures: g5's guest lane (its Claude 7600 under pane
+# other:1.1, no tmux session of its own name); the hooks run in 7650, a shell under 7600.
+clr() {  # clr [end-self] [start-self] [end-reason]: the hook pair of a /clear; SID7 is the new id, its transcript not written yet
+  printf 'other:1.1' > "$T/st/display"
+  grep -q '^7650 ' "$T/st/ps" || printf '7650 7600 bash\n' >> "$T/st/ps"; exe 7650 /usr/bin/bash
+  ( cd "$T/work/a" && printf '{"session_id":"%s","reason":"%s","cwd":"%s"}' "$SID5" "${3:-clear}" "$T/work/a" \
+      | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF="${1:-7650}" bash "$REG" record --hook-end > "$T/out" 2> "$T/err" )
+  [ -z "${CLR_BETWEEN:-}" ] || eval "$CLR_BETWEEN"
+  sess 7600 "$SID7" "${CLR_PST:-424242}" "${CLR_PST:-424242}"       # Claude Code's own file now names the new session
+  ( cd "$T/work/a" && printf '{"session_id":"%s","source":"clear","cwd":"%s","transcript_path":"%s"}' "$SID7" "$T/work/a" "$T/projects/$(proj "$T/work/a")/$SID7.jsonl" \
+      | "${E[@]}" TMUX=x TMUX_PANE=%7 DREAMTEAM_LANE_HOOK_SELF="${2:-7650}" bash "$REG" record --hook > "$T/out" 2> "$T/err" )
+}
+g5; clr; reg get guest
+grep -qx "sid=$SID7" "$T/out" && grep -qx "cwd=$T/work/a" "$T/out" && ok "/clear in a guest lane: the record follows the same Claude process to its new session id" || bad "/clear: the record kept $(grep '^sid=' "$T/out")"
+reg alive guest; [ "$?" = 0 ] && ok "/clear: the guest lane still reads alive" || bad "/clear: alive read the cleared lane down"
+rel --dry-run; ! grep -q "would relaunch" "$T/out" && grep -q "already running" "$T/out" && ok "/clear: the relaunch does not resume the old session as a second Claude" || bad "/clear: relaunch: $(cat "$T/out")"
+[ -z "$(ls -A "$T/clear" 2>/dev/null)" ] && ok "/clear: the marker is taken (nothing left in the marker dir)" || bad "/clear left: $(ls -A "$T/clear")"
+#    controls: only the SAME process carries a record across a /clear
+g5; mkdir -p "$T/proc/7700"; printf '7700 7100 2.1.345\n7750 7700 bash\n' >> "$T/st/ps"; exe 7700 "$CC" 2.1.345; exe 7750 /usr/bin/bash
+printf '%s (2.1.345) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 424242 0 0\n' 7700 > "$T/proc/7700/stat"
+clr 7650 7750; reg get guest; grep -qx "sid=$SID5" "$T/out" && ok "/clear control: a SessionStart(clear) in ANOTHER Claude process (same start time, another pid) does not take the lane's marker" || bad "another process took the marker: $(grep '^sid=' "$T/out")"
+g5; CLR_PST=434343 clr; reg get guest; grep -qx "sid=$SID5" "$T/out" && ok "/clear control: the pid reused by another process (another start time) does not take the marker" || bad "pid reuse took the marker: $(grep '^sid=' "$T/out")"
+g5; clr 7650 7650 logout; reg get guest; grep -qx "sid=$SID5" "$T/out" && [ -z "$(ls -A "$T/clear" 2>/dev/null)" ] && ok "/clear control: a SessionEnd for another reason (logout) leaves no marker and the record as it was" || bad "logout: $(grep '^sid=' "$T/out") / $(ls -A "$T/clear" 2>/dev/null)"
+g5; exe 7600 "$CC" 2.1.345 -p probe; clr; reg get guest; grep -qx "sid=$SID5" "$T/out" && ok "/clear control: a headless run's SessionEnd leaves no marker" || bad "headless: $(grep '^sid=' "$T/out")"
+g5; CLR_BETWEEN="reg record guest --sid $SID6" clr; reg get guest; grep -qx "sid=$SID6" "$T/out" && ok "/clear control: a record changed between the two hooks (another session recorded) is left as it was" || bad "changed record: $(grep '^sid=' "$T/out")"
+
 # 8. wiring: the hook entry, the units, the docs
 python3 -I -c 'import json, sys
 h = json.load(open(sys.argv[1]))["hooks"]["SessionStart"]
 e = [x for g in h for x in g["hooks"] if "lane-registry.sh" in x["command"]]
 g = [g["matcher"] for g in h for x in g["hooks"] if "lane-registry.sh" in x["command"]]
-assert len(e) == 1 and e[0]["command"].endswith("lane-registry.sh\" record --hook") and 1 <= e[0]["timeout"] <= 30 and g == ["startup|resume"]' "$ROOT/hooks/hooks.json" \
-  && ok "hooks.json runs the hook once, at startup and resume, with a timeout in seconds" || bad "hooks.json entry"
+x = [x for g in json.load(open(sys.argv[1]))["hooks"]["SessionEnd"] for x in g["hooks"] if "lane-registry.sh" in x["command"]]
+assert len(e) == 1 and e[0]["command"].endswith("lane-registry.sh\" record --hook") and 1 <= e[0]["timeout"] <= 30 and g == ["startup|resume|clear"]
+assert len(x) == 1 and x[0]["command"].endswith("lane-registry.sh\" record --hook-end") and 1 <= x[0]["timeout"] <= 30' "$ROOT/hooks/hooks.json" \
+  && ok "hooks.json runs the hook once, at startup, resume and clear, and its SessionEnd half once, with timeouts in seconds (cc41c02a)" || bad "hooks.json entry"
 U="$ROOT/systemd"
 ! grep -qE '^(RequiresMountsFor|ConditionPathExists|After)=' "$U/dreamteam-lane-relaunch.service" && grep -qx 'WantedBy=default.target' "$U/dreamteam-lane-relaunch.service" && grep -qx 'Type=oneshot' "$U/dreamteam-lane-relaunch.service" \
   && [ "$(grep -c '^ExecStartPre=' "$U/dreamteam-lane-relaunch.service")" = 1 ] && [ "$(grep -c '^ExecStart=' "$U/dreamteam-lane-relaunch.service")" = 1 ] && grep -q 'enable-linger' "$U/dreamteam-lane-relaunch.service" \
