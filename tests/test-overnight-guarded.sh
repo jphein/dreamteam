@@ -1148,6 +1148,37 @@ PRUNE_REAL_FREE=5 FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_LOW7" DREAMTEAM_PRUNE_
   && pass "prune (real tool, low share): a quarantine disk at 5% free moves nothing; the clean old clone stays" \
   || fail "prune real low share: wt=$(ls "$TMP/wt/$OLDL" 2>&1 | tr '\n' ' ') q=$(ls -A "$QD" 2>&1 | tr '\n' ' ') $(gj -c .prune)"
 [[ "$(cl)" == *"old clones NOT all moved: a quarantine disk has 5% free (floor 10%)"* ]] && pass "prune (real tool, low share): the line names the share and the floor" || fail "prune real low line: '$(cl)'"
+echo "── --json (issue 199): one object for this call's decision ─────────"
+ogj(){ printf '%s' "$1" | jq -e "$2" >/dev/null 2>&1; }
+one(){ [ "$(printf '%s' "$1" | jq -s 'length' 2>/dev/null)" = 1 ]; }
+reset; mkqueue jphein/starcharts:0
+OUT=$(FAKE_QUOTA="$Q_OK" run_g --json 2>"$TMP/err"); rc=$?
+{ [ "$rc" -eq 0 ] && one "$OUT" && ogj "$OUT" '.tool == "overnight-guarded" and .ok == true and .exit_code == 0 and .decision == "no-work"
+    and (.reason | test("no open dream-labelled issue")) and .issues == 0 and .repos == [] and .run_id == null and .record_written == true' \
+  && [ "$(gj .decision)" = no-work ]; } \
+  && pass "--json no-work: one object (decision, reason, issues 0, record written), the record still written" || fail "--json no-work: rc $rc $OUT"
+reset; mkqueue jphein/realmwatch:2
+OUT=$(FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DRY_RUN=1 run_g --json 2>"$TMP/err"); rc=$?
+{ [ "$rc" -eq 0 ] && one "$OUT" && ogj "$OUT" '.decision == "dry-run" and .issues == 2 and .repos == ["jphein/realmwatch"]
+    and (.run_id | test("^nightly-")) and .quota_remaining == {five_hour: 0.92, seven_day: 0.61} and .record_written == true' \
+  && [ "$(printf '%s' "$OUT" | jq -c .quota_remaining)" = "$(jq -c .quota_remaining "$TMP/state/overnight-guard.json" 2>/dev/null)" ] \
+  && grep -q 'DRY_RUN: would start' "$TMP/err" && ! printf '%s' "$OUT" | grep -q 'DRY_RUN: would start'; } \
+  && pass "--json dry-run: the object on stdout (run id, repos, quota), the DRY_RUN lines on stderr" || fail "--json dry-run: rc $rc $OUT"
+reset; mkqueue jphein/starcharts:2
+OUT=$(FAKE_GH_starcharts="$I2" FAKE_QUOTA='<html>502</html>' run_g --json 2>/dev/null); rc=$?
+{ [ "$rc" -eq 0 ] && one "$OUT" && ogj "$OUT" '.decision == "no-start" and (.reason | length > 0) and .issues == 2 and .record_written == true'; } \
+  && pass "--json no-start: the held-back night's decision and reason" || fail "--json no-start: rc $rc $OUT"
+reset; mkqueue jphein/realmwatch:2
+FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g >/dev/null; RID1=$(gj .run_id)
+OUT=$(FAKE_GH_realmwatch="$I2" FAKE_QUOTA="$Q_OK" DREAMTEAM_INLINE=1 run_g --json 2>/dev/null); rc=$?
+{ [ "$rc" -eq 0 ] && one "$OUT" && ogj "$OUT" '.decision == "duplicate" and .record_written == false and (.reason | length > 0)' && [ "$(gj .run_id)" = "$RID1" ]; } \
+  && pass "--json duplicate start: decision duplicate, no record written, the started run's record kept" || fail "--json duplicate: rc $rc $OUT"
+OUT=$(run_g --json --check-line 2>/dev/null); rc=$?
+{ [ "$rc" -eq 2 ] && one "$OUT" && ogj "$OUT" '.ok == false and .exit_code == 2 and .decision == "usage"'; } \
+  && pass "--json with another mode: usage, exit 2, one object" || fail "--json usage: rc $rc $OUT"
+reset; mkqueue jphein/starcharts:0
+OUT=$(FAKE_QUOTA="$Q_OK" run_g 2>/dev/null); [ -z "$OUT" ] && pass "without --json the guard is still silent on stdout" || fail "plain run printed: $OUT"
+
 [ ! -s "$TMP/launch-attempts.txt" ] && pass "no test attempted a real scope/tmux launch" || fail "a test reached the launch: $(head -3 "$TMP/launch-attempts.txt")"
 echo "─────────────────────────────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

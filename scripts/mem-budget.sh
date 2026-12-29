@@ -3,6 +3,7 @@
 # Prints the live budget so the orchestrator can size a wave before spawning.
 # Usage: mem-budget.sh            # human summary
 #        mem-budget.sh --max      # just the integer MAX_AGENTS (for scripting)
+#        mem-budget.sh --json     # one JSON object with the summary's numbers (issue 199; exit 5 when jq does not work)
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CFG="${DREAMTEAM_CONFIG:-$ROOT/config.json}"
@@ -68,18 +69,38 @@ LOCAL_LINE=""
 # accounting is blind to (the 2026-07-01 16:06 oomd root cause; postmortem §5). Same
 # MemoryCurrent sanitize as statusline.sh. Computed AFTER the --max fast path so the
 # hot spawn gate stays untouched; renders nothing when the scope is inactive.
-SCOPE_SUFFIX=""
+SCOPE_SUFFIX=""; SCOPE_ON=0; S_CUR_MIB=""; S_HIGH=""; S_MAX=""
 DT_SCOPE="$(command -v dreamteam_scope_name >/dev/null 2>&1 && dreamteam_scope_name || echo dreamteam-agents)"
 if systemctl --user is-active --quiet "$DT_SCOPE.scope" 2>/dev/null; then
   SMC=$(systemctl --user show "$DT_SCOPE.scope" -p MemoryCurrent --value 2>/dev/null); SMC=${SMC//[!0-9]/}
   S_HIGH=$(getscope memoryHigh 20G); S_MAX=$(getscope memoryMax 24G)
-  if [ -n "$SMC" ] && [ "${#SMC}" -le 15 ]; then CUR="$(( SMC / 1048576 )) MiB current"; else CUR="? MiB current"; fi
+  S_CUR_MIB=""; [ -n "$SMC" ] && [ "${#SMC}" -le 15 ] && S_CUR_MIB=$(( SMC / 1048576 ))
+  if [ -n "$S_CUR_MIB" ]; then CUR="$S_CUR_MIB MiB current"; else CUR="? MiB current"; fi
+  SCOPE_ON=1
   SCOPE_SUFFIX=$'\n'"  team scope    : ${CUR} / high ${S_HIGH} / max ${S_MAX}   (${DT_SCOPE}.scope, true footprint incl. child procs)"
 fi
 
 waydroid_note=""
 command -v waydroid >/dev/null 2>&1 && waydroid status 2>/dev/null | grep -q 'Session.*RUNNING' \
   && waydroid_note="  ⚠ Waydroid is RUNNING — it consumes RAM AND poisons OOM victim selection (Android oom_score_adj 900+). 'waydroid session stop' before a large run."
+
+if [ "${1:-}" = "--json" ]; then
+  # the same numbers as the summary below, one object on stdout (issue 199); a scope that is not active is null
+  wr=false; [ -n "$waydroid_note" ] && wr=true
+  lr=null; [ "$LOCAL_ARMED" = 1 ] && lr=$LOCAL_RESERVE
+  jq -nc --argjson avail "$AVAIL" --argjson swap "${SWAP_USED:-0}" --argjson agents "$NAGENTS" --argjson per "$PER_AGENT" \
+    --argjson host "$HOST_RESERVE" --argjson balloon "$BALLOON" --argjson lanes "$NLANES" --argjson lr "$lr" \
+    --argjson budget "$BUDGET" --argjson count "$ROOM_COUNT" --argjson max "$MAX_AGENTS" --argjson room "$ROOM" \
+    --argjson floor "$MIN_AVAIL" --argjson on "$SCOPE_ON" --arg sname "$DT_SCOPE.scope" --arg scur "$S_CUR_MIB" \
+    --arg shigh "$S_HIGH" --arg smax "$S_MAX" --argjson wr "$wr" '
+    {tool: "mem-budget", available_mib: $avail, swap_used_mib: $swap, live_agents: $agents, per_agent_mib: $per,
+     host_reserve_mib: $host, balloon_mib: $balloon, build_lanes: $lanes, local_reserve_mib: $lr,
+     memory_budget: $budget, count_room: $count, max_agents: $max, room: $room,
+     min_available_mib: $floor, below_floor: ($avail < $floor),
+     scope: (if $on == 1 then {name: ($sname | rtrimstr(".scope")), current_mib: ($scur | tonumber? // null), high: $shigh, max: $smax} else null end),
+     waydroid_running: $wr}' || { echo "mem-budget: --json needs a working jq" >&2; exit 5; }
+  exit 0
+fi
 
 cat <<EOF
 dreamteam memory budget
