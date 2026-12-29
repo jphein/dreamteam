@@ -8,6 +8,8 @@ Every tick (about 5 s) on familiar:
     the newest), blocked_since = state_at while the row is blocked;
   - hearth_edges.py in the hearth venv: the broker's per-subject counts as the read-only checker; an edge is the rise of
     a subject's count since the last tick (clamped at 0: the streams keep 7 days, so an expiry can hide an arrival);
+  - each lane host's ravens in flight (the collector's `messages`, from raven flights): merged into "messages", one
+    per (id, to), oldest first, {id, at, from, to} only; messages_error names a host whose list could not be read;
 then writes fleet.json by tmp + rename, mode 0640. Read-only everywhere else; it types nothing.
 
 Usage: hearth_feed.py [--once] [--out FILE] [--every SECONDS]
@@ -17,6 +19,7 @@ HEARTH_EDGES (command), HEARTH_FLOW_JSON (a file instead of the plan), HEARTH_RE
 import datetime as dt
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -26,6 +29,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from hearth_collect import flight  # noqa: E402  (one shape rule for a raven in flight, on the host and here)
 OUT = os.path.expanduser("~/.local/state/hearth/fleet.json")
 WINDOW_S, STALE_S = 5, 15
 LANE_HOSTS = ("familiar", "serialhub")
@@ -158,6 +163,47 @@ def edge_deltas(prev, cur, info):
             [{"from": f, "to": t, "count": c} for (f, t), c in sorted(hosts.items())])
 
 
+FLIGHT_ERR = re.compile(r"flights: [A-Za-z0-9 ()]{1,80}")    # hearth_collect.flights()'s error lines, nothing else
+
+
+def flight_at(m):
+    try:
+        return dt.datetime.fromisoformat(m["at"].replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def merge_messages(got, hosts):
+    """Each host's ravens in flight -> (fleet.json "messages", messages_error or None): one per (id, to), whichever host
+    saw it (a host lists only its own agents' mail, so a repeat is the same delivery), oldest first; every item
+    re-shaped to {id, at, from, to} here too, so an older or odd collector cannot put another key on the page. The
+    host half of from and to stays only for a host in the feed's list; any other is the bare agent name, and the
+    message still counts (787 L2, Sen 03:3x)."""
+    known = set(hosts)
+
+    def who(w):
+        name, _, host = w.partition("@")
+        return w if host in known else name
+
+    seen, msgs, errs = set(), [], []
+    for h in hosts:
+        data = got[h][0]
+        if not isinstance(data, dict):
+            continue
+        items = data.get("messages")
+        for m in items if isinstance(items, list) else []:      # an odd doc never stops the tick (787 r1 M1)
+            f = flight(m)
+            if f and (f["id"], f["to"]) not in seen:
+                seen.add((f["id"], f["to"]))
+                msgs.append(dict(f, **{"from": who(f["from"]), "to": who(f["to"])}))
+        e = data.get("messages_error")
+        if e:
+            # only the collector's own vocabulary reaches the page; any other text is one fixed line (787 r1 Info)
+            errs.append(f"{h}: {e if isinstance(e, str) and FLIGHT_ERR.fullmatch(e) else 'flights: unreadable error'}")
+    msgs.sort(key=lambda m: (flight_at(m), m["id"], m["to"]))
+    return msgs, ("; ".join(errs) or None)
+
+
 class Feed:
     def __init__(self):
         self.prev_subjects = None
@@ -213,6 +259,9 @@ class Feed:
                "hosts": out_hosts, "lanes": lanes, "edges": edges, "host_edges": host_edges}
         if not (edata and edata.get("ok")):
             doc["edges_error"] = (edata or {}).get("error") or eerr or "edges unavailable"
+        doc["messages"], merr = merge_messages(got, hosts)
+        if merr:
+            doc["messages_error"] = merr
         return doc
 
 

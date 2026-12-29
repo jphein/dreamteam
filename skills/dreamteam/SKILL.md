@@ -666,7 +666,7 @@ Three scripts, REST-only, no polling anywhere:
 | script | question it answers |
 |---|---|
 | `scripts/pr-gate.sh <owner/repo> <pr>` | is this PR *actually* green? |
-| `scripts/pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha>] [--method squash\|merge] <owner/repo> <pr>` | gate, then squash-merge (`--method merge`: a merge commit) |
+| `scripts/pr-merge.sh [--dry-run] [--delete-branch] [--gated-sha <sha> --gate-rc 0 --suite <cmd>] [--method squash\|merge] <owner/repo> <pr>` | gate, then squash-merge (`--gated-sha` always with the local gate's rc and suite; `--suite none` only for a docs-only PR) (`--method merge`: a merge commit) |
 | `scripts/cascade.sh <owner/repo> <pr>[:<lane>] …` | merge a queue in order, rebasing just in time |
 
 **Why just-in-time.** Every merge invalidates every other open PR that touches a
@@ -790,6 +790,12 @@ on the lead starts every long-lived lane with ONE command, which starts it and r
 scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--model <m>] [--brief "one line"]
 ```
 
+- **Every lane runs on Opus** (JP 2026-12-27, a hard rule; `docs/MODEL-POLICY.md`): `--model` takes a full
+  `claude-opus-*` id, or leave it out for the fleet default. Anything else is refused. Sonnet and Haiku are for the
+  lane's subagents.
+- **Which host:** familiar, serialhub, gpu0/gpu1, katana (2 to 3 lanes, only while JP is at it), exchange. ubox0 carries no
+  lane; the script refuses there without `--host-reason "YYYY-MM-DD: why"`.
+
 - It prints the new pane's id; what happened goes to stderr. It refuses a name whose tmux session already exists.
 - **Both entries before the brief** (Sen 2026-12-10 21:55, the ha lane started at 21:19 without one): a lane needs its
   `lane-registry` record (lane-launch.sh writes it) AND a raven wake entry on its host, `wake: {<agent>: <tmux
@@ -814,8 +820,9 @@ scripts/lane-launch.sh <name> --cwd <dir> [--sid <session id to resume>] [--mode
      typed then Enter, and wait until its pid is gone.
   4. `--only` (dry run first) refuses without that file (today's name, or yesterday's across midnight; a regular file of yours, not empty, written in the last 2 h).
      The brief then tells the lane to re-arm from it; check its CronList answer. The boot path needs no file.
-- **Is a lane there?** `scripts/lane-registry.sh alive <name>` (a tmux session of that name WITH a Claude process in
-  it). A mailbox, a socket or a session name alone never answers that. It is an instrument, not a permission.
+- **Is a lane there?** `scripts/lane-registry.sh alive <name>` (an interactive Claude in some tmux pane running the session
+  id its record names, or a tmux session of that name WITH a Claude process in it). A mailbox, a socket, a pane position
+  or a session name alone never answers that. It is an instrument, not a permission.
 - The registry is a convenience for one user id, never an authorization boundary.
 
 ## 🔴 REACHING JP: ALL THREE CHANNELS, EVERY AGENT (JP, 2026-09-06)
