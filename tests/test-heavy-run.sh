@@ -658,7 +658,7 @@ head -n 1 "$T/d17/job.log" | grep -q '^heavy-run: unit heavy-run-lane_x-[0-9]*-[
 S2="$T/s2"; mkdir -p "$S2"; load() { echo "$1 9.99 9.99 1/999 12345" > "$S2/load"; }
 two() { env HEAVY_RUN_SMALL_SLOTS=2 HEAVY_RUN_LOADAVG="$S2/load" HEAVY_RUN_NPROC=8 HEAVY_RUN_SMALL_LOCK="$S2/lock" HEAVY_RUN_QPOLL="${QP:-1}" "$@"; }
 sj() {   # NAME [class flag]: a job in the background that says it is on (NAME.on) and runs until NAME.go
-  two bash "$S" ${2---small} --wait "${W:-60}" --who "$1" -- bash -c 'echo x >> "$0.starts"; touch "$0.on"; while [ ! -e "$0.go" ]; do sleep 0.05; done; rm -f -- "$0.on"' "$S2/$1" 2> "$S2/$1.err" &
+  two bash "$S" ${2---small} --wait 60 --who "$1" -- bash -c 'echo x >> "$0.starts"; touch "$0.on"; while [ ! -e "$0.go" ]; do sleep 0.05; done; rm -f -- "$0.on"' "$S2/$1" 2> "$S2/$1.err" &
   BG="${BG:-} $!"
 }
 on() { local n; for n; do waitfor "[ -e '$S2/$n.on' ]" || return 1; done; }
