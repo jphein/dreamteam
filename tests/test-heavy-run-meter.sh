@@ -15,7 +15,7 @@ ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 unset STUB_SC_FAIL STUB_SHOW_FAIL STUB_SLEEP_REAL HEAVY_RUN_CAPPED   # never the caller's (xreview r1 of #681, item 7)
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-hr-meter.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
-trap 'rm -rf -- "$T"' EXIT
+trap '[ "$BASHPID" != "$$" ] || rm -rf -- "$T"' EXIT
 [ -f "$M" ] || { echo "FAIL: no $M"; echo "test-heavy-run-meter: 0 passed, 1 failed"; exit 1; }
 
 # the fixture: a stub systemctl reading $T/units (list-units) and $T/cg.<unit> (show -p ControlGroup), a cgroup root,

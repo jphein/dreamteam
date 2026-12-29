@@ -33,18 +33,20 @@ M = {
  "M14 a collaborator's line counts":    (G, 'IN("OWNER","MEMBER"))', 'IN("OWNER","MEMBER","COLLABORATOR"))'),
  "M15 unreadable comments read as none": (G, '  || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }', '  || true'),
  # xreview dt#637 r1: where a stamp line may stand, the second read, the dry run's head, the pages
- "M16 an indented stamp counts again":  (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^[[:space:]]*sen-stamp:"),
+ "M16 an indented stamp counts again":  (G, "SIGNED_RE=$'^sen-stamp:", "SIGNED_RE=$'^[[:space:]]*sen-stamp:"),
  "M17 dry run's head re-read dropped":  (G, '  [ "$head3" = "$headsha" ] \\\n', '  true \\\n'),
  "M18 pre-merge re-read dropped":       (G, 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''),
  "M19 comments not paginated":          (G, '"$GH" api --paginate "repos/$repo/issues/$pr/comments"', '"$GH" api "repos/$repo/issues/$pr/comments"'),
  # xreview dt#637 r2 (r1's awk mutants M20-M23 went with the awk: closer indent, HTML comments, lone CR, lazy quote)
- "M20 text after the stamp counts":     (G, "{7,40})[[:space:]]*$'", "{7,40})([[:space:]]|$)'"),
- "M21 text before the stamp counts":    (G, "STAMP_RE='^sen-stamp:", "STAMP_RE='^(.*[[:space:]])?sen-stamp:"),
+ "M20 text after the stamp counts":     (G, "={0,2})[[:space:]]*$'", "={0,2})([[:space:]]|$)'"),
+ # no group in the replacement: bash ERE has no non-capturing group, and one more group moves BASH_REMATCH[1] off the sha
+ "M21 text before the stamp counts":    (G, "SIGNED_RE=$'^sen-stamp:", "SIGNED_RE=$'^.*sen-stamp:"),
  "M22 the answer's shape not checked":  (G, '\'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end\'', '\'"page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64))\''),
  "M23 a NUL in a body dropped":         (G, " | tr '\\0' '?')", ")"),
  "M24 second read before the gate":     (G, [('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''), ('# Gate unless the caller already cleared THIS head.', 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n# Gate unless the caller already cleared THIS head.')]),
  "M25 dry run's head read first":       (G, [('  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\n', ''), ('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', '  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\nstamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n')]),
- "M26 a fragment anywhere in the head": (G, 'case "$headsha" in "$sha"*) stamped=1', 'case "$headsha" in *"$sha"*) stamped=1'),
+ # Flow 9358f391: the signed stamp's head check is exact; the mutant lets a fragment of the signed sha anywhere in the head do
+ "M26 a fragment anywhere in the head": (G, '[ "$sha" = "${headsha,,}" ] || continue', '[[ "${headsha,,}" == *"${sha:0:7}"* ]] || continue'),
  "M27 any other line skipped":          (G, 'c*) b64=${line#c} ;; *) return 1 ;; esac', 'c*) b64=${line#c} ;; *) continue ;; esac'),
  # friction row 2026-12-26 22:27: the PRs stacked on a branch --delete-branch removes
  "M28 stacked PRs not retargeted":      (G, '  elif ! retarget_stacked; then\n', '  elif false; then\n'),
@@ -81,16 +83,20 @@ M = {
  "M57 an output style counts as a document": (G, '|commands|output-styles)/', '|commands)/'),
  "M58 a rename's old name not judged":     (G, ', (.previous_filename // empty | \\"gone \\" + @json)) else', ') else'),
  "M59 any directory name above docs/":     (G, '|^([A-Za-z0-9._ -]+/)*docs/', '|^(.*/)?docs/'),
+ # Flow 08af72fa (2026-12-27): on a sensitive PR the suite line counts for the head it ran on only
+ "M60 a suite line for another head passes": (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if false; then'),
+ "M61 every moved head refused":             (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ "$GATED_SHA" != "$headsha" ]; then'),
+ "M62 a dry run lets it pass":               (G, 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ]; then', 'if [ -n "$GATED_SHA" ] && [ -n "$hits" ] && [ "$GATED_SHA" != "$headsha" ] && [ "$DRY" -eq 0 ]; then'),
  # friction line 1288 (car-coop#28): a stale changed_files is refreshed once, by a PATCH of the base to itself
- "M60 the refresh PATCH dropped":          (G, 'now=$("$GH" api -X PATCH "repos/$repo/pulls/$pr" -f "base=$base" --jq \'.base.ref\' 2>/dev/null) || now=""\n  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh', 'now=$base\n  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh'),
- "M61 head not re-read across refresh":    (G, '[ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh', 'true || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh'),
- "M62 a dry run refreshes too":            (G, 'if [ "$DRY" -eq 1 ]; then\n    echo "NOT MERGED: $repo#$pr says', 'if false; then\n    echo "NOT MERGED: $repo#$pr says'),
- "M63 any failed read refreshes":          (G, 'if ! [[ "$cmp_n" =~ ^[0-9]+$ ]] || [ "$cmp_n" = "$nchanged" ]; then', 'if false; then'),
- "M64 no validated read after refresh":    (G, '  read_files || { echo "NOT MERGED: still not', '  true || { echo "NOT MERGED: still not'),
+ "M63 the refresh PATCH dropped":          (G, 'now=$("$GH" api -X PATCH "repos/$repo/pulls/$pr" -f "base=$base" --jq \'.base.ref\' 2>/dev/null) || now=""\n  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh', 'now=$base\n  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh'),
+ "M64 head not re-read across refresh":    (G, '[ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh', 'true || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh'),
+ "M65 a dry run refreshes too":            (G, 'if [ "$DRY" -eq 1 ]; then\n    echo "NOT MERGED: $repo#$pr says', 'if false; then\n    echo "NOT MERGED: $repo#$pr says'),
+ "M66 any failed read refreshes":          (G, 'if ! [[ "$cmp_n" =~ ^[0-9]+$ ]] || [ "$cmp_n" = "$nchanged" ]; then', 'if false; then'),
+ "M67 no validated read after refresh":    (G, '  read_files || { echo "NOT MERGED: still not', '  true || { echo "NOT MERGED: still not'),
  # dreamteam#810 Oracle N1: the base is read again before the refresh; a retargeted PR is refused, never PATCHed back
- "M65 base not re-read before refresh":    (G, '[ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted', 'true || { echo "NOT MERGED: $repo#$pr was retargeted'),
+ "M68 base not re-read before refresh":    (G, '[ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted', 'true || { echo "NOT MERGED: $repo#$pr was retargeted'),
  # cb11 (2026-12-29): every exit between the file list's temp file and its removal removes it (run.sh refuses a leftover)
- "M66 the temp file's EXIT trap dropped":  (G, "trap 'rm -f -- \"$lerr_f\"' EXIT\n", ''),
+ "M69 the temp file's EXIT trap dropped":  (G, "trap 'rm -f -- \"$lerr_f\"' EXIT\n", ''),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
@@ -106,9 +112,12 @@ p.write_text(s)
 PY
 
 mk() {
-  rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts" "$WORK/t/tests"
-  cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$WORK/t/scripts/"
+  rm -rf "$WORK/t"; mkdir -p "$WORK/t/scripts" "$WORK/t/tests/lib"
+  # the signed stamp (Flow 9358f391): the suites make their throwaway key with tests/lib/sen-stamp-key.sh, and pr-merge.sh
+  # reads scripts/lead-stamp.allowed_signers beside itself when DREAMTEAM_STAMP_SIGNERS is unset
+  cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$ROOT/scripts/lead-stamp.allowed_signers" "$WORK/t/scripts/"
   cp "$ROOT/tests/test-pr-tools.sh" "$ROOT/tests/test-pr-merge-stamp.sh" "$ROOT/tests/test-pr-merge-gate-line.sh" "$WORK/t/tests/"
+  cp "$ROOT/tests/lib/sen-stamp-key.sh" "$WORK/t/tests/lib/"
 }
 suite() { # RC 0 = all passed; 1 = every failing suite failed by its own FAIL lines; anything else = BROKEN (rc 99)
   local o1 o2 o3 r1 r2 r3 ok1 ok2 ok3

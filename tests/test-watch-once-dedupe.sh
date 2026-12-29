@@ -10,10 +10,45 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="${WO_ROOT:-$HERE}"
 T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
-PASS=0; FAIL=0
-ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
-bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; [ -n "${2:-}" ] && echo "      got: $2"; }
+# KEEP (row 13119c1f): every watch run's out, err and rc, OUTSIDE $T, so a red can be read after the suite exits; kept
+# on a red or a timeout (its path is printed), removed on a green. WO_KEEP_DIR: where (default the user's cache).
+KEEP_BASE="${WO_KEEP_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/test-watch-once-dedupe}"
+KEEP=""; mkdir -p "$KEEP_BASE" 2>/dev/null && KEEP="$(mktemp -d "$KEEP_BASE/run.XXXXXX" 2>/dev/null)" || KEEP=""
+PASS=0; FAIL=0; TIMEOUTS=0; RUNS=0; NOTE=""
+finish() {
+  rm -rf "$T"
+  [ -n "$KEEP" ] || return 0
+  if [ "$FAIL" = 0 ] && [ "$TIMEOUTS" = 0 ]; then rm -rf "$KEEP"; rmdir "$KEEP_BASE" 2>/dev/null; else echo "kept: $KEEP (each run's out, err and rc)"; fi
+}
+trap finish EXIT
+# NOTE: what the runs of the case being checked ended with, when not an event line (a timeout, no event line, another
+# exit); bad() prints it under the case, so a killed run never reads as an empty result. Each check clears it.
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; NOTE=""; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; [ -n "${2:-}" ] && echo "      got: $2"; [ -n "$NOTE" ] && echo "      run: $NOTE"; NOTE=""; }
+
+# bound: one watch run's limit. A fixed 20 s let load alone turn a case red (case 24 on a loaded host), so it scales:
+# 20 s per core's worth of 1-min load (20 s idle, 60 s at twice the cores), at most 120 s. WO_BOUND sets it.
+bound() {
+  case "${WO_BOUND:-}" in ''|*[!0-9]*) ;; *) echo "$WO_BOUND"; return ;; esac
+  awk -v n="$(nproc 2>/dev/null || echo 1)" '{ b = 20 * (int($1 / n) + 1); if (b > 120) b = 120; print b }' /proc/loadavg 2>/dev/null || echo 20
+}
+# wo: one watch-once run under the bound, with the caller's env; stdout to $T/out, stderr to $T/err, rc to $T/rc (and
+# returned); each run is copied to $KEEP. A run the bound kills (rc 124) is a TIMEOUT, counted and printed at once: its
+# empty output is not a result.
+wo() {
+  local b rc; RUNS=$((RUNS+1)); b=$(bound)
+  timeout "$b" bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"; rc=$?
+  echo "$rc" > "$T/rc"
+  if [ -n "$KEEP" ]; then cp "$T/out" "$KEEP/$RUNS.out"; cp "$T/err" "$KEEP/$RUNS.err"; echo "$rc" > "$KEEP/$RUNS.rc"; fi
+  case "$rc" in
+    0) ;;
+    124) TIMEOUTS=$((TIMEOUTS+1)); NOTE="${NOTE:+$NOTE; }run $RUNS timed out at the ${b}s bound (rc 124): its empty output is not a result"
+         echo "TIMEOUT: run $RUNS hit the ${b}s bound (rc 124)${KEEP:+; kept $KEEP/$RUNS.*}" ;;
+    1) NOTE="${NOTE:+$NOTE; }run $RUNS: the watch ended with no event line (rc 1)" ;;
+    *) NOTE="${NOTE:+$NOTE; }run $RUNS: rc $rc" ;;
+  esac
+  return "$rc"
+}
 
 R="$T/root"; mkdir -p "$R/scripts/lib"
 cp "$ROOT/scripts/watch-once.sh" "$R/scripts/watch-once.sh"
@@ -28,8 +63,7 @@ EOF
 run() {
   local st=$1; shift
   printf '%s\n' "$@" > "$T/lines"
-  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
-  echo $? > "$T/rc"
+  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" wo
 }
 out() { cat "$T/out"; }
 rc()  { cat "$T/rc"; }
@@ -67,7 +101,7 @@ run "$S1" "$CF"
 S6="$T/s6"; mkdir -p "$S6"
 run "$S6" "$CF"
 printf '%s\n' "$CF" "$MARK" > "$T/lines"
-STUB_LINES="$T/lines" SEN_WATCH_STATE="$S6" WATCH_ONCE_DEDUPE_SECS=0 timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2>/dev/null
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$S6" WATCH_ONCE_DEDUPE_SECS=0 wo
 [ "$(out)" = "$CF" ] && ok "6: a window of 0 prints every repeat" || bad "6: a window of 0 prints every repeat" "$(out)"
 
 # 7. any source is deduped (Sen 12-19 00:4x): the replayed [sweep] line of 12-19 is printed once in the window;
@@ -115,7 +149,7 @@ run "$S11" "$OC" "$MARK"
 S11b="$T/s11b"; mkdir -p "$S11b"
 OCN='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); not read: ocloud2 (…timed out); 4 of 22 steps fai… · realmwatch'
 printf '%s\n' "$OCN" "$MARK" > "$T/lines"
-STUB_LINES="$T/lines" SEN_WATCH_STATE="$S11b" SEN_WATCH_MUTED_FILE="$ROOT/scripts/watch-once.muted" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$S11b" SEN_WATCH_MUTED_FILE="$ROOT/scripts/watch-once.muted" wo
 [ "$(out)" = "$MARK" ] && grep -qF "$OCN (muted)" "$T/err" && ok "11b: the named ocloud2 line is held by the fleetwatch-run mute" || bad "11b: the named ocloud2 line is held by the fleetwatch-run mute" "$(out) / $(cat "$T/err")"
 
 # 12. no filter rule names a fleetwatch-run host any more: the jphein rule's cause is fixed (realmwatch Flow 868ff6ed,
@@ -251,7 +285,7 @@ SC='[check-fail] CHECK starred-cards fail · 3 cards starred without a lane · p
 SM="$T/sm"; mkdir -p "$SM"
 # runs: the err file is $T/err
 run_m() { local st=$1 mu=$2; shift 2; printf '%s\n' "$@" > "$T/lines"
-  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" SEN_WATCH_MUTED="$mu" SEN_WATCH_MUTED_FILE=/nonexistent timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"; echo $? > "$T/rc"; }
+  STUB_LINES="$T/lines" SEN_WATCH_STATE="$st" SEN_WATCH_MUTED="$mu" SEN_WATCH_MUTED_FILE=/nonexistent wo; }
 run_m "$SM" "starred-cards" "$SC" "$CF"
 [ "$(out)" = "$CF" ] && [ "$(rc)" = 0 ] && ok "27: a muted check-fail does not end the watch; the next unmuted line is the event" || bad "27: a muted check-fail does not end the watch" "$(out) rc=$(rc)"
 grep -qF "$SC (muted)" "$T/err" && ok "28: the muted line is still printed, with (muted), on stderr" || bad "28: the muted line is still printed, with (muted), on stderr" "$(cat "$T/err")"
@@ -278,17 +312,17 @@ run_m "$SM6" "* ? ,, /x" "$SC"
 SM7="$T/sm7"; mkdir -p "$SM7"
 printf '# ruled known, 12-24\nhelpdesk-asks\n\nstarred-cards   # hourly since 01:34\n' > "$T/muted.list"
 printf '%s\n' "$SC" "$CF" > "$T/lines"
-STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM7" SEN_WATCH_MUTED_FILE="$T/muted.list" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM7" SEN_WATCH_MUTED_FILE="$T/muted.list" wo
 [ "$(out)" = "$CF" ] && grep -qF "$SC (muted)" "$T/err" && ok "35: names from the file are muted (comments and blanks ignored)" || bad "35: names from the file are muted" "$(out) / $(cat "$T/err")"
 SM8="$T/sm8"; mkdir -p "$SM8"
 HA='[check-fail] CHECK helpdesk-asks fail · 2 asks open · plan'
 printf '%s\n' "$HA" "$SC" "$CF" > "$T/lines"
-STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM8" SEN_WATCH_MUTED="starred-cards" SEN_WATCH_MUTED_FILE="$T/muted.list" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM8" SEN_WATCH_MUTED="starred-cards" SEN_WATCH_MUTED_FILE="$T/muted.list" wo
 [ "$(out)" = "$CF" ] && grep -q "muted 2 check-fail line" "$T/err" && ok "36: env and file names add up (2 muted)" || bad "36: env and file names add up" "$(out) / $(cat "$T/err")"
 # 37. with no env and no file nothing is muted (the default is the old behaviour)
 SM9="$T/sm9"; mkdir -p "$SM9"
 printf '%s\n' "$SC" > "$T/lines"
-STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM9" SEN_WATCH_MUTED_FILE=/nonexistent timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM9" SEN_WATCH_MUTED_FILE=/nonexistent wo
 [ "$(out)" = "$SC" ] && ok "37: no env and no file mutes nothing" || bad "37: no env and no file mutes nothing" "$(out)"
 # 38. the committed seed list (scripts/watch-once.muted) carries the ruled set and only names
 seed="$ROOT/scripts/watch-once.muted"
@@ -299,12 +333,12 @@ miss=""; for n in helpdesk-asks fleetwatch-run rum-tag vault-locked docuseal-cve
 SM10="$T/sm10"; mkdir -p "$SM10"
 printf '# starred-cards is ruled known\n' > "$T/muted.c"
 printf '%s\n' "$SC" > "$T/lines"
-STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM10" SEN_WATCH_MUTED_FILE="$T/muted.c" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM10" SEN_WATCH_MUTED_FILE="$T/muted.c" wo
 [ "$(out)" = "$SC" ] && ok "39: a name written inside a comment mutes nothing" || bad "39: a name written inside a comment mutes nothing" "$(out)"
 SM11="$T/sm11"; mkdir -p "$SM11"
 printf 'starred-cards' > "$T/muted.n"
 printf '%s\n' "$SC" "$CF" > "$T/lines"
-STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM11" SEN_WATCH_MUTED_FILE="$T/muted.n" timeout 20 bash "$R/scripts/watch-once.sh" sen > "$T/out" 2> "$T/err"
+STUB_LINES="$T/lines" SEN_WATCH_STATE="$SM11" SEN_WATCH_MUTED_FILE="$T/muted.n" wo
 [ "$(out)" = "$CF" ] && ok "40: a last line with no newline is read" || bad "40: a last line with no newline is read" "$(out)"
 SM12="$T/sm12"; mkdir -p "$SM12"
 run_m "$SM12" "rum-tag,starred-cards" "$SC" "$CF"
@@ -328,5 +362,5 @@ run "$S42" "$BWX"
 run "$S42" "$LQO" "$MARK"
 [ "$(out)" = "$LQO" ] && ok "45: a lane's order nudge quoting the backlog-worker one is printed (control)" || bad "45: a lane's order nudge quoting the backlog-worker one is printed (control)" "$(out)"
 
-echo "watch-once dedupe: $PASS passed, $FAIL failed"
-[ "$FAIL" = 0 ]
+echo "watch-once dedupe: $PASS passed, $FAIL failed, $TIMEOUTS timed out (of $RUNS runs)"
+[ "$FAIL" = 0 ] && [ "$TIMEOUTS" = 0 ]

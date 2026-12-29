@@ -223,12 +223,17 @@ allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -le 2 ] && [ "
   || fail "budget: rc=$RC elapsed=${ELAPSED}s calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 rm -f "$FIX/delay"
 # 6f2) xreview #237 r2: the clock starts before ANY external command, the tmux fallback included. A tmux that takes
-#      1 s and a server that takes 2 s, under a 3 s budget (one second of it reserved for the tmux kill grace): the
-#      list is read, the row log is not (budget), ≤ 4 s. With the clock started after tmux the row log would be read.
-reset; printf '#!/usr/bin/env bash\nsleep 1; echo example-lane\n' > "$TMP/bin/tmux"
-list "$H1"; show 88880001 "$H1" "$SPOKE"; echo 2 > "$FIX/delay"
-ASK_WHO="" BUDGET=3 run
-allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -eq 1 ] && grep -q 'budget' "$TMP/callout.log" \
+#      1.5 s and a server that takes 4.6 s, under a 6 s budget: the list is read, the row log is not (budget). With the
+#      clock started after tmux the row log would be read. The first jq takes 1 s here, a slow start on purpose: under
+#      load on 2026-12-27 the start-up alone spent the 0.8 s a 3 s budget left, and the list was never asked for. These
+#      numbers leave over 2 s on top of that slow start.
+reset; printf '#!/usr/bin/env bash\nsleep 1.5; echo example-lane\n' > "$TMP/bin/tmux"
+mkdir -p "$TMP/slowjq"; rm -f "$TMP/slowjq/began"
+printf '#!/usr/bin/env bash\n[ -e "%s" ] || { : > "%s"; sleep 1; }\nexec "%s" "$@"\n' "$TMP/slowjq/began" "$TMP/slowjq/began" "$(command -v jq)" > "$TMP/slowjq/jq"; chmod +x "$TMP/slowjq/jq"
+list "$H1"; show 88880001 "$H1" "$SPOKE"; echo 4.6 > "$FIX/delay"
+ASK_WHO="" BUDGET=6 EXTRA_PATH="$TMP/slowjq" run
+[ -e "$TMP/slowjq/began" ] && pass "the slow start was in this run" || fail "the slow start never ran: the next check says less than it claims"
+allowed && [ "$ELAPSED" -le "$(( 8 + $(ls_) ))" ] && [ "$(calls)" -eq 1 ] && grep -q 'budget' "$TMP/callout.log" \
   && pass "a slow tmux fallback spends the same budget: list only (${ELAPSED}s, $(calls) call), the row logged as past the budget" \
   || fail "tmux on the clock: rc=$RC elapsed=${ELAPSED}s calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 rm -f "$FIX/delay"; printf '#!/usr/bin/env bash\necho "%s"\n' "example-lane" > "$TMP/bin/tmux"

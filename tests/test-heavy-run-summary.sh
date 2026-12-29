@@ -14,7 +14,7 @@ pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-summary.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
-trap 'rm -rf -- "$T"' EXIT
+trap '[ "$BASHPID" != "$$" ] || rm -rf -- "$T"' EXIT
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_SMALL_LOCK="$T/small" HEAVY_RUN_POLL=1 HEAVY_RUN_QPOLL=1 HEAVY_RUN_JOBLOG="$T/jobs.log"
 export HEAVY_RUN_QPOLL_MIN=1   # a test seam: the 30 s floor between queue looks is test-heavy-run-admit.sh's; here looks stay quick
@@ -181,6 +181,9 @@ rm -f -- "$(printf '%s\n' "$out" | sed -n -E 's/.*output kept at ([^ ]+).*/\1/p'
 printf 'printf "FAILED: 1/1 suites \\342\\200\\224 ev\\033[31mil \\302\\233x\\n"\nexit 1\n' > "$T/s9.sh"
 out=$(hrt --summary "$T/logs/9.log" -- bash "$T/s9.sh" 2>/dev/null)
 case "$out" in *$'\e'*|*$'\302\233'*) bad "a control byte (C0 or C1) in the counts reached the line" ;; *"suites FAILED 1/1"*) ok "the counts are cleaned" ;; *) bad "counts clean [$out]" ;; esac
+printf 'printf "SHARD s-s FAILED: 1/2 of 9 suites \\342\\200\\224 ev\\033[31mil \\302\\233x\\n"\nexit 1\n' > "$T/s13.sh"
+out=$(hrt --summary "$T/logs/13.log" -- bash "$T/s13.sh" 2>/dev/null)
+case "$out" in *$'\e'*|*$'\302\233'*) bad "a control byte (C0 or C1) in a shard's counts reached the line" ;; *"shard s-s: FAILED 1/2"*": ev?[31mil ??x"*) ok "a shard's counts are cleaned" ;; *) bad "shard counts clean [$out]" ;; esac
 # a log whose last block lost its end line (an append cut short) is not read as a run
 printf 'heavy-run: --summary run who=x started t id 0123456789abcdef\nFAIL: half\n' > "$T/logs/cut.log"
 bash "$S" --failed "$T/logs/cut.log" > /dev/null 2>"$T/err"; rc=$?
