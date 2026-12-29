@@ -13,11 +13,14 @@
 # install, ALL names checked before anything changes (one bad name: nothing installed):
 #   • the tree (this script's repo, or CLAUDE_PLUGIN_ROOT) has systemd/dreamteam-<n>.service AND .timer, regular files,
 #     not symlinks (a service with no timer is not a CHECK timer pair: install it by hand);
-#   • every ExecStart script path the service names (%h expanded to $HOME) exists: the unit runs that path on this
+#   • every Exec* script path the service names (ExecStart, ExecStartPre/Post, ExecStop…) (%h expanded to $HOME) exists: the unit runs that path on this
 #     host, so a tree that lacks it (an unaligned checkout) is refused, naming the path;
 #   • systemd-analyze --user verify passes on the two files, read from a staging copy, BEFORE they are placed.
-#   Then each file is placed as a regular file (copy + rename, never a link into a synced tree), systemctl --user
-#   daemon-reload, enable --now the TIMER only (the oneshot service is started by it), and the next fire is printed.
+#   • the timer starts only its own service (no Unit= naming another), and neither file names Also=;
+#   • no unit path in the user dir is a directory.
+#   Then each file is placed as a regular file (a mktemp file + mv -T, never a link into a synced tree, never written
+#   through a link), systemctl --user daemon-reload, enable --now the TIMER only (the oneshot service is started by
+#   it), and the next fire is printed. A failed placement or reload puts every unit placed so far back as it was.
 # check: each dreamteam-*.service/.timer in the user unit dir (a file or a link) is compared, by content, with the
 #   tree's systemd/ copy: "ok", "differs" or "no tree copy" per unit.
 # Exit: 0 done (check: all equal) · 1 a step failed (check: one differs or has no tree copy) · 3 refused (nothing
@@ -37,19 +40,32 @@ base_of() {   # <name> → dreamteam-<n>, or empty for a name that is not a plai
   printf 'dreamteam-%s' "$n"
 }
 
-exec_paths() {   # <service file> → each ExecStart script path (%h → $HOME): the first argument ending in .sh/.py,
-                 # else the command itself
-  local line rest w
-  while IFS= read -r line; do
-    case "$line" in ExecStart=*) ;; *) continue ;; esac
-    rest="${line#ExecStart=}"; rest="${rest#[-@:+!]}"; rest="${rest#[-@:+!]}"
-    local found=""
-    for w in $rest; do
+exec_paths() {   # <service file> → the script path of each Exec* line (%h → $HOME): the first argument ending in
+                 # .sh/.py, quotes stripped, else the command itself. Oracle rows on #700 (12-29): a quoted path, spaces
+                 # around =, a \ continuation, a last line with no newline and ExecStartPre/Post/Stop… are all read;
+                 # words are split without globbing.
+  local line buf="" rest w found
+  local -a logical=() words
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="$buf$line"; buf=""
+    case "$line" in *\\) buf="${line%\\} "; continue ;; esac
+    logical+=("$line")
+  done < "$1"
+  [ -z "$buf" ] || logical+=("$buf")
+  for line in "${logical[@]}"; do
+    [[ "$line" =~ ^[[:space:]]*Exec(Start|StartPre|StartPost|Condition|Reload|Stop|StopPost)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    rest="${BASH_REMATCH[2]}"
+    while [[ "$rest" == [-@:+!]* ]]; do rest="${rest:1}"; done
+    read -r -a words <<< "$rest"
+    [ "${#words[@]}" -gt 0 ] || continue   # an empty Exec…= only resets the list
+    found=""
+    for w in "${words[@]}"; do
+      w="${w#[\"\']}"; w="${w%[\"\']}"
       case "$w" in *.sh|*.py) found="$w"; break ;; esac
     done
-    [ -n "$found" ] || found="${rest%% *}"
+    if [ -z "$found" ]; then found="${words[0]}"; found="${found#[\"\']}"; found="${found%[\"\']}"; fi
     printf '%s\n' "${found//%h/$HOME}"
-  done < "$1"
+  done
 }
 
 case "$verb" in
@@ -77,6 +93,12 @@ case "$verb" in
         [ -n "$p" ] || continue
         [ -e "$p" ] || { echo "install-units: REFUSED: $b.service runs $p, which this host does not have (align the tree first)" >&2; exit 3; }
       done < <(exec_paths "$stage/$b.service")
+      if grep -qE '^[[:space:]]*Also[[:space:]]*=' "$stage/$b.service" "$stage/$b.timer"; then
+        echo "install-units: REFUSED: $b names Also=: enable would enable another unit too (install it by hand)" >&2; exit 3
+      fi
+      if grep -E '^[[:space:]]*Unit[[:space:]]*=' "$stage/$b.timer" | grep -qvE "^[[:space:]]*Unit[[:space:]]*=[[:space:]]*$b\.service[[:space:]]*$"; then
+        echo "install-units: REFUSED: $b.timer starts a unit other than $b.service (install it by hand)" >&2; exit 3
+      fi
       if ! out=$(systemd-analyze --user verify "$stage/$b.service" "$stage/$b.timer" 2>&1); then
         echo "install-units: REFUSED: systemd-analyze verify failed for $b:" >&2; printf '%s\n' "$out" | head -n 8 | sed 's/^/  /' >&2; exit 3
       fi
@@ -85,15 +107,34 @@ case "$verb" in
       for b in "${bases[@]}"; do echo "would install $b.service and $b.timer into $UD, reload, enable --now $b.timer"; done
       exit 0
     fi
-    mkdir -p "$UD" || { echo "install-units: cannot create $UD" >&2; exit 1; }
+    for b in "${bases[@]}"; do for ext in service timer; do
+      if [ -d "$UD/$b.$ext" ]; then echo "install-units: REFUSED: $UD/$b.$ext is a directory" >&2; exit 3; fi
+    done; done
+    mkdir -p "$UD" "$stage/old" || { echo "install-units: cannot create $UD" >&2; exit 1; }
+    placed=()
+    restore() {   # put every unit placed so far back as it was (the old file or link, or nothing); Oracle row on #700
+      local t
+      for t in "${placed[@]}"; do
+        if [ -e "$stage/old/$t" ] || [ -L "$stage/old/$t" ]; then mv -fT -- "$stage/old/$t" "$UD/$t"; else rm -f -- "$UD/$t"; fi
+        echo "restored $UD/$t" >&2
+      done
+    }
     for b in "${bases[@]}"; do
       for ext in service timer; do
-        cp -- "$stage/$b.$ext" "$UD/.$b.$ext.new" && mv -f -- "$UD/.$b.$ext.new" "$UD/$b.$ext" \
-          || { echo "install-units: cannot place $UD/$b.$ext" >&2; exit 1; }
-        echo "placed  $UD/$b.$ext"
+        t="$b.$ext"
+        if [ -e "$UD/$t" ] || [ -L "$UD/$t" ]; then
+          cp -P -- "$UD/$t" "$stage/old/$t" || { echo "install-units: cannot keep the old $UD/$t" >&2; restore; exit 1; }
+        fi
+        tmp=$(mktemp "$UD/.$t.XXXXXX") \
+          && { cp -- "$stage/$t" "$tmp" && mv -fT -- "$tmp" "$UD/$t" || { rm -f -- "$tmp"; false; }; } \
+          || { echo "install-units: cannot place $UD/$t" >&2; restore; exit 1; }
+        placed+=("$t"); echo "placed  $UD/$t"
       done
     done
-    systemctl --user daemon-reload || { echo "install-units: daemon-reload failed" >&2; exit 1; }
+    if ! systemctl --user daemon-reload; then
+      echo "install-units: daemon-reload failed: the old units are put back" >&2; restore
+      systemctl --user daemon-reload || true; exit 1
+    fi
     rc=0
     for b in "${bases[@]}"; do
       if systemctl --user enable --now "$b.timer" >/dev/null 2>&1; then

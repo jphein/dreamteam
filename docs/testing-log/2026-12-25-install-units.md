@@ -19,3 +19,16 @@ missing ExecStart path allowed (21/1); verify skipped (20/2); linked, not copied
 
 **Not covered:** a real systemd user manager (stubbed); a unit whose ExecStart is not a .sh/.py path; a host whose
 `systemd-analyze` is older than `--user verify`.
+
+## 12-29: the Oracle rows (drain-gpu1)
+
+An Oracle read of 4dd4f7ca (infra class) gave MERGE-WITH-ROWS. Every row is fixed at the next head:
+- **A missing script got through the ExecStart check.** A quoted path, spaces around `=`, a `\` continuation, a last line with no newline, and ExecStartPre/Post were all missed. `exec_paths` now joins continuations and reads the last line. It reads every Exec* key, strips quotes and prefixes, and splits words without globbing. Over the 33 real services, the only new paths are the ExecStartPre/ExecStopPost scripts of three units, and all of them exist.
+- **A stale `.new` symlink was written through and then installed.** The temp file now comes from mktemp and is moved with `mv -T`.
+- **A directory in the unit's place took the file inside it.** It's now refused before anything is placed, and `mv -T` would also refuse it.
+- **A failure after placement left a half-done install.** The old copies are kept in the staging dir. A failed placement or daemon-reload puts every unit placed so far back as it was (old file, old link or nothing) and exits 1.
+- **The timer could reach past the pair.** A timer with `Unit=` naming another unit, or `Also=` in either file, is refused.
+
+**Checks:** the suite grows 22 → 38 rows. Results: 38/0 at the head; 26/12 on 4dd4f7ca's script, where every new row is red. Fix mutants, each red: restore a no-op; a fixed temp name; only ExecStart read; quotes not stripped; continuation not joined; last line lost; Unit= unchecked; Also= unchecked. One survivor: dropping the up-front directory check alone stays green, because `mv -T` and the backup copy each still refuse it (by hand: with both the check and `-T` gone, the backup copy refuses, the service is restored, rc 1). gpu1's real ~/.config/systemd/user was unchanged by the runs.
+
+**Not covered (still):** a real user manager; a symlinked `systemd/` dir in the tree (the tree is the repo or the plugin cache, trusted).
