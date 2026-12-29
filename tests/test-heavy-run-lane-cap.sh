@@ -261,5 +261,19 @@ left20=$(grep -l -- "pid=$p20 " "$T"/lock*.holder 2>/dev/null)
 [ -z "$left20" ] && ok "...and no holder file of the ended run is left" || bad "20. the ended run's holder file is still there: $left20"
 reset; rm -f "$T/o20" "$T/obs20"
 
+# 21. (#845 r1 finding 1) a wait over the lane lock's 30 s try: the try fails ("waiting again"), the run naps (10 s here) and the
+#     deadline falls in the nap. The last line still names the busy lane lock, never "not acquired ... held by" a slot lock that is free.
+bg flock "$LL" bash -c "touch '$T/st.95'; while [ ! -e '$T/rel.95' ]; do sleep 0.1; done"
+waitfor "[ -e '$T/st.95' ]" || bad "21. the lane lock holder never started"
+t0=$SECONDS
+HEAVY_RUN_QPOLL=10 timeout 90 bash "$S" --wait 33 --who lane1 -- bash -c "touch '$T/never21'" > "$T/o21" 2>&1; rc=$?; el=$((SECONDS - t0))
+[ "$rc" = 75 ] && [ ! -e "$T/never21" ] && grep -q 'lane lock busy: .* waiting again' "$T/o21" \
+  && ok "21. a lane lock held past a 30 s try with --wait 33: said busy once, 75 in ${el}s, CMD not run" \
+  || bad "21. lane lock past 30 s: rc $rc in ${el}s, ran $([ -e "$T/never21" ] && echo yes || echo no): $(tr '\n' '|' < "$T/o21" | cut -c1-300)"
+tail -n 1 "$T/o21" | grep -q 'lane lock busy: .* stayed held to the 33s deadline; CMD not run' && ! grep -q 'not acquired\|holder unknown' "$T/o21" \
+  && ok "...and its last line names the lane lock to the deadline, not a free slot lock" \
+  || bad "21. the last line blames another lock: $(tail -n 1 "$T/o21" | cut -c1-250)"
+reset; rm -f "$T/o21" "$LL"
+
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -1338,7 +1338,7 @@ qwait() {   # a queued look's wait: BLOCK on a slot lock, at most QPOLL seconds 
     [ "$SLOTS" -gt 1 ] || return 0               # one slot: the whole interval was one blocking wait
   done
 }
-dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1; capsaid=0; locksaid=0
+dl_us=$(( $(now_us) + WAIT * 1000000 )); said=0; memsaid=0; marked=0; looked=0; first=1; capsaid=0; locksaid=0; lockmiss=0
 # THE LANE LOCK (incident 2026-12-26 20:0x: the lane cap did not hold). The cap check below counts this lane's holder files, the
 # slot is taken after it, and a holder file used to be written only after that, with nothing lane-wide between: every waiter of
 # one lane that looked in that gap counted the same units and took a slot. Now a waiter that has taken a slot takes this lane's
@@ -1395,6 +1395,7 @@ while :; do
   # comes back at the deadline never runs CMD after it. first says whether THIS look is that first one: the check
   # after the loop (r3, finding 1) exempts only it.
   if [ "$looked" = 1 ]; then first=0; before_dl || break; fi
+  lockmiss=0   # (#845 r1, finding 1) this look tries again: a miss from here on is its own, said by the generic exit
   looked=1; nb=0
   qok=0; flock -w 10 "$QFD" && qok=1   # the queue lock: this look's scan and take are one step (see THE QUEUE LOCK)
   scan; n=$AHEAD; [ -n "$q_in" ] || { q_in=$n; h_in=$(holder_who); }   # one python3 per look, whatever the ticket count
@@ -1436,6 +1437,7 @@ while :; do
    [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) reached its cap of $capnow running units on this host while this job took a slot ($capwhy); the slot is let go, waiting for one to end" >&2; capsaid=$capnow; }
    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) was at its cap of $capnow running units each time it took a slot, for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  elif [ "$why" = lanelock ]; then   # (#774 row 1) the lane lock itself stayed held: no unit of the lane need be running (a stopped holder)
+   lockmiss=1   # remembered: a deadline that falls in the nap below ends at the generic exit, which names this lock then
    [ "$locksaid" = 1 ] || { echo "heavy-run: lane lock busy: $LANELOCK stayed held while this job took a slot (a stopped holder of it?); the slot is let go, waiting again" >&2; locksaid=1; }
    before_dl || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to the ${WAIT}s deadline; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  else
@@ -1456,6 +1458,9 @@ if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
 fi
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
 exec {QFD}>&-          # the queue lock's fd: never the job's
+# (#845 r1, finding 1) the last try failed on the lane lock and the deadline came in the nap after it: the slot locks may all be free,
+# so "held by" a slot holder would send the reader to the wrong lock
+[ "$have" = 1 ] || [ "$lockmiss" = 0 ] || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to the ${WAIT}s deadline; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 [ "$have" = 1 ] || { scan; echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$AHEAD"); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 
 # ours: say so in the holder file (written whole, then renamed), and take it away only while it is still ours

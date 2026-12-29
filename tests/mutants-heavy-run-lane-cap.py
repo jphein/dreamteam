@@ -37,6 +37,7 @@ M = [
     ("L25-busy-lock-returns-cap", '{ exec {lf}>&-; return 2; }', '{ exec {lf}>&-; return 1; }'),
     ("L26-busy-lock-said-as-cap", '[ "$lcs" = 2 ] && why=lanelock', '[ "$lcs" = 9 ] && why=lanelock'),
     ("L27-busy-lock-deadline-not-said", 'before_dl || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to', 'true || { echo "heavy-run: lane lock busy: $LANELOCK stayed held to'),
+    ("L29-lane-lock-miss-forgotten-in-the-nap", '   lockmiss=1   # remembered', '   lockmiss=0   # remembered'),
     ("L28-holder-kept-past-the-unlock", '  if [ "$LANECAP" != 0 ] && [ -n "${tok:-}" ]; then ! grep -qF -- "$tok" "$HOLDER" 2>/dev/null || rm -f -- "$HOLDER"; fi\n', ''),
 ]
 if __name__ == "__main__":

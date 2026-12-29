@@ -40,6 +40,16 @@ Red first, against main's script (62d12792) with the new rows: 41 passed, 3 fail
 units` (two checks), and row 20 saw `present-and-free .../lock.2.holder` (our holder file still there with its slot free). The
 fix: 44 passed, 0 failed (142 s).
 
+**Oracle r1 (teamclaude-oracle-fg, 8197318602), finding 1, fixed.** For waits over 30 s, the last line could blame the wrong lock.
+After a failed 30 s try the run naps; if the deadline falls in that nap, the next look's `before_dl || break` leaves for the generic exit.
+That exit said `not acquired in Ns; held by: holder unknown (no ...lock.holder ...)`, naming a slot lock that was free. Now the
+lane-lock branch sets `lockmiss=1`, each look that tries again clears it, and the generic exit names the lane lock while it is set
+(`lane lock busy: <path> stayed held to the Ns deadline`). Row **21**: the lane lock is held, `--wait 33` with a 10 s nap. The
+row checks: busy said once, 75, CMD not run; and its last line names the lane lock to the deadline, with no "not acquired" or
+"holder unknown". No seam was added: the row is a real 30 s try (about 35 s of the suite). Red at 7816dfdf: 45 passed, 1 failed
+(`not acquired in 33s; held by: holder unknown`). Fixed: 46 passed, 0 failed (203 s). Findings 2–4 are not changed here (2 and 3
+are LOW/NIT, 4 predates the PR); see Not verified.
+
 ## Mutants (`tests/mutants-heavy-run-lane-cap.py`, run by `tests/perturb-heavy-run-lane-cap.sh`)
 
 L20 and L22 were rewritten for the new code: the claim skipped (`lcs=0`), and the claim without the lane lock (`"$lf" || true`). The
@@ -54,12 +64,19 @@ new rows:
 | L26 a busy lock said as the cap (status 2 not read) | 43 / 1 | row 19 |
 | L27 the busy-lock deadline not said (waits on) | 43 / 1 | row 19: no `stayed held to the 3s deadline` |
 | L28 the holder file kept past the unlock | 43 / 1 | row 20: `present-and-free` |
+| L29 the lane-lock miss forgotten in the nap (r1 fix) | 45 / 1 | row 21 |
 
 ## Not verified
 
 - A real SIGSTOPped heavy-run holding the lane lock. Row 19 holds it with a plain `flock`, which is the same lock from the waiter's
   side.
 - With no clock (`left_us` prints 0), the lane-lock wait would be one try that does not wait. Bash 5 always has `EPOCHREALTIME`.
-- The `exec {lf}>>"$LANELOCK"` failure still returns 1 (said as the cap). An unopenable lane lock file is refused earlier, at start-up
-  (exit 22), unless it changes between start-up and the claim.
-- The full gpu1 run.sh, which is not run per PR (Sen 01:38). Only this suite and its perturb ran here.
+- The `exec {lf}>>"$LANELOCK"` failure still returns 1, said as the cap (r1 finding 2, LOW, not blocking, left as it is). The
+  start-up check refuses a link or a non-regular file (exit 22), not a regular file the run cannot open: an unwritable lane lock file
+  is reported as the lane's cap.
+- Any `flock` error in the claim is said as "busy" (r1 finding 3, NIT). In practice only the timeout can happen there, because the
+  file is already open.
+- Older than this PR (r1 finding 4, not changed): the release's flat 10 s wait for the queue lock can pass `--wait`; the first look is
+  exempt from the late check; a TERM during the lane-lock wait leaves the `flock` child holding the slot until its wait ends.
+- The full gpu1 run.sh, which is not run per PR (Sen 01:38). Only this suite and the other heavy-run suites ran here (those at
+  7816dfdf; the r1 fix changes only the lane-lock branch and the generic exit).
