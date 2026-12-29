@@ -97,6 +97,11 @@ M = {
  "M68 base not re-read before refresh":    (G, '[ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted', 'true || { echo "NOT MERGED: $repo#$pr was retargeted'),
  # cb11 (2026-12-29): every exit between the file list's temp file and its removal removes it (run.sh refuses a leftover)
  "M69 the temp file's EXIT trap dropped":  (G, "trap 'rm -f -- \"$lerr_f\"' EXIT\n", ''),
+ # dt#837 r1 nits: a non-default allowed_signers file is named (Flow fde5df37); sig_ok's temp dir is XDG_RUNTIME_DIR's (0817fe8f)
+ "M70 a non-default signers file unnamed":  (G, 'if [ "$(realpath -e -- "$SIGNERS" 2>/dev/null)" != "$(realpath -e -- "$DEFAULT_SIGNERS" 2>/dev/null)" ]; then', 'if false; then'),
+ "M71 the default judged by its spelling":  (G, 'if [ "$(realpath -e -- "$SIGNERS" 2>/dev/null)" != "$(realpath -e -- "$DEFAULT_SIGNERS" 2>/dev/null)" ]; then', 'if [ "$SIGNERS" != "$DEFAULT_SIGNERS" ]; then'),
+ "M72 sig_ok's temp dir in TMPDIR or /tmp": (G, 'd=$(mktemp -d "$XDG_RUNTIME_DIR/pr-merge-sig.XXXXXX")', 'd=$(mktemp -d)'),
+ "M73 no XDG_RUNTIME_DIR not refused":      (G, 'if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ -L "$XDG_RUNTIME_DIR" ] || [ ! -d "$XDG_RUNTIME_DIR" ] || [ ! -w "$XDG_RUNTIME_DIR" ]; then', 'if false; then'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)

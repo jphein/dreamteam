@@ -11,7 +11,9 @@
 #   lane-registry.sh record --hook   SessionStart hook: refresh the record of the lane THIS session runs as (its
 #                                    session id, pane, model, and the directory that session's TRANSCRIPT is keyed
 #                                    on; when that cannot be read nothing is written and one line goes to
-#                                    ~/.claude/state/dreamteam/lane-registry.log)
+#                                    ~/.claude/state/dreamteam/lane-registry.log). At source clear it takes the
+#                                    marker its SessionEnd half left: the same Claude process (pid and start time)
+#   lane-registry.sh record --hook-end   SessionEnd hook, /clear only: mark which lane THIS Claude process ran
 #   lane-registry.sh list [--all]    this host's records, one tab-separated line each (name, parked, sid, cwd, model)
 #   lane-registry.sh get <name>      one record as it is stored
 #   lane-registry.sh parked <name>   exit 0 when that lane is parked (its record, or the parked-lanes file), record or not
@@ -72,6 +74,7 @@ LR_TRUSTED=0                     # set to 1 below only when trust_dir passed in 
 PROJECTS="${DREAMTEAM_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
 SESSIONS="${DREAMTEAM_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"
 HOOKLOG="${DREAMTEAM_LANE_REGISTRY_LOG:-$HOME/.claude/state/dreamteam/lane-registry.log}"
+CLEARD="${DREAMTEAM_LANE_CLEAR_DIR:-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/dreamteam-lane-clear}}"   # /clear markers: this host's tmpfs, never synced
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 
 RX_NAME='^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$'
@@ -82,7 +85,7 @@ RX_SID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 RX_MODEL='^[A-Za-z0-9][][A-Za-z0-9_.:-]{0,62}$'
 RX_TIME='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:?[0-9]{2}$'
 
-usage() { sed -n '8,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
+usage() { sed -n '8,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
 fail() { echo "lane-registry: $1" >&2; exit "${2:-1}"; }
 case "$HOST" in *[!a-z0-9.-]*|"") fail "the host name '$HOST' is not plain" 22 ;; esac
 
@@ -137,7 +140,7 @@ session_dir() {
        # the reader gets the exact path enumerated above and opens it ONCE, without following a symlink, and checks
        # what it opened (a regular file of this user): nothing checked here about the name is relied on there
        SD_CWD=$(timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/transcript_cwd.py" "${f[0]}" 2>/dev/null) || { SD_WHY="its transcript cannot be read as this user's plain file, or names no starting directory"; return 1; } ;;
-    0) [ "$4" = startup ] || { SD_WHY="no transcript of it on this host, and it is not a new session"; return 1; }
+    0) [ "$4" = startup ] || [ "$4" = clear ] || { SD_WHY="no transcript of it on this host, and it is not a new session"; return 1; }
        key=$(printf '%s' "$2" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
        [ -n "$2" ] && [ "$3" = "$PROJECTS/$key/$1.jsonl" ] || { SD_WHY="a new session whose payload does not say where it will be keyed"; return 1; }
        SD_CWD=$2 ;;
@@ -219,12 +222,14 @@ cc_pid() {
 # a symlink, opened ONCE; the open descriptor a regular file of this user's, at most 64 KiB; the bytes unchanged to
 # lib/session_meta.py (one strict JSON document, kind "interactive", its pid this pid). Its procStart must equal the
 # process's own start time (field 22 of /proc/<pid>/stat): a file left by a dead process whose pid was reused is not
-# believed. Anything else: 1, SID_OF empty.
+# believed. Anything else: 1, SID_OF empty. Before the open only a symlink and a FIFO (whose open would block) are
+# refused by name; whether it is a regular file is decided on the open descriptor alone (Flow da151ab1: a path test
+# first made that guard unreachable, so its removal went unseen).
 sid_of() {
   local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" f="$SESSIONS/$1.json" size row sid cwd pst st
   local -a fld=()
   SID_OF=""
-  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  [ -e "$f" ] && [ ! -L "$f" ] && [ ! -p "$f" ] || return 1
   exec 4< "$f" 2>/dev/null || return 1
   if [ ! -f /dev/fd/4 ] || [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$MYUID" ]; then exec 4<&-; return 1; fi
   size=$(stat -L -c %s /dev/fd/4 2>/dev/null)
@@ -303,7 +308,7 @@ alive() {
 # relaunch at boot would then resume the wrong session, or none. (DREAMTEAM_LANE_HOOK_SELF and
 # DREAMTEAM_LANE_PROC_ROOT are the tests' seams for "this process" and /proc; they prove nothing to anyone: any
 # process of the user can write a record without them.)
-session_kind() {
+session_kind() {           # session_kind [pid]: with "pid", the interactive answer also names that Claude's pid
   local chain p a f first="" n=0 args=0 root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" me
   me=$(id -u)
   chain=$(ps -e -o pid=,ppid= 2>/dev/null | SELF="${DREAMTEAM_LANE_HOOK_SELF:-$$}" awk '
@@ -336,7 +341,42 @@ session_kind() {
   [ -r "$f" ] || { echo unknown; return; }
   while IFS= read -r -d '' a; do args=$((args + 1)); case "$a" in --) break ;; -p|--print) echo headless; return ;; esac; done < "$f"
   [ "$args" -gt 0 ] || { echo unknown; return; }   # an empty read (it exited, or the read failed) is no interactive (r1 #3)
-  echo interactive
+  if [ "${1:-}" = pid ]; then echo "interactive $first"; else echo interactive; fi
+}
+pstart() {         # pstart <pid>: field 22 of /proc/<pid>/stat (its start time), the fields after the comm's last ") "
+  local st; local -a fld=()
+  st=$(cat -- "${DREAMTEAM_LANE_PROC_ROOT:-/proc}/$1/stat" 2>/dev/null) || return 1
+  read -r -a fld <<< "${st##*) }"
+  [[ "${fld[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "${fld[19]}"
+}
+# The /clear hand-over (dt#695 Oracle r2 row 2, Flow cc41c02a). /clear gives the SAME Claude process a new session id;
+# the record kept the old one, so alive read a lane down and the relaunch resumed the old session as a second Claude.
+# A guest lane (one in another lane's tmux session) cannot be found by its pane's session name either. Claude Code runs
+# SessionEnd (reason clear, the old id) and then SessionStart (source clear, the new id) in that process: record
+# --hook-end writes $CLEARD/<pid> = "<start time> <lane> <old id>" for the one record of this host naming the old id,
+# and record --hook at source clear takes it when the pid AND its start time are this hook's own Claude's and the
+# record still names that old id. Identity is the process, never a pane position. No marker: nothing changes.
+clear_dir() {      # the marker dir: ours, 0700, not a symlink (made on first use)
+  [ -n "$CLEARD" ] || return 1
+  [ -d "$CLEARD" ] || mkdir -m 700 -- "$CLEARD" 2>/dev/null || [ -d "$CLEARD" ] || return 1
+  [ ! -L "$CLEARD" ] && [ "$(stat -c '%u %a' -- "$CLEARD" 2>/dev/null)" = "$MYUID 700" ]
+}
+clear_take() {     # clear_take: CT_NAME, CT_OLD and the R_ fields of the record, when this hook's Claude left a marker
+  local kind="" ccpid="" f line="" pst name old now
+  read -r kind ccpid <<< "$(session_kind pid)"
+  [ "$kind" = interactive ] && [[ "$ccpid" =~ ^[0-9]+$ ]] || return 1
+  clear_dir || return 1
+  f="$CLEARD/$ccpid"
+  [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u -- "$f" 2>/dev/null)" = "$MYUID" ] || return 1
+  IFS= read -r line < "$f" || [ -n "$line" ] || line=""
+  rm -f -- "$f"                                            # taken once, whatever it says
+  read -r pst name old _ <<< "$line"
+  [[ "$name" =~ $RX_NAME ]] && [[ "$old" =~ $RX_SID ]] || return 1
+  now=$(pstart "$ccpid") && [ "$now" = "$pst" ] || { hooklog "$name" "a /clear marker for pid $ccpid of another start time (pid reused): ignored"; return 1; }
+  read_record "$name" 2>/dev/null && [ "$R_host" = "$HOST" ] && [ "$R_sid" = "$old" ] \
+    || { hooklog "$name" "after /clear: the record no longer names session ${old%%-*}: the record is left as it was"; return 1; }
+  CT_NAME=$name; CT_OLD=$old
 }
 # pane_live <session:window.pane>: that pane exists (the session by its EXACT name) and an interactive Claude Code
 # runs under it. tmux 3.6 answers a target whose window or pane index is missing with ANOTHER pane of the session, rc 0,
@@ -363,11 +403,41 @@ verb="${1:-}"; [ -n "$verb" ] || usage; shift
 case "$verb" in
   alive) ! trust_dir 2>/dev/null || LR_TRUSTED=1 ;;             # an untrusted dir: no record is read, the session name alone answers
   trust) ;;
-  record) [ "${1:-}" = --hook ] || { trust_dir || exit 1; LR_TRUSTED=1; } ;;      # the hook checks for itself: it is silent and always 0
+  record) [ "${1:-}" = --hook ] || [ "${1:-}" = --hook-end ] || { trust_dir || exit 1; LR_TRUSTED=1; } ;;      # the hook checks for itself: it is silent and always 0
   *) trust_dir || exit 1; LR_TRUSTED=1 ;;
 esac
 case "$verb" in
   record)
+    if [ "${1:-}" = --hook-end ]; then
+      # SessionEnd: bounded, silent, always 0; only a /clear of the lane's own interactive Claude leaves a marker
+      if [ -z "${LANE_REGISTRY_INNER:-}" ]; then LANE_REGISTRY_INNER=1 timeout --kill-after=1 4 bash "${BASH_SOURCE[0]}" record --hook-end >/dev/null 2>&1; exit 0; fi
+      [ -n "${TMUX_PANE:-}" ] || exit 0
+      trust_dir || exit 0
+      input=$(timeout --kill-after=1 2 cat 2>/dev/null || true)
+      got=$(printf '%s' "$input" | timeout --kill-after=1 2 python3 -I -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+    one = lambda v: v if isinstance(v, str) and "\n" not in v and "\r" not in v else ""
+    print(one(d.get("session_id"))); print(one(d.get("reason")))
+except Exception:
+    pass' 2>/dev/null) || exit 0
+      sid=$(printf '%s\n' "$got" | sed -n 1p); why=$(printf '%s\n' "$got" | sed -n 2p)
+      [ "$why" = clear ] && [[ "$sid" =~ $RX_SID ]] || exit 0
+      kind=""; ccpid=""; read -r kind ccpid <<< "$(session_kind pid)"
+      [ "$kind" = interactive ] && [[ "$ccpid" =~ ^[0-9]+$ ]] || exit 0
+      pst=$(pstart "$ccpid") || exit 0
+      found=""
+      for n in $(names); do
+        read_record "$n" 2>/dev/null && [ "$R_host" = "$HOST" ] && [ "$R_sid" = "$sid" ] || continue
+        [ -z "$found" ] || { hooklog "$n" "/clear of session ${sid%%-*}: $found names it too: no marker"; exit 0; }
+        found=$n
+      done
+      [ -n "$found" ] || exit 0
+      clear_dir || { hooklog "$found" "/clear of session ${sid%%-*}: no usable marker dir: the record will keep the old id"; exit 0; }
+      tmp=$(mktemp "$CLEARD/.m.XXXXXX" 2>/dev/null) || exit 0
+      printf '%s %s %s\n' "$pst" "$found" "$sid" > "$tmp" && mv -T -f -- "$tmp" "$CLEARD/$ccpid" 2>/dev/null || { rm -f -- "$tmp"; exit 0; }
+      exit 0
+    fi
     if [ "${1:-}" = --hook ]; then
       # a hook never blocks or fails a session start: bounded, silent, always 0
       if [ -z "${LANE_REGISTRY_INNER:-}" ]; then LANE_REGISTRY_INNER=1 timeout --kill-after=1 6 bash "${BASH_SOURCE[0]}" record --hook >/dev/null 2>&1; exit 0; fi
@@ -388,6 +458,12 @@ except Exception:
       [[ "$model" =~ $RX_MODEL ]] || model=""
       pane=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "$TMUX_PANE" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null) || exit 0
       [[ "$pane" =~ $RX_PANE ]] || exit 0
+      if [ "$psrc" = clear ] && clear_take; then             # the same Claude process, after /clear: wherever its pane is
+        session_dir "$sid" "$pcwd" "$ptp" "$psrc" || { hooklog "$CT_NAME" "session ${sid%%-*} after /clear: $SD_WHY: the record is left as it was"; exit 0; }
+        R_pane=$pane; R_cwd=$SD_CWD; R_sid=$sid; [ -z "$model" ] || R_model=$model
+        write_record && hooklog "$CT_NAME" "session ${sid%%-*} follows /clear of ${CT_OLD%%-*} in the same Claude process: recorded"
+        exit 0
+      fi
       name=${pane%%:*}
       [[ "$name" =~ $RX_NAME ]] && [ "$name" != "$LEAD" ] && [ "$name" != spire ] || exit 0
       if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then

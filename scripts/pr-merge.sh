@@ -317,11 +317,13 @@ fi
 # In [[ =~ ]] the ^ and $ anchor the whole body (no REG_NEWLINE), and $( ) has already dropped trailing newlines.
 STAMP_RE='^sen-stamp: ?([0-9a-fA-F]{7,40})[[:space:]]*$'   # the OLD, unsigned form: named in the refusal, never counted
 SIGNED_RE=$'^sen-stamp: ([0-9a-f]{40})\r?\nsen-stamp-sig: v1 ([A-Za-z0-9+/]{100,2000}={0,2})[[:space:]]*$'
-SIGNERS="${DREAMTEAM_STAMP_SIGNERS:-$(dirname "${BASH_SOURCE[0]}")/lead-stamp.allowed_signers}"
-# sig_ok <sha40> <token>: 0 when the token is the lead key's signature over THIS repo and PR at that sha
+DEFAULT_SIGNERS="$(dirname "${BASH_SOURCE[0]}")/lead-stamp.allowed_signers"
+SIGNERS="${DREAMTEAM_STAMP_SIGNERS:-$DEFAULT_SIGNERS}"
+# sig_ok <sha40> <token>: 0 when the token is the lead key's signature over THIS repo and PR at that sha. Its temp
+# dir is made in XDG_RUNTIME_DIR (checked before any comment is read), never in /tmp (dt#837 r1, Flow 0817fe8f)
 sig_ok() {
   local d rc
-  d=$(mktemp -d) || return 1
+  d=$(mktemp -d "$XDG_RUNTIME_DIR/pr-merge-sig.XXXXXX") || return 1
   { printf -- '-----BEGIN SSH SIGNATURE-----\n'; printf '%s' "$2" | fold -w 70; printf '\n-----END SSH SIGNATURE-----\n'; } > "$d/s.sig"
   printf 'sen-stamp v1 %s#%s %s' "${repo,,}" "$pr" "$1" \
     | timeout 30 ssh-keygen -Y verify -f "$SIGNERS" -I lead-stamp@realm -n sen-stamp -s "$d/s.sig" >/dev/null 2>&1
@@ -353,6 +355,15 @@ stamp_at_head() {
 # the signers file first: none, unreadable or with no key line, and no stamp can be believed (fail closed)
 if [ ! -f "$SIGNERS" ] || [ ! -r "$SIGNERS" ] || ! grep -q '^[^#[:space:]]' "$SIGNERS" 2>/dev/null; then
   echo "NOT MERGED: the stamp's allowed_signers file $SIGNERS is missing, unreadable or has no key line: no sen-stamp can be verified (the stamp gate fails closed)" >&2
+  exit 3
+fi
+# a signers file other than the repo's own is named on every run, merged or not (dt#837 r1, Flow fde5df37): pointing
+# DREAMTEAM_STAMP_SIGNERS at another key's file must leave a line saying so
+if [ "$(realpath -e -- "$SIGNERS" 2>/dev/null)" != "$(realpath -e -- "$DEFAULT_SIGNERS" 2>/dev/null)" ]; then
+  echo "stamp gate: the allowed_signers file is NOT the default one: $SIGNERS (DREAMTEAM_STAMP_SIGNERS; the default is $DEFAULT_SIGNERS)"
+fi
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ -L "$XDG_RUNTIME_DIR" ] || [ ! -d "$XDG_RUNTIME_DIR" ] || [ ! -w "$XDG_RUNTIME_DIR" ]; then
+  echo "NOT MERGED: XDG_RUNTIME_DIR is unset or not a writable directory: the stamp's signature is checked in a temp dir there, never in /tmp (the stamp gate fails closed)" >&2
   exit 3
 fi
 stamp_at_head \

@@ -309,4 +309,20 @@ m "mail-from: a kept exit 22 is not said"         $LB '    echo "lane-launch-lib
 m "mail-from: exit 78 (a config failure) unsaid"  $LB ' || [ "$wrc" = 78 ]; then' ' || false; then'
 m "mail-from: a kept exit 22 hides raven's cause" $LB '$(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)' '?'
 m "mail-from: the name is never exported"         $LB "local cmd=\"bash -lc '. \$ENVF; \${mf}claude" "local cmd=\"bash -lc '. \$ENVF; claude"
+# sid_of's own guards (Flow da151ab1) and the /clear hand-over (Flow cc41c02a)
+m "sid_of: the descriptor's owner is not checked" $G '  if [ ! -f /dev/fd/4 ] || [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$MYUID" ]; then' '  if [ ! -f /dev/fd/4 ]; then'
+m "sid_of: the descriptor need not be a regular file" $G '  if [ ! -f /dev/fd/4 ] || [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$MYUID" ]; then' '  if [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$MYUID" ]; then'
+m "sid_of: no 64 KiB cap"                         $G '  if ! { [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -le 65536 ]; }; then' '  if false; then'
+m "sid_of: any id the reader prints"              $G '  [[ "$sid" =~ $RX_SID ]] && [[ "$pst" =~ ^[0-9]+$ ]] || return 1' '  [[ "$pst" =~ ^[0-9]+$ ]] || return 1'
+m "sid_of: a FIFO is opened"                      $G '  [ -e "$f" ] && [ ! -L "$f" ] && [ ! -p "$f" ] || return 1' '  [ -e "$f" ] && [ ! -L "$f" ] || return 1'
+m "/clear: SessionEnd leaves no marker"           $G '      [ "$why" = clear ] && [[ "$sid" =~ $RX_SID ]] || exit 0' '      exit 0'
+m "/clear: any SessionEnd reason leaves a marker" $G '      [ "$why" = clear ] && [[ "$sid" =~ $RX_SID ]] || exit 0' '      [[ "$sid" =~ $RX_SID ]] || exit 0'
+m "/clear: SessionStart(clear) takes no marker"   $G '      if [ "$psrc" = clear ] && clear_take; then' '      if false; then'
+m "/clear: the marker's start time is not compared" $G '  now=$(pstart "$ccpid") && [ "$now" = "$pst" ] ||' '  now=$(pstart "$ccpid") ||'
+m "/clear: another process's marker is taken"     $G '  f="$CLEARD/$ccpid"' '  f=$(ls -d "$CLEARD"/[0-9]* 2>/dev/null | head -n 1)'
+m "/clear: the record need not still name the old id" $G '  read_record "$name" 2>/dev/null && [ "$R_host" = "$HOST" ] && [ "$R_sid" = "$old" ]' '  read_record "$name" 2>/dev/null && [ "$R_host" = "$HOST" ]'
+m "/clear: the marker is never removed"           $G '  rm -f -- "$f"                                            # taken once' '  :                                                        # taken once'
+m "/clear: a new session after /clear needs a transcript" $G '    0) [ "$4" = startup ] || [ "$4" = clear ] ||' '    0) [ "$4" = startup ] ||'
+m "/clear: the SessionStart hook does not run at clear" hooks/hooks.json '"matcher": "startup|resume|clear",' '"matcher": "startup|resume",'
+m "/clear: the SessionEnd half is not wired"      hooks/hooks.json '"command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/lane-registry.sh\" record --hook-end",' '"command": "true",'
 echo "perturb-lane-registry: $red red, $notred still green, $to timed out, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ] && [ "$to" -eq 0 ]
