@@ -40,7 +40,7 @@
 #   them ran their job; the rest stood in line, and the host was read as overloaded by eighteen jobs). A --detach unit's
 #   description starts with its state, and the run changes it (systemctl set-property, about 10 ms, gone with the unit):
 #     heavy-run WAITING (no slot) who=… class=… [shard=…] [job=…] submitted=… cmd=…
-#     heavy-run ADMITTING (holds slot K/N, not started: load) …   over the ADMISSION CAP
+#     heavy-run ADMITTING (holds slot K/N, not started: load) …   over the ADMISSION CAP; "lane lock" for load: see THE LANE LOCK
 #     heavy-run RUNNING (slot K/N since HH:MM) …                 said just before CMD starts
 #     heavy-run RELAY (runs on HOST; ask its own list) …         a --host unit whose job went over ssh
 #   So `systemctl --user list-units 'heavy-run-*'` is the list, and `systemctl --user stop UNIT` ends a waiting one (a
@@ -1315,7 +1315,7 @@ superseded() {   # a newer submission of this lane, job and shard wrote its own 
   { [ -f "$JOBKEY" ] && [ ! -L "$JOBKEY" ] && IFS= read -r -n 64 r < "$JOBKEY"; } 2>/dev/null
   [ -n "$r" ] && [ "$r" != "$ME" ]
 }
-CMD0=("$@")
+CMD0=("$@"); started=0; slotsaid=0
 giveway() {   # leave, CMD not run; a slot held (fd 9) goes with this process
   echo "heavy-run: superseded: a newer submission of job $JOBN by $(clean "$WHO" 64) is in line (this one: $SUBMITTED); CMD not run" >&2
   jobrec 73 $((SECONDS - t_in)) 0 "${CMD0[@]}"; exit 73
@@ -1339,6 +1339,8 @@ holder_who() {   # the who= of the first slot holder whose pid still runs, else 
   printf -- -
 }
 jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never changes the exit status
+  # every "not run" 75 comes through here: a run that was replaced says 73 instead, or its caller would submit it again
+  [ "$1" != 75 ] || [ "$started" = 1 ] || ! superseded || giveway
   local ln d e=$1 w=$2 r=$3; shift 3; d=$(dirname -- "$JOBLOG")
   ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS${SHW} queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
   if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ] && [ ! -f "$JOBLOG" ]; }; then
@@ -1480,12 +1482,15 @@ while :; do
  done
  [ "$have" = 1 ] || break
  ! superseded || giveway   # a newer one came while we stood blocked on the lock: the slot goes with us
+ # the lane lock is held by another start of this lane: this unit has a slot and waits (a glance only; lane_claim takes the lock)
+ if [ -n "${HEAVY_RUN_UNIT:-}" ] && [ "$LANECAP" != 0 ] && ! flock -n "$LANELOCK" true 9>&- 2>/dev/null; then unitsay "ADMITTING (holds slot $SLOT/$SLOTS, not started: lane lock)" "$@"; slotsaid=1; fi
  if underfloor; then why=mem   # memory fell between the look and the lock: let it go at once, wait again
  elif lane_claim "$@"; then break   # the lane lock: still under the cap, and our holder file is written (see THE LANE LOCK)
  else why=lane; fi
  # our ticket back first, in its old place and marked (Oracle r1 of 761, F1: this run naps up to QPOLL now, and a plain
  # ticket would hold the queue behind a FREE lock); then the slot goes. Both under the queue lock, as the take was.
  flock -w 10 "$QFD"; mark 1; marked=1; flock -u 9; flock -u "$QFD"; have=0
+ [ "$slotsaid" = 0 ] || { unitsay "WAITING (no slot)" "$@"; slotsaid=0; }
  if [ "$why" = lane ]; then
    [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) reached its cap of $capnow running units on this host while this job took a slot ($capwhy); the slot is let go, waiting for one to end" >&2; capsaid=$capnow; }
    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) was at its cap of $capnow running units each time it took a slot, for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
@@ -1494,6 +1499,7 @@ while :; do
  fi
  nap   # the retry waits its turn like any other look
 done
+[ "$have" != 1 ] || ! superseded || giveway   # ...or while we waited for the lane lock (Oracle r1 of 845): the EXIT trap takes our holder file, then the slot goes
 # (xreview r3 of 571, finding 1) the deadline read AFTER the acquisition: a retry's queue scan (one python3 per live
 # ticket) or a flock -w that returns at the boundary can win the lock past the deadline, and the memory check after the
 # lock adds its own time. Only the very first look may run CMD past it (--wait 0's one try); any later acquisition at
@@ -1596,7 +1602,7 @@ if [ "$ADMIT" = 1 ]; then
   }
   admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 fi
-t_run=$SECONDS; w_in=$((t_run - t_in))
+started=1; t_run=$SECONDS; w_in=$((t_run - t_in))
 HOLDMAX=0
 if [ "$CLASS" = heavy ]; then
   HOLDDEF=3600; ! fullrun "$@" || HOLDDEF=7200

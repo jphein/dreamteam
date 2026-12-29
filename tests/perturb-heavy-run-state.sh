@@ -69,5 +69,11 @@ mutant "--host drops --job" '[ "$JOBSET" = 0 ] || run="$run --job $(q "$JOBN")"'
 mutant "a linked record directory is used" 'if [ -L "$JOBDIR" ] || ! mkdir' 'if ! mkdir' '2v'
 mutant "old records stay" '-mtime +6 -delete' '-mtime +60 -delete' '2t'
 mutant "any old file goes" "-regex '.*/[0-9a-f]{64}(\\.[0-9]+)?' -mtime" '-mtime' '2t'
+mutant "no look after the lane lock" '[ "$have" != 1 ] || ! superseded || giveway' ':' '2w'
+mutant "a replaced run ends 75" '[ "$1" != 75 ] || [ "$started" = 1 ] || ! superseded || giveway' ':' '2x'
+mutant "a job's own 75 becomes 73" '[ "$1" != 75 ] || [ "$started" = 1 ] ||' '[ "$1" != 75 ] ||' '2y'
+mutant "the lane-lock wait is not said" 'unitsay "ADMITTING (holds slot $SLOT/$SLOTS, not started: lane lock)" "$@"' ':' '1o'
+mutant "the lane-lock state is always said" '&& ! flock -n "$LANELOCK" true 9>&- 2>/dev/null; then' '; then' '1e'
+mutant "WAITING is not said again" '{ unitsay "WAITING (no slot)" "$@"; slotsaid=0; }' ':' '1p'
 wait; cat "$LOGS/results"; red=$(grep -c ': RED (intended' "$LOGS/results")
 echo "perturb-heavy-run-state: $red of $n red as intended"; [ "$n" -gt 0 ] && [ "$red" = "$n" ]
