@@ -473,12 +473,14 @@ grep -qF 'team t · roster: stub-a(idle)' "$MARK/palace" 2>/dev/null && printf '
   && ok "delayed PreCompact: the palace card's roster and the notice's roster are still there" || bad "delayed PreCompact roster: card [$(cat "$MARK/palace" 2>&1)] out [$OUT]"
 
 # 12. line 5 (friction 30f23f2, ORD-W3-1040: two lanes taken for empty after a compaction were given hand-typed briefs):
-# the newest HANDOFF of the lane's scratch ($DREAMTEAM_LANE_SCRATCH, absolute dirs split on ':') or the project's
-# scratch, and the ask to state the next step in the first turn. A rotation archive (*-archive-*) is never the newest
-# HANDOFF; a scratch dir that is a symlink (a lane host's NFS scratch) is searched; no HANDOFF anywhere names the snapshot.
+# the ask to state the next step in the first turn, and the newest HANDOFF of the session's OWN lane only: its lane
+# scratch ($DREAMTEAM_LANE_SCRATCH, absolute dirs split on ':'), else the HANDOFFs its lane registry record is listed for
+# (.handoffRotation.lanes, by the payload's session id), else the snapshot. Never the project's shared scratch: its
+# newest HANDOFF can be another lane's (dt#849 Oracle r1 F1, comment 8199812824). A rotation archive (*-archive-*) is
+# never named; a lane scratch that is a symlink (a lane host's NFS scratch) is searched.
 run "$(ev SessionStart sid-L1 "$P" compact)"; ctx
-grep -qxF "$L5" <<< "$C" && [ "$(md block 5 <<< "$C")" = "\"$P/scratch/d/HANDOFF.md\"" ] \
-  && ok "line 5: the project's newest HANDOFF and the ask for the next step" || bad "line 5: [$(md block 5 <<< "$C")] $C"
+grep -qxF "$L5" <<< "$C" && [ "$(md block 5 <<< "$C")" = "\"$TMP/st/HANDOFF-auto.md\"" ] \
+  && ok "line 5, no lane known: the ask, and the snapshot, never the project's newest HANDOFF" || bad "line 5: [$(md block 5 <<< "$C")] $C"
 grep -q 'do these five:' <<< "$C" && ok "context: says five" || bad "context intro: $(head -c 300 <<< "$C")"
 LS="$TMP/lane-w9"; mkdir -p "$LS/sub"; echo h > "$LS/HANDOFF-w9.md"; touch -d '-30 minutes' "$LS/HANDOFF-w9.md"
 echo old > "$LS/sub/HANDOFF-old.md"; touch -d '-9 hours' "$LS/sub/HANDOFF-old.md"
@@ -494,17 +496,46 @@ DREAMTEAM_LANE_SCRATCH="$P/scratch/d" run "$(ev SessionStart sid-L4 "$P" compact
 [ "$(md block 4 <<< "$C" | grep -c 'scratch/d/HANDOFF.md')" = 1 ] && [ "$(md block 4 <<< "$C" | wc -l)" = 4 ] \
   && ok "a lane scratch inside the project's scratch: each HANDOFF named once" || bad "duplicate: [$(md block 4 <<< "$C")]"
 DREAMTEAM_LANE_SCRATCH="relative/dir:$TMP/no-such-dir::" run "$(ev SessionStart sid-L5 "$P" compact)"; ctx
-[ "$RC" = 0 ] && [ "$(md block 5 <<< "$C")" = "\"$P/scratch/d/HANDOFF.md\"" ] && [ "$(md fences <<< "$C")" = 4 ] \
+[ "$RC" = 0 ] && [ "$(md block 5 <<< "$C")" = "\"$TMP/st/HANDOFF-auto.md\"" ] && [ "$(md fences <<< "$C")" = 4 ] \
   && ok "a relative, missing or empty lane scratch entry is skipped" || bad "bad lane entries: rc $RC [$(md block 5 <<< "$C")]"
 P3="$TMP/proj-gamma"; mkdir -p "$P3" "$TMP/nfs/gamma/w"; echo h > "$TMP/nfs/gamma/w/HANDOFF-g.md"; ln -s "$TMP/nfs/gamma" "$P3/scratch"
-run "$(ev SessionStart sid-L6 "$P3" compact)"; ctx
-[ "$(md block 5 <<< "$C")" = "\"$P3/scratch/w/HANDOFF-g.md\"" ] && ok "a scratch dir that is a symlink is searched" || bad "symlinked scratch: [$(md block 5 <<< "$C")]"
+DREAMTEAM_LANE_SCRATCH="$P3/scratch" run "$(ev SessionStart sid-L6 "$P3" compact)"; ctx
+[ "$(md block 5 <<< "$C")" = "\"$P3/scratch/w/HANDOFF-g.md\"" ] && ok "a lane scratch that is a symlink is searched" || bad "symlinked scratch: [$(md block 5 <<< "$C")]"
 run "$(ev SessionStart sid-L7 "$NOMD" compact)"; ctx
 [ "$(md block 5 <<< "$C")" = "\"$TMP/st/HANDOFF-auto.md\"" ] && grep -qxF "$L5" <<< "$C" \
   && ok "no HANDOFF anywhere: line 5 names the snapshot" || bad "no HANDOFF: [$(md block 5 <<< "$C")]"
 DREAMTEAM_LANE_SCRATCH="$LS" run "$(ev PostCompact sid-L8 "$P")"; M="$(printf '%s' "$OUT" | jq -r '.systemMessage' 2>/dev/null)"
 grep -qxF "$L5" <<< "$M" && [ "$(md block 5 <<< "$M")" = "\"$LS/HANDOFF-w9.md\"" ] \
   && ok "PostCompact message: line 5 too" || bad "PostCompact line 5: [$(md block 5 <<< "$M")]"
+
+# lane B's HANDOFF, newer, in the project's shared scratch: lane A is never told to act on it (Oracle r1 F1's repro)
+mkdir -p "$P/scratch/laneB"; echo b > "$P/scratch/laneB/HANDOFF.md"
+DREAMTEAM_LANE_SCRATCH="$LS" run "$(ev SessionStart sid-L9 "$P" compact)"; ctx
+[ "$(md block 5 <<< "$C")" = "\"$LS/HANDOFF-w9.md\"" ] && ok "lane B's newer HANDOFF in the shared scratch: line 5 is still lane A's own" \
+  || bad "lane B: [$(md block 5 <<< "$C")]"
+run "$(ev SessionStart sid-L10 "$P" compact)"; ctx
+[ "$(md block 5 <<< "$C")" = "\"$TMP/st/HANDOFF-auto.md\"" ] && ok "no lane known, lane B's newer HANDOFF there: line 5 is the snapshot" \
+  || bad "no lane, lane B: [$(md block 5 <<< "$C")]"
+# the lane registry: the session's record (by session id) and the HANDOFFs .handoffRotation.lanes lists for that lane
+SIDR=5b0c0000-1111-4222-8333-444444444444; SIDO=6c0d0000-1111-4222-8333-444444444444
+bash "$ROOT/scripts/lane-registry.sh" record w9 --cwd "$P" --sid "$SIDR" >/dev/null 2>&1
+bash "$ROOT/scripts/lane-registry.sh" record wb --cwd "$P" --sid "$SIDO" >/dev/null 2>&1
+printf '{"handoffRotation": {"enabled": true, "lanes": {"w9": ["%s", "%s"], "wb": ["%s"]}}}\n' \
+  "$LS/HANDOFF-w9.md" "$LS/HANDOFF-gone.md" "$P/scratch/laneB/HANDOFF.md" > "$TMP/cfg-reg.json"
+[ "$(bash "$ROOT/scripts/lane-registry.sh" list 2>/dev/null | cut -f1 | tr '\n' ' ')" = "w9 wb " ] && ok "control: the temp registry holds w9 and wb" \
+  || bad "control: registry [$(bash "$ROOT/scripts/lane-registry.sh" list 2>&1)]"
+DREAMTEAM_CONFIG="$TMP/cfg-reg.json" run "$(ev SessionStart "$SIDR" "$P" compact)"; ctx
+[ "$(md block 5 <<< "$C")" = "\"$LS/HANDOFF-w9.md\"" ] && ok "registry: line 5 is the session's own lane's listed HANDOFF (a missing one skipped)" \
+  || bad "registry: [$(md block 5 <<< "$C")] err [$ERR]"
+DREAMTEAM_CONFIG="$TMP/cfg-reg.json" run "$(ev SessionStart 7d0e0000-1111-4222-8333-444444444444 "$P" compact)"; ctx
+[ "$(md block 5 <<< "$C")" = "\"$TMP/st/HANDOFF-auto.md\"" ] && ok "registry: a session on no record gets the snapshot, not another lane's file" \
+  || bad "registry, unknown session: [$(md block 5 <<< "$C")]"
+P4="$TMP/proj-delta"; mkdir -p "$P4/w"; echo d > "$P4/w/HANDOFF-d.md"; touch -d '-5 hours' "$P4/w/HANDOFF-d.md"
+DREAMTEAM_LANE_SCRATCH="$P4" DREAMTEAM_CONFIG="$TMP/cfg-reg.json" run "$(ev SessionStart "$SIDR" "$P" compact)"; ctx
+[ "$(md block 5 <<< "$C")" = "\"$P4/w/HANDOFF-d.md\"" ] && ok "the lane scratch comes before the registry" || bad "env before registry: [$(md block 5 <<< "$C")]"
+DREAMTEAM_CONFIG="$TMP/cfg-reg.json" run "$(ev PostCompact "$SIDR" "$P")"; M="$(printf '%s' "$OUT" | jq -r '.systemMessage' 2>/dev/null)"
+[ "$(md block 5 <<< "$M")" = "\"$LS/HANDOFF-w9.md\"" ] && ok "registry: the PostCompact message too" || bad "registry PostCompact: [$(md block 5 <<< "$M")]"
+rm -rf -- "${P:?}/scratch/laneB"
 
 echo "compaction-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
