@@ -8,7 +8,7 @@
 # watched it until something broke.
 #
 # Line: `CHECK tmp-usage <ok|warn|fail> · <mount> <pct>% of <size> (<used> used, du sees <d>), <n> entries;
-#   last 3: <used> <used> <used> [rising]; biggest: <shape> <size> (<n>), … · <next>`
+#   last 3: <used> <used> <used> [rising]; biggest: <shape> <size> (<n>), …; <top shape> holds: <a+b> <size> (<n>), … · <next>`
 #   fail above DREAMTEAM_TMP_FAIL_PCT (default 80); above DREAMTEAM_TMP_WARN_PCT (default 50) fail only when the
 #   used bytes rose at each of the last DREAMTEAM_TMP_RISE_N samples (default 3, this run included), else warn;
 #   ok at or below the warn line. Why (Sen 2026-12-23 08:1x, Flow cf9bed6f): familiar's /tmp read 276 -> 309 ->
@@ -49,7 +49,7 @@ case "$#:${1:-}" in
 esac
 
 NAME=$(check_name tmp-usage)
-OWNER="every 15 min, owner the lead; on fail (over 80%, or over 50% and rising 3 samples) remove the biggest shape's leftovers and fix its writer"
+OWNER="every 15 min, owner the lead; on fail (over 80%, or over 50% and rising 3 samples) remove the biggest shape's leftovers and fix its writer (git grep the names it holds)"
 P="${DREAMTEAM_TMP_PATH:-/tmp}"
 FP="${DREAMTEAM_TMP_FAIL_PCT:-80}"; WP="${DREAMTEAM_TMP_WARN_PCT:-50}"
 RN="${DREAMTEAM_TMP_RISE_N:-3}"; RW="${DREAMTEAM_TMP_RISE_WINDOW:-3600}"
@@ -219,10 +219,11 @@ case "$durc" in
   *) dunote="du rc ${durc:-?}: entries it could not read are not counted" ;;
 esac
 TAB=$(printf '\t')
-shapes=$(awk -F '\t' '
-  NF < 2 { next }
+# shape_of: one shape per input record (size TAB shown name), printed in input order, so shp[i] is raw[i]'s shape
+shape_of() { awk -F '\t' '
+  NF < 2 { print "?"; next }
   {
-    k = $1 + 0; s = substr($0, index($0, "\t") + 1); sh = ""   # one record per entry: size, shown name
+    s = substr($0, index($0, "\t") + 1); sh = ""
     if (s ~ /^tmp[a-z0-9_]{8}$/) sh = "tmp*"                         # Python mkdtemp/mkstemp
     else {
       out = ""; rest = s
@@ -236,12 +237,44 @@ shapes=$(awk -F '\t' '
       }
     }
     if (length(sh) > 40) sh = substr(sh, 1, 39) "~"
-    size[sh] += k; cnt[sh]++
-  }
-  END { for (sh in cnt) printf "%d\t%d\t%s\n", size[sh], cnt[sh], sh }' <(printf '%s\n' "${names[@]}") \
-  | sort -t "$TAB" -k1,1nr -k2,2nr -k3,3 | head -3 \
-  | while IFS="$TAB" read -r k c sh; do printf '%s %s (%s), ' "$sh" "$(human "$k")" "$c"; done)
+    print sh
+  }'; }
+shp=()
+while IFS= read -r sh; do shp+=("$sh"); done < <(printf '%s\n' "${names[@]}" | shape_of)
+ranked=$(for i in "${!names[@]}"; do printf '%s\t%s\n' "${names[$i]%%$'\t'*}" "${shp[$i]}"; done \
+  | awk -F '\t' '{ size[$2] += $1; cnt[$2]++ } END { for (sh in cnt) printf "%d\t%d\t%s\n", size[sh], cnt[sh], sh }' \
+  | sort -t "$TAB" -k1,1nr -k2,2nr -k3,3 | head -3)
+shapes=$(printf '%s\n' "$ranked" | while IFS="$TAB" read -r k c sh; do [ -n "$sh" ] && printf '%s %s (%s), ' "$sh" "$(human "$k")" "$c"; done)
 shapes="${shapes%, }"
+
+# What the biggest shape's entries hold (Sen 2026-12-29 10:17): a shape like tmp* names no writer, but the files its
+# directories hold do (12-29: e.json+f.md 47M (49) led to money's test_private_page_publish.py in one git grep). Each
+# directory of the top shape gets a signature, its first two child names sorted (+~ when it has more, (empty) when
+# none; a file is (file)); the two biggest signatures BY SIZE are named with their entry counts. One depth-2 listing,
+# NUL-separated, idle I/O class; child names are shown like entry names (control bytes "?", cut at 40).
+top=$(printf '%s\n' "$ranked" | awk -F '\t' 'NR == 1 { print $3 }')
+inside=""
+if [ -n "$top" ]; then
+  declare -A kids=()
+  while IFS= read -r -d '' rel; do
+    par=${rel%%/*}; kid=${rel#*/}
+    [ -n "${kids[$par]+x}" ] && kids[$par]+=$'\n'"$kid" || kids[$par]="$kid"
+  done < <(ionice -c3 nice -n 15 timeout 60 find "$P" -mindepth 2 -maxdepth 2 -printf '%P\0' 2>/dev/null)
+  inside=$(for i in "${!raw[@]}"; do
+      [ "${shp[$i]}" = "$top" ] || continue
+      f=${raw[$i]}
+      if [ -d "$P/$f" ] && [ ! -L "$P/$f" ]; then
+        if [ -n "${kids[$f]+x}" ]; then
+          sig=$(printf '%s\n' "${kids[$f]}" | LC_ALL=C sort | awk 'NR <= 2 { s = s (NR > 1 ? "+" : "") $0 } END { if (NR > 2) s = s "+~"; print s }')
+        else sig="(empty)"; fi
+      else sig="(file)"; fi
+      sig=${sig//[[:cntrl:]]/?}; [ ${#sig} -gt 40 ] && sig="${sig:0:39}~"
+      printf '%s\t%s\n' "${kb[$f]:-0}" "$sig"
+    done | awk -F '\t' '{ size[$2] += $1; cnt[$2]++ } END { for (g in cnt) printf "%d\t%d\t%s\n", size[g], cnt[g], g }' \
+    | sort -t "$TAB" -k1,1nr -k2,2nr -k3,3 | head -2 \
+    | while IFS="$TAB" read -r k c g; do printf '%s %s (%s), ' "$g" "$(human "$k")" "$c"; done)
+  inside="${inside%, }"
+fi
 
 st=ok
 if [ "$pct" -gt "$FP" ]; then st=fail
@@ -255,5 +288,6 @@ fact="$mnt $pct% of $(human "$size") ($(human "$used") used, du sees $(human "$s
 [ -z "$nosave" ] || { fact="$fact (samples NOT SAVED to $STATE: $nosave; growth goes unseen)"; [ "$st" = ok ] && st=warn; }
 [ -z "$dunote" ] || fact="$fact; $dunote"
 [ -n "$shapes" ] && fact="$fact; biggest${dunote:+ of what du read}: $shapes"
+[ -n "$inside" ] && fact="$fact; $top holds: $inside"
 check_line "$NAME" "$st" "$fact" "$OWNER"
 exit $?
