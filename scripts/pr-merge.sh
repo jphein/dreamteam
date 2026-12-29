@@ -199,6 +199,9 @@ case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is
 # why gh refused, for the refusal line: its first stderr line, control characters turned to spaces, at most 200 chars (friction
 # L844, Flow c55f3ece: a rate limit, a 404 and a bad token all read "cannot read the file list"). Still fail closed.
 lerr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the file list read (fails closed)" >&2; exit 3; }
+# every exit from here to its removal below removes it too: the refresh added exits in this window and each one left a
+# pr-merge.XXXXXX behind (cb11, 2026-12-29). The trap ends where the file does.
+trap 'rm -f -- "$lerr_f"' EXIT
 lerr() { local w; w=$(head -n 1 "$lerr_f" 2>/dev/null | tr -c '[:print:]' ' ' | cut -c1-200 | sed 's/ *$//'); rm -f "$lerr_f"; [ -n "${w// /}" ] && printf ': %s' "$w"; return 0; }
 # read_files: sets $files, or returns 1 when the compare (up to 300 files) is not a file array of exactly $nchanged
 # named files; the caller decides. Over 300 it refuses by itself, as before.
@@ -251,7 +254,7 @@ if ! read_files; then
   read_nchanged
   read_files || { echo "NOT MERGED: still not a complete file list of $repo#$pr at ${headsha:0:8} after a refresh (changed_files now $nchanged; the stamp gate fails closed)$(lerr)" >&2; exit 3; }
 fi
-rm -f "$lerr_f"; unset -f lerr
+rm -f "$lerr_f"; unset -f lerr; trap - EXIT
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 # --suite none (Flow fb20a266): only a docs-only PR with no executable file has no suite to run. By name: Markdown,
 # reStructuredText or AsciiDoc anywhere, plain text and pictures under docs/. Not .txt elsewhere (requirements.txt), not

@@ -33,3 +33,13 @@ Since the merge of main d37caf68 (2026-12-28) the mutants M42 to M47 named here 
 **Not covered:** no live PATCH was made by this PR. That a same-base PATCH makes GitHub count again rests on the manual fix of
 car-coop#28 (friction line 1288); if GitHub counts asynchronously, one re-read can still be stale, and the refusal then says
 "after a refresh". A stale count over 300 goes to the PR files endpoint, which this does not refresh.
+
+**Cut from cb11 (2026-12-29): a temp file left behind.** teamclaude bisected a leftover `pr-merge.XXXXXX` to this PR: main
+leaves 1, main with this PR 7. The refresh added exits between `$lerr_f`'s mktemp and its removal (dry run, PATCH failed,
+head moved, retargeted), and the first `changed_files` read moved into that window (its 2 exits). **Change:** an EXIT trap
+removes `$lerr_f` from its mktemp to its removal, then is cleared; it also covers main's moved-head exit over 300 files
+(#830 fixes that line by itself; the two merge cleanly). **Test:** `run()` in test-pr-merge-stamp.sh gives each run an empty
+TMPDIR and fails the row when anything is left: 7 FAIL at 5f23b12c (red 92c97e0f), all ok at the fix; main's script: 1.
+Mutant M66 (the trap dropped): RED, 8 failing. M60 to M65 still RED. pr-merge-base, -filelist-error, -gate-line,
+-local-gate and pr-tools all ok with 0 entries left in a fresh TMPDIR. One perturb baseline run was red in test-pr-tools
+("failing check not caught") and green on three reruns, here and at 5f23b12c: a flake, not this change.
