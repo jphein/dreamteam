@@ -3,8 +3,8 @@
 #
 #   sen_stamp_key DIR          make DIR/key (ed25519, no passphrase) and DIR/allowed (its allowed_signers line,
 #                              namespace sen-stamp); export DREAMTEAM_STAMP_SIGNERS=DIR/allowed for pr-merge.sh
-#                              and an empty DREAMTEAM_TRAIN_FREEZE_DIR=DIR/train-freeze: pr-merge.sh refuses without
-#                              one, and a suite must never read the fleet's real markers (Flow 7d8ce926)
+#                              and an empty DREAMTEAM_TRAIN_FREEZE_DIR=DIR/train-freeze: a suite must never read the
+#                              fleet's real markers (Flow 7d8ce926)
 #   sen_stamp_sig REPO N SHA [KEY]   the token over "sen-stamp v1 <repo>#<N> <sha>" (repo and sha lower-cased)
 #   sen_stamp REPO N SHA [KEY]       the whole comment body scripts/lead-stamp --sen-stamp posts:
 #                                      sen-stamp: <sha>

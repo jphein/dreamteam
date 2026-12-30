@@ -72,6 +72,10 @@ and clears it after the last merge:
 A train rebuilt with other PRs or heads is cleared and set again. `scripts/train-freeze.sh show owner/repo` says what is
 set. A merge made outside `pr-merge.sh` does not see the marker.
 
+The marker directory is made once, by hand, on the fleet's shared disk. On a host where it is **absent**, nothing is
+frozen: `pr-merge.sh` prints one line that says so and merges. A directory that is there but **cannot be read**, or a
+marker that cannot be read whole, refuses every merge into that branch (exit 3).
+
 ## 6. Bisect
 
 A red range: read its `GATE:` line first. A suite that is red at base too (`at_base`) is not the train's: the lead

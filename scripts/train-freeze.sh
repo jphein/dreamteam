@@ -8,8 +8,9 @@
 #
 # While it is set, pr-merge.sh merges into that branch only the listed PRs, each at the listed head; a stamp does not
 # lift it. The train's owner sets it before the first ticket and clears it after the last merge. A repo holds one
-# marker: another train's `set` is refused, and `clear` must name the train that is there. Where the directory is not
-# there or cannot be listed, pr-merge.sh refuses every merge, so it is made once, by hand, and never removed.
+# marker: another train's `set` is refused, and `clear` must name the train that is there. The directory is made once, by
+# hand. Where it is not there, pr-merge.sh says so and merges as if nothing were frozen; where it is there but cannot
+# be listed, it refuses.
 #
 # The marker is a file, <owner>__<repo> in lower case, in $DREAMTEAM_TRAIN_FREEZE_DIR (default: on the fleet's shared
 # disk, so every host that merges reads the same one; a checkout's scratch/ is not the same directory on every host):

@@ -85,7 +85,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
-FZDIR="${DREAMTEAM_TRAIN_FREEZE_DIR:-/srv/fleet/scratch/dreamteam/train-freeze}"; FZWHY="${DREAMTEAM_TRAIN_FREEZE_UNCHECKED:-}"; UNSEEN=0
+FZDIR="${DREAMTEAM_TRAIN_FREEZE_DIR:-/srv/fleet/scratch/dreamteam/train-freeze}"; FZABSENT=0
 usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> --gate-rc 0 --suite <cmd> [--ran-on HOST]] [--method squash|merge] [--allow-base REF] <owner/repo> <pr>" >&2; exit 2; }
 DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""; ALLOW_BASE=""
 while [ $# -gt 0 ]; do
@@ -163,24 +163,21 @@ fi
 # TRAIN FREEZE (Flow 7d8ce926: a frozen main moved twice in one evening, 2026-12-29, each time on a valid stamp). While a
 # train's marker is set (scripts/train-freeze.sh, docs/TRAIN-GATE.md part 5), only the PRs it lists, each at the head it
 # lists, merge into the default branch; every other PR is refused (exit 23), stamped or not. Read here and again just
-# before the merge call. A marker that is not whole, or a marker directory that is missing or cannot be listed in 10 s,
-# refuses too (exit 3): a guard that cannot see does not pass. Only for that last case, a host without the shared
-# directory: DREAMTEAM_TRAIN_FREEZE_UNCHECKED="<reason>" lets the merge go on, says so, and posts the reason as a comment
-# on the merged PR (public on a public repo). It never lifts a marker that can be seen. Limit: a marker set between the
-# last read and the merge call is not seen.
+# before the merge call. A marker directory that is not there means no freeze (Sen 2026-12-29: a missing mount must not
+# stop every merge), and one line on stderr says so. A directory that is there but cannot be listed within 10 s, and a
+# marker that cannot be read whole, refuse (exit 3). Limits: a host without the directory does not see a freeze set on
+# another; a marker set between the last read and the merge call is not seen.
 FZ_RE=$'^train ([A-Za-z0-9][A-Za-z0-9._-]{0,39})\ntip [0-9a-f]{40}(\npr [1-9][0-9]* [0-9a-f]{40})+$'
 freeze_check() {
   [ "$base" = "$default" ] || return 0
   local k names body train prs mine
   k=${repo,,}; k=${k/\//__}
-  if ! names=$(timeout 10 ls -a -- "$FZDIR/" 2>/dev/null); then
-    if [ -z "$FZWHY" ]; then
-      echo "NOT MERGED: cannot tell whether $repo's $default is frozen for a train: $FZDIR is missing or cannot be listed on this host. Merge from a host that has it (or, with a reason that is then posted on the PR: DREAMTEAM_TRAIN_FREEZE_UNCHECKED=\"<reason>\")" >&2; exit 3
+  if ! names=$(LC_ALL=C timeout 10 ls -a -- "$FZDIR/" 2>&1); then
+    if [[ "$names" == *": No such file or directory" ]]; then
+      [ "$FZABSENT" = 1 ] || echo "train freeze: no marker directory on this host ($FZDIR); $repo is taken as not frozen" >&2
+      FZABSENT=1; return 0
     fi
-    [[ "$FZWHY" =~ [^[:space:]] ]] && ! [[ "$FZWHY" =~ [[:cntrl:]] ]] && [ "${#FZWHY}" -le 200 ] \
-      || { echo "NOT MERGED: DREAMTEAM_TRAIN_FREEZE_UNCHECKED needs a reason, one line, at most 200 characters" >&2; exit 2; }
-    [ "$UNSEEN" = 1 ] || echo "train freeze NOT checked ($FZDIR is not readable here): $FZWHY" >&2
-    UNSEEN=1; return 0
+    echo "NOT MERGED: cannot tell whether $repo's $default is frozen for a train: $FZDIR cannot be listed on this host (${names:-no answer in 10 s})" >&2; exit 3
   fi
   grep -qxF -- "$k" <<< "$names" || return 0
   body=""; [ -f "$FZDIR/$k" ] && body=$(timeout 10 cat -- "$FZDIR/$k" 2>/dev/null)
@@ -504,10 +501,6 @@ msha=${mline##*$'\t'}   # the merge commit GitHub created: its own answer (a mer
 
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
 echo "MERGED $repo#$pr into $base by $LABEL — new $base head: ${newsha:0:8}"
-if [ "$UNSEEN" = 1 ]; then
-  "$GH" api -X POST "repos/$repo/issues/$pr/comments" -f "body=Merged without the train-freeze check (its marker directory was not readable on the merging host). Reason given: $FZWHY" >/dev/null 2>&1 \
-    && echo "posted the unchecked-freeze reason on $repo#$pr" || echo "UNCHECKED-FREEZE REASON NOT POSTED on $repo#$pr; post it by hand: $FZWHY" >&2
-fi
 
 # the local gate's line on the commit the merge created (its own answer, never the branch head read afterwards, which a
 # concurrent merge may already have moved)
