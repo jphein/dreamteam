@@ -172,6 +172,39 @@ rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling 
 reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"$'\n'"xreview: MERGE · $MODEL · round 3 · $VSHA"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling on a comment with two canonical lines is refused (rc $rc)" '[ "$rc" = 3 ] && grep -q "2 canonical" "$T/err"'
 
+# ---- a ruling on xreview's raw block (Flow a10cc09a): a round log with one model: and one VERDICT: line, as the stamp reads it
+raw() { roundlog "$1" "$VSHA" "$2" "${3:-}"; }     # raw <round> <verdict line> [model]
+rule() { reset; comments 7300000005 "${2:-OWNER}" "$1"; rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); }
+refused() { [ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "$1" "$T/err"; }
+for v in DO-NOT-MERGE MERGE-AFTER-FIXES MERGE; do
+  rule "$(raw 3 "VERDICT: $v")"; RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md" 2>/dev/null)
+  ok "THE RED: a ruling on a raw block that says $v signs that outcome, the model, the round and the head it read (rc $rc)" \
+    '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 $v $MODEL 3 $VSHA" "$RTOK"'
+done
+LINE="xreview: MERGE · $MODEL · rounds 3 · $VSHA"
+ok "it prints the line the gate still needs in that comment" 'grep -qxF "$LINE" "$T/err"'
+reset; comments 7300000005 OWNER "$(raw 3 'VERDICT: MERGE')"$'\n'"$LINE"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); RTOK2=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md")
+ok "with that line added the same message is signed, so the first token still verifies; nothing more is printed (rc $rc)" \
+  '[ "$rc" = 0 ] && [ -n "$RTOK" ] && [ "$RTOK" = "$RTOK2" ] && ! grep -qF "$LINE" "$T/err"'
+rule "$(printf 'xreview round 2 (head %s)\n\n**model: %s**\n> **VERDICT: DO-NOT-MERGE**\n' "${VSHA:0:12}" "$MODEL")"; RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md" 2>/dev/null)
+ok "the other round header, a short head and Markdown are read (rc $rc)" '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 DO-NOT-MERGE $MODEL 2 ${VSHA:0:12}" "$RTOK"'
+rule "$(printf 'model: %s\nVERDICT: MERGE\n' "$MODEL")"; ok "a raw block with no round header is refused: no round, no head (rc $rc)" 'refused "round header"'
+rule "$(raw 3 'VERDICT: MERGE')" NONE; ok "a raw block by an untrusted author is refused (rc $rc)" 'refused "not a trusted comment"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\nVERDICT: DO-NOT-MERGE'; ok "a raw block with two verdicts is refused (rc $rc)" 'refused "declares a verdict 2 times"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\nmodel: gpt-other'; ok "a raw block with two models is refused (rc $rc)" 'refused "declares a model 2 times"'
+rule "$(raw 3 'VERDICT: MERGE' claude-opus-5)"; ok "a raw block by a model the gate does not read is refused (rc $rc)" 'refused "model line"'
+for v in 'VERDICT: MERGE (HOLD)' 'VERDICT: CHANGES' 'verdict: MERGE' 'VERDICT: merge'; do
+  rule "$(raw 3 "$v")"; ok "a raw block whose verdict line is '$v' is refused (rc $rc)" 'refused "verdict line"'
+done
+rule "$(raw 3 'VERDICT: MERGE')"$'\n'"xreview: DO-NOT-MERGE · $MODEL · round three · $VSHA"
+ok "a raw block beside a malformed canonical line is refused, not read past it (rc $rc)" 'refused "canonical"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\n'"$LINE"$'\n'"xreview: DO-NOT-MERGE · $MODEL · rounds 3 · $VSHA"
+ok "a raw block beside two canonical lines is refused (rc $rc)" 'refused "2 canonical"'
+reset; comments 7300000005 OWNER "$(raw 3 'VERDICT: MERGE')"; cp "$T/gh/comments.json" "$T/keep.json"; comments 7300000005 OWNER "$(raw 3 'VERDICT: DO-NOT-MERGE')"
+mv "$T/gh/comments.json" "$T/gh/comments.next.json"; mv "$T/keep.json" "$T/gh/comments.json"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a raw verdict that changes before the read-back is exit 4 (rc $rc)" '[ "$rc" = 4 ]'
+
 # ---- --am-i-lead
 FAKE_PANE=lanes:0.0
 ok "--am-i-lead: the record's session id is the lead from any pane" 'python3 -I "$LS" --am-i-lead --session "$SID"'
