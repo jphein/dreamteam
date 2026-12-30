@@ -36,6 +36,7 @@ cat > "$TMP/bin/ssh" <<'EOF'
 printf '%s\n' "$*" >> "$NET/calls"
 for a in "$@"; do [ -e "$NET/$a.txt" ] && h=$a; done
 [ -n "${h:-}" ] && [ ! -e "$NET/$h.down" ] || exit 255
+[ ! -e "$NET/$h.hang" ] || { cat "$NET/$h.hang"; exec sleep 300; }   # connected, and then nothing
 cat "$NET/$h.txt"
 while [ ! -e "$NET/$h.down" ]; do sleep 0.1; done
 exit 255
@@ -87,6 +88,18 @@ eq "a short outage is not said" "$(cat "$TMP/o5")" ""
 [ ! -d "$TMP/s5/hosts/alpha" ] || echo $(($(date +%s) - 700)) > "$TMP/s5/hosts/alpha/unread-since"
 follow s5 alpha o5b; until_ '[ -s "$TMP/o5b" ]'; stop
 eq "its length counts over a restart" "$(lines 'cannot read alpha' "$TMP/o5b")" "1"
+export CHECK_FAIL_UNREAD_AFTER=0 CHECK_FAIL_FIRST_LINE=1
+net; : > "$NET/alpha.txt"; : > "$NET/alpha.hang"
+follow s11 alpha o11; until_ '[ "$(lines . "$NET/calls")" -ge 3 ]'; stop
+eq "a host whose ssh hangs is given up, tried again, and said once" "$(lines 'cannot read alpha' "$TMP/o11") $(lines . "$TMP/o11")" "1 1"
+eq "without a word on stderr (it would end the watch)" "$(cat "$TMP/o11.err")" ""
+net; : > "$NET/alpha.txt"; echo 'Welcome to alpha' > "$NET/alpha.hang"
+follow s12 alpha o12; until_ '[ "$(lines . "$NET/calls")" -ge 3 ]'; stop
+eq "a line that is not the journal's does not count as read" "$(lines 'cannot read alpha' "$TMP/o12") $(lines . "$TMP/o12")" "1 1"
+net; { echo 'Welcome to alpha'; L 1 alpha disk-space fail full; } > "$NET/alpha.txt"
+follow s13 alpha o13; until_ '[ -s "$TMP/o13" ]'; sleep 2
+eq "a host that was read and is then quiet is kept" "$(lines . "$NET/calls") $(cat "$TMP/o13")" "1 [check-fail] CHECK disk-space fail · full · daily (on alpha)"
+stop; unset CHECK_FAIL_FIRST_LINE; export CHECK_FAIL_UNREAD_AFTER=600
 
 # --- sen-watch.sh's block with a list
 sed -n -e '/^lineout() {/,/^}/p' -e '/^# CF-BEGIN/,/^# CF-END/p' "$W" > "$TMP/parent.sh"
