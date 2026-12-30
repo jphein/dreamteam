@@ -145,12 +145,24 @@ for stub in "$T/bin/gitleaks-deaf" "$T/bin/gitleaks-blind"; do
   is "a blind pass (${stub##*/}): no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
   is "a blind pass (${stub##*/}): the canary is named in errors" "$(q '"canary" in (d["errors"] or [""])[0]')" "True"
 done
+# A finding on the canary's line that is not the canary (another secret) is not the canary seen.
+cat > "$T/bin/gitleaks-other" <<'EOF'
+#!/bin/bash
+exec awk 'END { printf "[{\"Secret\": \"other\", \"Match\": \"other\", \"StartLine\": %d, \"EndLine\": %d}]\n", NR, NR }'
+EOF
+chmod +x "$T/bin/gitleaks-other"
+OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-other" collect)
+is "a finding on the canary's line with another secret: no lines, the canary named" \
+  "$(q '(sum(len(l["lines"]) for l in d["lanes"]), "canary" in (d["errors"] or [""])[0])')" "(0, True)"
 # The canary never leaves the host: not in the lines, the errors, or anywhere in the output (the stand-in sees it).
 printf '#!/bin/bash\ntee "%s/canary.in" | "%s"\n' "$T" "$GL_FAST" > "$T/bin/gitleaks-spy"; chmod +x "$T/bin/gitleaks-spy"
 OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-spy" collect)
 CAN=$(grep -o 'ghp_[0-9A-Za-z]*' "$T/canary.in" 2>/dev/null | grep -v -x -F "$TOKEN" | head -n 1)
 is "the canary is one fresh ghp_ token, on the last line the pass reads" "$(tail -n 1 "$T/canary.in" | grep -c -F "${CAN:-NO-CANARY-SEEN}")/${#CAN}" "1/40"
 case "$OUT" in *"${CAN:-NO-CANARY-SEEN}"*) bad "the canary left the host in the collector's output" ;; *) ok ;; esac
+mv "$T/canary.in" "$T/canary.in1"; OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-spy" collect)
+CAN2=$(grep -o 'ghp_[0-9A-Za-z]*' "$T/canary.in" 2>/dev/null | grep -v -x -F "$TOKEN" | head -n 1)
+[ -n "$CAN" ] && [ -n "$CAN2" ] && [ "$CAN" != "$CAN2" ] && ok || bad "the canary is made fresh each pass: got '${CAN:0:8}..' then '${CAN2:0:8}..'"
 is "with the canary seen: no error, and the pane line keeps its words around [redacted]" \
   "$(q '(d["errors"], [l for l in d["lanes"][0]["lines"] if "GH_TOKEN" in l][0], d["lanes"][0]["redactions"])')" \
   "([], '  ran: export GH_TOKEN=[redacted]', 1)"
