@@ -11,6 +11,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LT="${LANE_TYPE_UNDER_TEST:-$ROOT/scripts/lane-type.sh}"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+export LANE_TYPE_LOG="$TMP/lane-type.log"   # never the real use log (row a842ef11)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
@@ -232,4 +233,11 @@ echo ok > "$S/ssh_mode"; : > "$S/ssh.log"
 env PATH="$TMP/bin:$PATH" LT_STATE="$S" LT_HOME="$FH" bash "$LT" lane-a "hello" >/dev/null 2>&1 < /dev/null
 [ ! -s "$S/ssh.log" ] && ok "control: no --host, no ssh" || bad "ssh called without --host"
 
+# --- the use log over --host (row a842ef11): the caller logs one line naming HOST; the remote copy is told not to ---
+: > "$LANE_TYPE_LOG"; run ok submitted --host serialhub lane-a "hello"
+[ "$RC" = 0 ] && [ "$(wc -l < "$LANE_TYPE_LOG")" = 1 ] && [ "$(cut -f2 "$LANE_TYPE_LOG")" = serialhub ] && [ "$(cut -f3 "$LANE_TYPE_LOG")" = lane-a ] \
+  && ok "--host: the caller logs one line with HOST as the host" || bad "--host use log: rc $RC: $(cat "$LANE_TYPE_LOG")"
+grep -qx 'LANE_TYPE_NESTED=1' "$S/remote.env" && ok "--host: the remote copy gets LANE_TYPE_NESTED=1 (it logs nothing)" || bad "remote env: $(cat "$S/remote.env")"
+: > "$LANE_TYPE_LOG"; run fail submitted --host serialhub lane-a "hello"
+[ "$RC" = 3 ] && [ "$(cut -f5 "$LANE_TYPE_LOG")" = 3 ] && ok "--host: an ssh failure logs 3" || bad "--host ssh failure use log: rc $RC: $(cat "$LANE_TYPE_LOG")"
 echo "$PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

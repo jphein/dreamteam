@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# scripts/lane-tmp-run.sh: a job gets a PRIVATE TMPDIR (and PYTHONPYCACHEPREFIX) under the lane's cache on disk, never a
+# scripts/lane-tmp-run.sh: a job gets a PRIVATE TMPDIR (and PYTHONDONTWRITEBYTECODE=1) under the lane's cache on disk, never a
 # RAM-backed /tmp, and the directory is removed on every way out. On the lead host /tmp is a 512 MB tmpfs: mutant and
 # gate runs left 27 directories of 10-25 MB each there, and test runs about 1,600 more; it failed a backup (2026-12-20).
-# Covers: the job's TMPDIR, PYTHONPYCACHEPREFIX and LANE_TMP sit under the base and are gone after success, failure and a
+# Covers: the job's TMPDIR and LANE_TMP sit under the base (no bytecode, no prefix of ours: Flow 2467f0f1, case 1b) and are gone after success, failure and a
 # job killed by a signal; the job's exit status is passed through; TERM, INT and HUP to the wrapper remove the directory
 # and kill the job; the job starts with SIGINT and SIGQUIT at their default (an async job in bash would ignore them); a
 # tmpfs base is refused (78) unless allowed, and the command never runs; a base that cannot be made is 70; no command is
@@ -48,14 +48,38 @@ empty() { [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ] && ( shopt -s dotglob nullgl
 waitfor() { local _i; for _i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 gone() { local _i; for _i in $(seq 1 60); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.05; done; return 1; }
 
-# 1. success: TMPDIR under the base, PYTHONPYCACHEPREFIX inside it, LANE_TMP the same dir; all gone after
-bash "$S" bash -c 'echo "$TMPDIR"; echo "$PYTHONPYCACHEPREFIX"; echo "$LANE_TMP"; touch "$TMPDIR/x"' > "$T/o1" 2> "$T/e1"; rc=$?
-{ read -r t1; read -r p1; read -r l1; } < "$T/o1"
+# 1. success: TMPDIR under the base, LANE_TMP the same dir; all gone after. Python writes no bytecode in the job
+# (PYTHONDONTWRITEBYTECODE=1), and the wrapper sets no PYTHONPYCACHEPREFIX: a prefix the caller had is left as it was
+# (Flow 2467f0f1: the per-run prefix let a kept work dir read the previous mutant's bytecode, case 1b).
+PYTHONPYCACHEPREFIX=/dev/null/inherited bash "$S" bash -c 'echo "$TMPDIR"; echo "${PYTHONPYCACHEPREFIX-unset}"; echo "$LANE_TMP"; echo "${PYTHONDONTWRITEBYTECODE-unset}"; touch "$TMPDIR/x"' > "$T/o1" 2> "$T/e1"; rc=$?
+{ read -r t1; read -r p1; read -r l1; read -r w1; } < "$T/o1"
 [ $rc -eq 0 ] && ok "success: rc 0" || bad "success: rc $rc $(cat "$T/e1")"
 [[ "$t1" =~ ^"$B"/[A-Za-z0-9]{6}$ ]] && ok "TMPDIR is <base>/<6-char id> ($t1)" || bad "TMPDIR '$t1' not <base>/<6-char id> ($B)"
-case "$p1" in "$t1"/*) ok "PYTHONPYCACHEPREFIX is inside TMPDIR" ;; *) bad "PYTHONPYCACHEPREFIX '$p1' not inside '$t1'" ;; esac
+[ "$w1" = 1 ] && ok "the job gets PYTHONDONTWRITEBYTECODE=1" || bad "the job's PYTHONDONTWRITEBYTECODE is '$w1', want 1"
+[ "$p1" = /dev/null/inherited ] && ok "the caller's PYTHONPYCACHEPREFIX is left as it was" || bad "PYTHONPYCACHEPREFIX is '$p1', want the caller's /dev/null/inherited"
+( unset PYTHONPYCACHEPREFIX; bash "$S" bash -c 'echo "${PYTHONPYCACHEPREFIX-unset}"' ) > "$T/o1p" 2>/dev/null
+[ "$(cat "$T/o1p")" = unset ] && ok "no PYTHONPYCACHEPREFIX is set when the caller had none" || bad "the wrapper set PYTHONPYCACHEPREFIX='$(cat "$T/o1p")'"
 [ "$l1" = "$t1" ] && ok "LANE_TMP names the same dir" || bad "LANE_TMP '$l1' != '$t1'"
 [ -n "$t1" ] && [ ! -e "$t1" ] && empty "$B" && ok "the dir is gone after success, the base left empty" || bad "after success: $(ls -A "$B" 2>&1)"
+
+# 1b. Flow 2467f0f1: a mutant runner that keeps ONE work dir, under the unit's env, does not run the previous mutant's
+# bytecode. Two mutants of an imported module, the same size and the same whole-second mtime (a runner applies them
+# within one second), run in ONE job: Python trusts a .pyc by mtime and size, so with bytecode written the second run
+# prints the first mutant's value. The runner itself sets nothing (no PYTHONDONTWRITEBYTECODE of its own). Not covered:
+# `python3 -I` ignores both variables (-I implies -E), so an isolated run keeps whatever bytecode rule it sets itself.
+W="$T/work1b"; mkdir -p "$W"
+printf 'import os, sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\nimport mod\nprint(mod.V)\n' > "$W/main.py"
+printf 'V = "A"\n' > "$W/mod.py"; touch -d @1700000000 "$W/mod.py"
+cat > "$W/runner.sh" <<'RUN'
+cd "$1" || exit 9
+python3 main.py
+printf 'V = "B"\n' > mod.py; touch -d @1700000000 mod.py
+python3 main.py
+RUN
+( unset PYTHONDONTWRITEBYTECODE PYTHONPYCACHEPREFIX; bash "$S" bash "$W/runner.sh" "$W" ) > "$T/o1b" 2> "$T/e1b"; rc=$?
+[ $rc -eq 0 ] && [ "$(tr '\n' ' ' < "$T/o1b")" = "A B " ] && ok "two same-size, same-second mutants in one work dir: the second runs its own code (A then B)" \
+  || bad "two same-size, same-second mutants in one work dir printed '$(tr '\n' ' ' < "$T/o1b")' (rc $rc), want 'A B ': the second ran stale bytecode $(head -c 200 "$T/e1b")"
+[ -z "$(find "$W" -name '__pycache__' -o -name '*.pyc' 2>/dev/null)" ] && ok "no bytecode written into the work dir" || bad "bytecode left in the work dir: $(find "$W" -name '*.pyc' | head -3)"
 
 # 2. the job's exit status is passed through; the dir is gone after a failure too
 for want in 0 7 42 1; do
