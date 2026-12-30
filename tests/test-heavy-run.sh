@@ -700,7 +700,8 @@ hn() { PATH="$T/prio:$T/hn:$PATH" STUB_HOSTNAME=$1 env "${@:2}"; }   # NAME [VAR
 hn lh.example HEAVY_RUN_HOSTS="go lh" HEAVY_RUN_LANE_HOSTS="lh" bash "$S" --small --wait 20 --who lane-h -- bash t18h/perturb-y.sh 2> "$T/e18h1"; rc=$?
 [ $rc -eq 0 ] && [ -e t18h/ran-p ] && grep -qx 'heavy-run: on this host (lh), class small' "$T/e18h1" \
   && ok "--small on a lane host that is also a gate host: a perturb job runs" || bad "18h lane+gate perturb: rc $rc $(cat "$T/e18h1")"
-sed -n 1p "$STUB_PRIO_LOG" | grep -q '^ionice -c3 nice -n 15 -- bash t18h/perturb-y.sh' \
+# the job is its script's start-time snapshot, a copy of the same name (tests/test-heavy-run-snapshot.sh)
+sed -n 1p "$STUB_PRIO_LOG" | grep -qxE 'ionice -c3 nice -n 15 -- bash /.*/heavy-run-snap/s\.[A-Za-z0-9]{6}/perturb-y\.sh' \
   && ok "--small on a lane+gate host: still under ionice -c3 nice -n 15" || bad "18h priority: [$(tr '\n' ' ' < "$STUB_PRIO_LOG")]"
 rm -f t18h/ran-p
 hn lh HEAVY_RUN_HOSTS="go lh.example.lan" HEAVY_RUN_LANE_HOSTS="lh.example.lan" bash "$S" --small --wait 20 -- bash t18h/job-m.sh 2> "$T/e18h2"; rc=$?

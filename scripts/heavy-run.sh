@@ -597,8 +597,9 @@ if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-
     [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || [ "$NEXTSET" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
   done
 fi
-jobscript() {   # the readable script CMD runs, printed; 1 when there is none
-  local i=0 n=$# w script=
+jobscript_at() {   # "II I": the index in CMD of the interpreter (-1: none, CMD's program is the script) and of the readable
+  # script it runs; 1 when there is none
+  local i=0 n=$# w script= ii=-1
   local -a v=("$@")
   # the script in execution position (Flow 80c91003): past wrappers (env, timeout, nice …) with their options and
   # values and any VAR=val, CMD's program, or an interpreter's first operand after its options; an operand the script
@@ -622,7 +623,7 @@ jobscript() {   # the readable script CMD runs, printed; 1 when there is none
   w=${v[$i]}
   case "${w##*/}" in
     sh|bash|dash|zsh|ksh|python|python[0-9]*|pypy*|perl|perl[0-9]*|node|ruby)
-      i=$((i + 1))
+      ii=$i; i=$((i + 1))
       while [ "$i" -lt "$n" ]; do
         case "${w##*/}:${v[$i]}" in   # inline code or a module: its words were read by name above
           sh:-c|bash:-c|dash:-c|zsh:-c|ksh:-c|py*:-c|py*:-m|perl*:-e|perl*:-E|node:-e|node:-p|ruby:-e) return 1 ;;
@@ -637,7 +638,12 @@ jobscript() {   # the readable script CMD runs, printed; 1 when there is none
     *) script=$w ;;
   esac
   [ -n "$script" ] && [ -f "$script" ] && [ -r "$script" ] || return 1
-  printf '%s\n' "$script"
+  printf '%s %s\n' "$ii" "$i"
+}
+jobscript() {   # the readable script CMD runs, printed; 1 when there is none
+  local at; local -a v=("$@")
+  at=$(jobscript_at "$@") || return 1
+  printf '%s\n' "${v[${at#* }]}"
 }
 perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
   local a script hits
@@ -1679,7 +1685,7 @@ fi
 tok="pid=$$ start=$(date +%Y-%m-%dT%H:%M:%S%z)"
 line="who=$(clean "$WHO" 64) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) class=$CLASS${SHW} $tok submitted=$SUBMITTED slot=$SLOT/$SLOTS$capw cwd=$(clean "$PWD" 160) cmd=$(clean "$*" 200)"
 printf '%s\n' "$line" > "$HOLDER.$$" && mv -f -- "$HOLDER.$$" "$HOLDER"
-trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"' EXIT
+trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "$HOLDER.$$" "$QDIR/$ME"; [ -z "${SNAPD:-}" ] || rm -rf -- "$SNAPD"' EXIT
 # The job starts with SIGHUP and SIGINT at their default (friction 36a929a, Sen 16:3x 2026-12-17): a gate launched
 # detached (nohup … &, or setsid … & from a script) hands this wrapper both ignored, bash cannot reset an ignore it
 # inherits (trap - does nothing there), and a suite that tests its own signal handling then fails for the launch, not
@@ -1690,6 +1696,66 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
 CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice and nice)
+# THE JOB SCRIPT SNAPSHOT (friction a95b35a, 2026-12-29; Oracle r1 on #855): a shell reads its script as it runs, at a byte
+# offset, so a script rewritten in place (scp, an editor that keeps the inode) while its job runs is read half old, half new
+# (a gate died on a syntax error after 85 suites, with no summary). When CMD runs bash on a readable script, that script is
+# copied here, at the start (after the wait: an edit before the start reaches the job), to a 0400 file of the same base name
+# in a 0700 directory of its own (HEAVY_RUN_SNAPSHOT_DIR, default ~/.cache/heavy-run-snap; s.XXXXXX), removed when this
+# wrapper exits, and CMD's script word becomes the copy's path. The copy's first line starts `BASH_ARGV0=<script as given>; `
+# (on that line: line numbers stay), so $0 is the script as given and `dirname "$0"` still finds its repo, and the copy runs
+# as a script: bash -n still checks it, a `(return 0)` test still says "not sourced", set -u still ends with 1, and nothing
+# goes in the environment (env -i works). What differs: BASH_SOURCE, bash's own error messages and a set -x trace name the
+# copy (same base name), and the trace shows the BASH_ARGV0 assignment. Not snapshotted, and said: a script whose code (not
+# a comment) names BASH_SOURCE; a wrapper that changes directory first (env -C or --chdir in any spelling, --ch=DIR and
+# -iCDIR too: the name would be looked up in the wrong place); an interpreter option other than a flag cluster without c, s
+# or i, -o/-O NAME, --, or a long option without a value; a bash older than 5 (no BASH_ARGV0); a copy that cannot be
+# made. sh and dash cannot set $0, and python, perl, node and ruby compile the whole file at start: their scripts run as
+# given, as does a script that is CMD's program. A run ended by SIGKILL leaves its directory; a later run removes
+# s.XXXXXX directories older than 7 days, and nothing else.
+SNAPD=""
+snapshot_job() {   # sets SNAPCMD (CMD, its script word now the copy); 1 when the job runs as given
+  local at ii i w script base k opt=0 hits name; local -a v=("$@")
+  at=$(jobscript_at "$@") || return 1
+  ii=${at% *}; i=${at#* }
+  [ "$ii" -ge 0 ] || return 1
+  [ "${v[$ii]##*/}" = bash ] || return 1
+  script=${v[$i]}
+  for ((k = 0; k < ii; k++)); do
+    case "${v[$k]}" in
+      -C*|--ch*|-[!-]*C*) echo "heavy-run: $(clean "$script" 160) is not snapshotted (CMD changes directory first: $(clean "${v[$k]}" 40)); an edit to it while the job runs reaches the job" >&2; return 1 ;;
+    esac
+  done
+  for ((k = ii + 1; k < i; k++)); do
+    w=${v[$k]}
+    if [ "$opt" = 1 ]; then opt=0; continue; fi
+    case "$w" in
+      -o|-O) opt=1; continue ;;
+      --|--norc|--noprofile|--posix|--login|--verbose|--restricted|--noediting) continue ;;
+    esac
+    [[ $w =~ ^-[A-Za-z]+$ && ! $w =~ [csi] ]] || { echo "heavy-run: $(clean "$script" 160) is not snapshotted (an interpreter option $(clean "$w" 40) it cannot keep); an edit to it while the job runs reaches the job" >&2; return 1; }
+  done
+  # grep -c reads all of its input: a grep -q would stop at the first match, the reader would die of SIGPIPE, and under
+  # pipefail that read as no match (Oracle r1 #1: missed on every script over about 64 KB)
+  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -c 'BASH_SOURCE')
+  if [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]; then
+    echo "heavy-run: $(clean "$script" 160) reads BASH_SOURCE, so it is not snapshotted (the copy would change it); an edit to it while the job runs reaches the job: give a changed script a new name" >&2
+    return 1
+  fi
+  "${v[$ii]}" -c '[ "${BASH_VERSINFO[0]:-0}" -ge 5 ]' < /dev/null 2>/dev/null \
+    || { echo "heavy-run: $(clean "$script" 160) is not snapshotted ($(clean "${v[$ii]}" 60) is older than bash 5: no BASH_ARGV0); an edit to it while the job runs reaches the job" >&2; return 1; }
+  base=${HEAVY_RUN_SNAPSHOT_DIR:-$HOME/.cache/heavy-run-snap}; name=${script##*/}
+  SNAPD=$(mkdir -p -m 700 -- "$base" 2>/dev/null && mktemp -d -- "$base/s.XXXXXX" 2>/dev/null) || SNAPD=""
+  if ! { [ -n "$SNAPD" ] && chmod 700 -- "$SNAPD" && { printf 'BASH_ARGV0=%q; ' "$script" && cat -- "$script"; } > "$SNAPD/$name" \
+      && chmod 400 -- "$SNAPD/$name"; } 2>/dev/null; then
+    echo "heavy-run: cannot snapshot $(clean "$script" 160) under $(clean "$base" 160); the job runs it as given" >&2
+    [ -z "$SNAPD" ] || rm -rf -- "$SNAPD"; SNAPD=""
+    return 1
+  fi
+  find "$base" -mindepth 1 -maxdepth 1 -type d -name 's.??????' -mmin +10080 -exec rm -rf -- {} + 2>/dev/null
+  SNAPCMD=("${v[@]:0:i}" "$SNAPD/$name" "${v[@]:i+1}")
+}
+SNAPCMD=()
+if snapshot_job "$@"; then set -- "${SNAPCMD[@]}"; fi
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
 # The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONDONTWRITEBYTECODE=1
 # (no PYTHONPYCACHEPREFIX since Flow 2467f0f1: a per-run prefix let a kept work dir run a previous mutant's bytecode),
