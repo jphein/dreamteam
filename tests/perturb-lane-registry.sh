@@ -321,4 +321,5 @@ m "session: tmux is given the lane's name"       $LB '-s "$ts" -x 200' '-s "$1" 
 m "session: launch looks for the name's session" $LA 'if tm has-session -t "=$tses" 2>/dev/null' 'if tm has-session -t "=$name" 2>/dev/null'
 m "session: launch never records the session"    $LA ' --parked no --session "$ses" >/dev/null' ' --parked no >/dev/null'
 m "session: the session verb prints the name"    $G "    printf '%s\\n' \"\${R_session:-\$R_name}\" ;;" "    printf '%s\\n' \"\$R_name\" ;;"
+m "hookses: a session named for the lane takes a record of another session" $G '        [ -z "$R_session" ] || [ "$R_session" = "${pane%%:*}" ] || {' '        true || {'
 echo "perturb-lane-registry: $red red, $notred still green, $to timed out, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ] && [ "$to" -eq 0 ]

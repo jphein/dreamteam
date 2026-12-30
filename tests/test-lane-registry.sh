@@ -1210,6 +1210,13 @@ fresh; reg record squire --cwd "$T/work/b" --sid "$SID1" --session ember
 hook ember:0.0 "{\"session_id\":\"$SID5\",\"model\":\"claude-opus-x\",\"cwd\":\"$T/work/a\",\"source\":\"resume\"}"
 [ "$(cat "$T/rc")" = 0 ] && grep -qx "sid=$SID5" "$T/lanes/squire.lane" && grep -qx "pane=ember:0.0" "$T/lanes/squire.lane" && grep -qx 'session=ember' "$T/lanes/squire.lane" && [ ! -e "$T/lanes/ember.lane" ] \
   && ok "R12 hook in tmux session ember: lane squire's record gets the session id and pane; no ember record appears" || bad "R12 hook: [$(cat "$T/lanes/squire.lane")] [$(ls "$T/lanes")] [$(cat "$T/hook.log" 2>/dev/null)]"
+#    #856 r1 R1: a Claude in a tmux session NAMED squire is not lane squire when squire's record names session ember: the record is
+#    left as it was (it took that session's pane and id, and the next relaunch would start ember resuming a stranger's session)
+fresh; reg record squire --cwd "$T/work/b" --sid "$SID1" --session ember; before=$(sha256sum < "$T/lanes/squire.lane")
+hook squire:0.0 "{\"session_id\":\"$SID5\",\"model\":\"claude-opus-x\",\"cwd\":\"$T/work/a\",\"source\":\"resume\"}"
+[ "$(cat "$T/rc")" = 0 ] && [ "$(sha256sum < "$T/lanes/squire.lane")" = "$before" ] && grep -qx "sid=$SID1" "$T/lanes/squire.lane" && ! grep -q '^pane=squire:' "$T/lanes/squire.lane" \
+  && grep -q 'record names tmux session ember' "$T/hook.log" 2>/dev/null \
+  && ok "R12 hook in a tmux session named squire, record session=ember: nothing written, the refusal logged" || bad "R12 hook in session squire took a record of session ember: [$(cat "$T/lanes/squire.lane")] [$(cat "$T/hook.log" 2>/dev/null)]"
 #    relaunch and launch start the lane IN its session, and its mail goes out under its name
 grep -qx squire "$T/raven.known" || echo squire >> "$T/raven.known"      # squire is a raven agent, as it is on the fleet
 fresh; reg record squire --cwd "$T/work/a" --sid "$SID1" --session ember --model claude-opus-5-5; rel; rc=$?
