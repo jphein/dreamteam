@@ -131,6 +131,22 @@
 #   0 at one head: no tool joins the tickets, so a ticket that ended 75 (never got a slot) or was never submitted is a
 #   missing shard, not a green one; count the shard exit lines. Size --wait for the queue: tickets submitted together
 #   run one at a time in the small slot (up to 900 s each), so the last of N waits up to about N x 900 s.
+# - THE SHORT LANE (Flow e984b90d): --expect-secs N declares how long the job runs, in whole seconds (1 to 999999, no
+#   leading zero; anything else, a second --expect-secs, or one with --probe, --queue, --failed or --next: 22, CMD not
+#   run). A job declaring 60 or less is SHORT: its ticket carries ` short=N` (after class= and any shard=, before
+#   since=, which stays last), and every look counts a short ticket ahead of a long waiter wherever it stands, while a
+#   short waiter never counts a long ticket. Two short jobs keep arrival order between them, as two long ones do; the
+#   lead's next mark, a waiter under its memory floor, a lane at its cap and a frozen waiter count as before. It is an
+#   order, not a slot: the same slots, the same lane cap, admission cap and memory floor, and a short job still holds
+#   the slot it takes (the --small cap included). A long waiter that took the slot while a short ticket was waiting and
+#   no other slot is free (the kernel can hand the lock to one already inside its blocking wait) lets it go at once,
+#   its ticket back plain in its old place. Undeclared jobs, and jobs declaring more than 60, keep arrival order.
+#   OVERRUN: a short job whose slot was held longer than it declared (whole seconds, from its launch) keeps its exit
+#   status and says `heavy-run: this short job ran Ns, past the Ms it declared`, and writes LOCK.short-overrun.<who>
+#   (the who with every byte outside A-Za-z0-9_- as _). The lane's next short job of that class finds it, removes it,
+#   says so (`...'s last short job ran past what it declared`) and waits in arrival order; the one after goes ahead
+#   again. --detach, --host and the attached cap pass --expect-secs on. A stream of short jobs can hold long ones back
+#   for as long as it lasts: the overrun rule keeps the declaration honest, the lead's next mark lifts a long one.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
 #   when a CMD word's last path part names perturb or mutant, or the job script CMD runs (its program, or an
@@ -336,7 +352,7 @@
 # setsid is missing or the group does not form (CMD then killed, nothing recorded).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]  |  heavy-run.sh --side start|stop|status FILE ..." >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] [--expect-secs N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]  |  heavy-run.sh --side start|stop|status FILE ..." >&2; exit 22; }
 clean() { local LC_ALL=C c=${1-}; c=${c//[![:print:]]/?}; printf '%s' "${c:0:${2:-200}}"; }   # bytes: every unprintable one is ?, then at most $2; builtins only (the wait loop calls it)
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -488,6 +504,7 @@ WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 NEXT=""; NEXTSET=0; REASON=""; REASONSET=0; LEADCHK=""   # --next (THE LEAD'S NEXT MARK)
 SHARD=""; SHARDSET=0; SHW=""; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
+EXPECT=""; EXPECTSET=0; SHORT=0; SHN=""; OVR=""       # --expect-secs (THE SHORT LANE); never from the environment
 while [ $# -gt 0 ]; do
   case "$1" in
     --expect-artifact) [ $# -ge 2 ] && [ -n "$2" ] || usage; ARTS+=("$2"); shift 2 ;;
@@ -509,10 +526,18 @@ while [ $# -gt 0 ]; do
     --min-free-gb) [ $# -ge 2 ] || usage; MINFREE=$2; MINFREESET=1; shift 2 ;;
     --shard) [ $# -ge 2 ] || usage; [ "$SHARDSET" = 0 ] || { echo "heavy-run: --shard given twice; give one I/N" >&2; exit 22; }
       SHARD=$2; SHARDSET=1; shift 2 ;;
+    --expect-secs) [ $# -ge 2 ] || usage; [ "$EXPECTSET" = 0 ] || { echo "heavy-run: --expect-secs given twice; give one N" >&2; exit 22; }
+      EXPECT=$2; EXPECTSET=1; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
+if [ "$EXPECTSET" = 1 ]; then   # THE SHORT LANE: a whole number of seconds, 1 to 999999, no leading zero; a run, not a read
+  [[ "$EXPECT" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "heavy-run: --expect-secs takes whole seconds, 1 to 999999, no leading zero (got '$(clean "$EXPECT" 40)'); CMD not run" >&2; exit 22; }
+  if [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || [ -n "$FAILED" ] || [ "$NEXTSET" = 1 ]; then
+    echo "heavy-run: --expect-secs runs a job; it does not go with --probe, --queue, --failed or --next" >&2; exit 22
+  fi
+fi
 if [ "$SHARDSET" = 1 ] && { [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || [ -n "$FAILED" ]; }; then   # see SHARD in the header
   echo "heavy-run: --shard runs a job; it does not go with --probe, --queue or --failed" >&2; exit 22
 fi
@@ -923,6 +948,7 @@ fi
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
 again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
   [ "$SHARDSET" = 0 ] || AGAIN+=(--shard "$SHARD")
+  [ "$EXPECTSET" = 0 ] || AGAIN+=(--expect-secs "$EXPECT")
   local a; for a in "${ARTS[@]}"; do AGAIN+=(--expect-artifact "$a"); done; }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
@@ -993,6 +1019,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
   [ "$SHARDSET" = 0 ] || run="$run --shard $(q "$SHARD")"   # ssh carries no environment (see SHARD)
+  [ "$EXPECTSET" = 0 ] || run="$run --expect-secs $(q "$EXPECT")"   # the short lane is the far host's queue (see THE SHORT LANE)
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
@@ -1335,13 +1362,16 @@ frozen() {
 # stale tickets before ours are removed on the way. Two kinds take no slot and do not count: a waiter under its memory
 # floor ("mem ..." in its ticket; friction 0a8ffd0) and a waiter whose cgroup is frozen (Sen 05:44). Each keeps its
 # place: its ticket is not touched, so when memory returns or it is thawed it counts again where it was.
+# shortt <ticket head>: the ticket is a short job's (THE SHORT LANE). Read from the END of the line, where since= (no space
+# in it) is always last, so a who= that spells " short=5" never makes a ticket short. Builtins only.
+shortt() { local re=' short=[1-9][0-9]{0,5} since=[^ ]*$'; [[ "$1" =~ $re ]]; }
 scan() {
   local f b p st i l c k=0 nt=0 hp=() tk=() older=() lines=() mk
   # "before" is BYTE order whatever the caller's locale (Flow 4b609ff6, Oracle R2): a tie on the 20 digits falls to
   # .pid.start, and en_US.UTF-8 collation skips the dots, so two waiters in different locales could each count the other
   # ahead and leave a free slot idle until a deadline. The local LC_ALL is restored on return; CMD never sees it.
   local LC_ALL=C
-  AHEAD=0; MEMW=""; HOLDL=()
+  AHEAD=0; MEMW=""; HOLDL=(); SHORTN=0
   mk=$(markname) || mk=""   # the lead's next mark (see the header): it counts none ahead of it, and every other waiter counts it
   for ((i = 1; i <= SLOTS; i++)); do f=$LOCK; [ "$i" = 1 ] || f="$LOCK.$i"; hp+=("$f.holder"); done
   for f in "$QDIR"/*; do
@@ -1356,6 +1386,15 @@ scan() {
   [ "$nt" -gt 0 ] || held || return 0
   mapfile -t lines < <(qread "${#hp[@]}" "${hp[@]}" "${tk[@]}")
   HOLDL=("${lines[@]:0:${#hp[@]}}")
+  for ((i = 0; i < nt; i++)); do   # THE SHORT LANE: a short ticket counts ahead of a long waiter wherever it stands, a long
+    l=${lines[$((${#hp[@]} + 2 * i + 1))]:-}   # ticket never ahead of a short one; two of a kind keep arrival order; the mark keeps its place
+    [ "${l:0:4}" != "mem " ] || continue
+    if [ -n "$mk" ] && [ "${tk[$((3 * i))]##*/}" = "$mk" ]; then continue; fi
+    if shortt "$l"; then
+      frozen "${lines[$((${#hp[@]} + 2 * i))]:-}" || SHORTN=$((SHORTN + 1))
+      [ "$SHORT" = 1 ] || older[$i]=1
+    elif [ "$SHORT" = 1 ]; then older[$i]=0; fi
+  done
   for ((i = 0; i < nt; i++)); do
     c=${lines[$((${#hp[@]} + 2 * i))]:-}; l=${lines[$((${#hp[@]} + 2 * i + 1))]:-}
     if [ "${l:0:4}" = "mem " ]; then k=$((k + 1)); MEMW="${MEMW:+$MEMW, }$(clean "${l:4}" 200)"
@@ -1364,7 +1403,7 @@ scan() {
   [ "$k" = 0 ] || MEMW="; $k waiting for memory: $MEMW"
   [ -z "$mk" ] || [ "$mk" != "${ME:-}" ] || AHEAD=0
 }
-AHEAD=0; MEMW=""
+AHEAD=0; MEMW=""; SHORTN=0
 mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else printf '%s\n' "${TLINE:-}" > "$QDIR/$ME"; fi; }
 says() {     # the holder, plus the queue ahead of us when there is one, plus any job waiting for memory (from the last scan)
   local n=$1
@@ -1520,7 +1559,14 @@ fi
 ME="$(printf '%020d' "$((10#$ns))").$$.$(pstart $$ || echo 0)"
 trap 'rm -f -- "$QDIR/$ME"' EXIT
 SUBMITTED=$(date +%Y-%m-%dT%H:%M:%S%z)   # the queue entry: the holder line's submitted=, beside start= (the slot taken)
-TLINE="who=$(clean "$WHO" 64) class=$CLASS${SHW} since=$SUBMITTED"
+if [ "$EXPECTSET" = 1 ] && [ "$((10#$EXPECT))" -le 60 ]; then   # THE SHORT LANE (see the header)
+  OVR="$LOCK.short-overrun.$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 64)"
+  if [ -e "$OVR" ] || [ -L "$OVR" ]; then   # the lane's last short job overran: this one keeps arrival order, and the record goes
+    rm -f -- "$OVR"
+    echo "heavy-run: --expect-secs $EXPECT: $(clean "$WHO" 64)'s last short job ran past what it declared; this one waits in arrival order (the next one goes ahead again)" >&2
+  else SHORT=1; SHN=" short=$((10#$EXPECT))"; fi
+fi
+TLINE="who=$(clean "$WHO" 64) class=$CLASS${SHW}${SHN} since=$SUBMITTED"
 printf '%s\n' "$TLINE" > "$QDIR/$ME" \
   || { echo "heavy-run: cannot write a ticket in $QDIR" >&2; exit 22; }   # who queued it, for --queue
 flock -u "$QFD"
@@ -1687,12 +1733,22 @@ while :; do
    # (only a LIVE mark on ANOTHER ticket: ours is gone from the queue once we hold the slot, so "no live mark" here is never
    # a reason to count the waiters ahead and give the slot back; gpu1 12-28, 23 and 23p)
    echo "heavy-run: the lead's next mark came while this job took the slot: the slot is let go to it$(nextsays)" >&2
+ elif [ "$SHORT" = 0 ] && { scan; [ "$(nfree)" -lt "$SHORTN" ]; }; then why=short   # a short job waits and no other slot is free
+   # (THE SHORT LANE: a long waiter first in line may be inside its blocking flock when a short ticket lands, and the kernel
+   # can hand it the lock; it gives the slot back, its ticket kept plain in its old place, so the short job goes next)
+   echo "heavy-run: a short job (--expect-secs) was waiting when this job took the slot: the slot is let go to it" >&2
  elif lane_claim "$@"; then break   # the lane lock: still under the cap, and our holder file is written (see THE LANE LOCK)
  else why=lane; fi
  # our ticket back first, in its old place and marked (Oracle r1 of 761, F1: this run naps up to QPOLL now, and a plain
  # ticket would hold the queue behind a FREE lock); then the slot goes. Both under the queue lock, as the take was.
+ if [ "$why" = short ]; then   # plain, not marked: the short job does not count it, and the long jobs behind still do
+   flock -w 10 "$QFD"; mark 0; marked=0; flock -u 9; flock -u "$QFD"; have=0
+ else
  flock -w 10 "$QFD"; mark 1; marked=1; flock -u 9; flock -u "$QFD"; have=0
- if [ "$why" = next ]; then
+ fi
+ if [ "$why" = short ]; then
+   before_dl || { echo "heavy-run: the slot went to a short job (--expect-secs); not acquired in ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ elif [ "$why" = next ]; then
    before_dl || { echo "heavy-run: the slot went to the lead's next mark; not acquired in ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  elif [ "$why" = lane ]; then
    [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) reached its cap of $capnow running units on this host while this job took a slot ($capwhy); the slot is let go, waiting for one to end" >&2; capsaid=$capnow; }
@@ -1891,6 +1947,12 @@ done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
+fi
+if [ "$SHORT" = 1 ] && [ $((SECONDS - held_at)) -gt "$EXPECT" ]; then   # an overrun (see THE SHORT LANE): said, and recorded once
+  ran=$((SECONDS - held_at))
+  echo "heavy-run: this short job ran ${ran}s, past the ${EXPECT}s it declared (--expect-secs); $(clean "$WHO" 64)'s next short job waits in arrival order" >&2
+  { printf 'who=%s ran=%s declared=%s end=%s\n' "$(clean "$WHO" 64)" "$ran" "$EXPECT" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$OVR.$$" \
+      && mv -f -- "$OVR.$$" "$OVR"; } 2>/dev/null || { rm -f -- "$OVR.$$"; echo "heavy-run: cannot write the overrun record $(clean "$OVR" 160)" >&2; }
 fi
 if [ "$SCAP" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$SCAP" ]; then
   echo "heavy-run: stopped at the --small cap (${SCAP}s; the 15-min rule): resubmit without --small (--long on this host, or as a heavy job)" >&2; r=76
