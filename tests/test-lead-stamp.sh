@@ -243,6 +243,22 @@ ok "a raw block with harmless non-ASCII text and an HTML comment that declares n
 reset; comments 7300000005 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n<!-- a marker -->\nüber: “quoted” …'; rc=$(run_ls o/r#7 --mail lane@host)
 ok "a stamp on such a raw block still signs (rc $rc)" '[ "$rc" = 0 ] && [ -e "$T/gh/posted.md" ]'
 
+# ---- a ruling on an Oracle read (realmwatch Flow e50afc6a): the one line lanes post while Azure is off, as the gate reads it
+OL="oracle: CHANGES · opus · rounds 2 · $VSHA"
+for m in opus claude-opus-5-6; do for v in CHANGES MERGE MERGE-WITH-ROWS MERGE-AFTER-NITS MERGE-AFTER-FIXES DO-NOT-MERGE; do
+  rule "**oracle: $v · $m · rounds 2 · $VSHA**"$'\n\n1. LOW: a test gap'; RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md" 2>/dev/null)
+  ok "THE RED: a ruling on an Oracle read by $m that says $v signs its own fields (rc $rc)" \
+    '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 $v $m 2 $VSHA" "$RTOK" && ! grep -q "raw block" "$T/err"'
+done; done
+rule "$OL" NONE; ok "an Oracle read by an untrusted author is refused (rc $rc)" 'refused "not a trusted comment"'
+for l in "oracle: CHANGES · sonnet · rounds 2 · $VSHA" "oracle: CHANGES · opus · rounds 2 · ${VSHA:0:12}" "oracle: HOLD · opus · rounds 2 · $VSHA" \
+         "oracle: changes · opus · rounds 2 · $VSHA" "$OL (delta read)" "> $OL" "see $OL"; do
+  rule "$l"; ok "an Oracle line the gate does not read is refused: '${l:0:46}' (rc $rc)" 'refused "comment 7300000005"'
+done
+rule "$OL"$'\n'"oracle: MERGE · opus · rounds 3 · $VSHA"; ok "a comment with two Oracle lines is refused (rc $rc)" 'refused "2 canonical"'
+rule "$OL"$'\n'"$LINE"; ok "a comment with an Oracle line and an xreview line is refused (rc $rc)" 'refused "2 canonical"'
+rule "$OL"$'\n'"xreview: DO-NOT-MERGE · $MODEL · round three · $VSHA"; ok "an Oracle line beside a malformed xreview line is refused, not read past it (rc $rc)" 'refused "canonical"'
+
 # ---- --am-i-lead
 FAKE_PANE=lanes:0.0
 ok "--am-i-lead: the record's session id is the lead from any pane" 'python3 -I "$LS" --am-i-lead --session "$SID"'

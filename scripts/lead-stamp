@@ -50,7 +50,8 @@ what a reader of the comment sees: hidden or look-alike characters or an HTML co
 comments are read twice, before signing and again just before posting; any difference refuses. For a ruling: a
 verdict comment that is not a trusted comment on this PR with one canonical verdict line, or, when it has no such line,
 with a round header and exactly one model and one verdict declaration (the raw block, read as for a stamp, any outcome;
-Flow a10cc09a); or a text whose first line is not "Lead ruling (Sen" or that does not cite that comment id. The gate
+Flow a10cc09a). While Azure is off an Oracle line, "oracle: <OUTCOME> · opus · rounds N · <40-hex sha>", counts as that
+one line (realmwatch Flow e50afc6a); or a text whose first line is not "Lead ruling (Sen" or that does not cite that comment id. The gate
 reads only the canonical line: after a ruling on a raw block, add the line this prints to the cited comment. It holds
 the same fields, so the ruling's signature stays valid.
 
@@ -126,6 +127,10 @@ OUTCOME = r"(DO-NOT-MERGE|MERGE-AFTER-FIXES|MERGE|NO-GO|GO|BLOCK|APPROVED?|CLEAN
 CANONICAL = re.compile(r"^\s*(?i:x-?review):\s*" + OUTCOME + r"\s*[·|]\s*"
                        r"(" + MODEL_NAME + r")\s*[·|]\s*"
                        r"(?i:rounds?)\s*(\d+)\s*[·|]\s*([0-9a-fA-F]{7,40})\s*$")
+# the gate's Oracle line (fleetwatch_infra_prs._ORACLE): another lane's Opus read, a verdict a ruling may cite while Azure is
+# off. The gate takes one only from its own dates (ORACLE_FROM, ORACLE_UNTIL). A quoted line is not one, there or here.
+ORACLE = re.compile(r"^ {0,3}(?i:oracle):\s*(DO-NOT-MERGE|CHANGES|MERGE-AFTER-FIXES|MERGE-AFTER-NITS|MERGE-WITH-ROWS|MERGE)\s*[·|]\s*"
+                    r"((?:claude-)?opus[-\w.]*)\s*[·|]\s*rounds?\s*(\d+)\s*[·|]\s*([0-9a-f]{40})\s*$")
 # a line that tries to be canonical (the gate's _CANONICAL_CANDIDATE): beside a raw block, one the strict form rejects refuses
 CANDIDATE = re.compile(r"(?i:x-?review)\s*:\s*(?i:" + OUTCOME[1:-1] + r")(?![A-Za-z-])")
 # one whose outcome is spelled with a letter that is not ASCII: neither pattern above sees it, a reader does
@@ -557,12 +562,15 @@ def verdict_fields(cs: list[dict], verdict_id: str, target: str) -> tuple[str, s
             lambda x: ODD_CANDIDATE.search(x) or _lookalike(x, ("xreview", "x-review")), f"comment {verdict_id}", "canonical")
     plain = views[0]
     found = [m for x in plain if (m := CANONICAL.match(x))]
-    if not found and not any(CANDIDATE.search(x) for x in plain):
+    broken = not found and any(CANDIDATE.search(x) for x in plain)
+    found += [m for x in (v.get("body") or "").splitlines() if (m := ORACLE.match(re.sub("[*`]", "", x)))]
+    if not found and not broken:
         return (*raw_fields(v.get("body") or "", f"comment {verdict_id}"), True)
-    if len(found) != 1:
+    if len(found) != 1 or broken:
         # exactly one: the gate rebuilds the message from that line, so two would leave which one was ruled on open
         raise Refused(f"comment {verdict_id} carries {len(found)} canonical 'xreview: <OUTCOME> · <model> · rounds N · "
-                      "<sha>' lines, not one")
+                      "<sha>' or 'oracle: …' lines"
+                      + (" and a malformed xreview line" if broken else ", not one"))
     return found[0].group(1), found[0].group(2), int(found[0].group(3)), found[0].group(4), False
 
 
