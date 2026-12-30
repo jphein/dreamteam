@@ -17,6 +17,8 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # Nor the lane key file's own symlink test: stat reads the link itself (mode 777), so the mode test refuses it too.
 # name|sed expression (applied once, must change the copy)
 MUTATIONS=(
+  'trace-prints-key-when-read|s/^XT=0; case "\$-" in .*$/XT=0/'
+  'trace-prints-key-when-sent|s/^  { set +x; } 2>\/dev\/null$/  :/'
   'lane-key-host-uses-ask-key|s/^if \[ "\$haslk" = 1 \]; then$/if false; then/'
   'lane-key-sent-as-ask-key|s/^  KEY=""; KEYHDR="X-Lane-Key"$/  KEY=""/'
   'lane-key-mode-unchecked|s/^    case "\$(timeout .* stat -c %a .*$/    :/'

@@ -219,6 +219,8 @@ WHO="${names[0]}"
 #        one <lane>.key each): this lane's own, sent as X-Lane-Key. It reads Flow rows only. The ask key opens the whole
 #        plan, so it is never sent there in its place, not even from $ASK_KEY: the rule of the plan's own flow CLI.
 #        Elsewhere: $ASK_KEY, else the plan's key file. Without a key nothing can be read: say so once, let the stop go.
+#        A debug trace (bash -x) never prints a key: tracing is off from here to the end of (e), and inside get().
+XT=0; case "$-" in *x*) XT=1; { set +x; } 2>/dev/null ;; esac
 KEY="${ASK_KEY:-}"; KEYHDR="X-Ask-Key"
 LKD="${DREAMTEAM_LANE_KEY_DIR:-$HOME/.config/plan-realm-watch/lane-keys}"; haslk=0
 for f in "$LKD"/*.key; do if [ -e "$f" ] || [ -L "$f" ]; then haslk=1; break; fi; done
@@ -251,6 +253,7 @@ if [ -z "$KEY" ]; then
   note "no ask key (ASK_KEY or ${DREAMTEAM_ASK_KEY_FILE:-~/Projects/plan.realm.watch/data/ask.key}): open rows of ${names[*]} not checked"
   exit 0
 fi
+[ "$XT" = 0 ] || set -x
 
 # The plan's address (its host move, 2026-11-27, plan-62 row d18b3d4a: nothing answers on familiar's 127.0.0.1:7810
 # since): ASK_URL, else the one https line in ~/.config/plan-realm-watch/plan-url that the move writes (its rollback
@@ -274,7 +277,8 @@ URL="${ASK_URL:-$(plan_url_file)}"; URL="${URL:-http://127.0.0.1:7810}"; URL="${
 #        hook's 12 s; seconds. MAX_LOGS bounds the row logs read, newest rows first, and is reported the same way.
 # (left and secs are defined beside BUDGET above: the config and key reads use them first)
 # the key reaches curl on stdin (-H @-), never in argv: /proc/<pid>/cmdline is readable by every process of this uid
-get() { # get <url> <max-ms>; a reply over 1 MiB is refused (the ledger's list is kilobytes)
+get() { # get <url> <max-ms>; a reply over 1 MiB is refused (the ledger's list is kilobytes); runs in $( ), so its set +x stays in it
+  { set +x; } 2>/dev/null
   local m="$2" l; l=$(left); [ "$l" -ge 200 ] || return 28; [ "$m" -le "$l" ] || m="$l"
   printf '%s: %s\n' "$KEYHDR" "$KEY" | curl -fsS -m "$(secs "$m")" --max-filesize 1048576 -H @- -H "X-Ask-Who: $WHO" -H "Accept: application/json" "$1"
 }
