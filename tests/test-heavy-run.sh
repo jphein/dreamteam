@@ -524,7 +524,8 @@ CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" --probe 2> "$T/e17d2"; rc=$?
 # 17d3. --queue is a read, never capped (friction 214a367: inside a session it printed the cap line and the usage text, no queue)
 # Each call is made with lists that say the host running the suite is a gate host and no lane host, where --small and --long are
 # refused (22): the rows must not read them, so they answer the same on every host.
-q17d3() { CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" "$@"; }
+mkdir -p "$T/hn17"; printf '#!/bin/sh\necho host-17\n' > "$T/hn17/hostname"; chmod +x "$T/hn17/hostname"   # a host name of its own, on no list
+q17d3() { PATH="$T/hn17:$PATH" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" "$@"; }
 for qa in "--queue" "--queue --json" "--queue --json --small" "--queue --long"; do
   HEAVY_RUN_HOSTS="$me16f" HEAVY_RUN_LANE_HOSTS="" q17d3 $qa > "$T/o17d3" 2> "$T/e17d3"; rc=$?
   [ $rc -eq 0 ] && ! grep -q 'limited to' "$T/e17d3" && ! grep -q '^usage:' "$T/e17d3" && [ -s "$T/o17d3" ] \
