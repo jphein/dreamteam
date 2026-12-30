@@ -39,7 +39,7 @@ export T="$t" HEAD MSHA SS DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREA
   DREAMTEAM_LEDGER_ROOT="$t/projects" DREAMTEAM_LEDGER_HOST=hostA
 unset ASK_WHO
 L="$t/projects/r/scratch/pr-merge/merged-hostA.tsv"
-run(){ : > "$t/calls"; out=$(GH_PACED_WHO="${WHO-realmwatch}" bash "$M" --gated-sha "$HEAD" --gate-rc 0 --suite "make test" o/r 7 2>&1); rc=$?; }
+run(){ : > "$t/calls"; out=$(GH_PACED_WHO="${WHO-realmwatch}" timeout -k 5 60 bash "$M" --gated-sha "$HEAD" --gate-rc 0 --suite "make test" o/r 7 2>&1); rc=$?; }
 
 # ── the ledger line ──
 mkdir -p "$t/projects/r"
@@ -60,6 +60,38 @@ rm -f "$L"; WHO="" ASK_WHO=plan-chat run
 IFS=$'\t' read -r _ _ _ _ who < "$L"; [ "$who" = plan-chat ] && ok "ASK_WHO names the merger when GH_PACED_WHO is unset" || bad "ask_who [$(cat "$L")]"
 rm -f "$L"; WHO="" run
 [ "$(awk -F'\t' '{print NF}' "$L")" = 5 ] && [ -z "$(cut -f5 "$L")" ] && grep -q "merger unnamed" <<<"$out" && ok "no name: the field is empty and the output says so" || bad "noname [$(cat -A "$L") $out]"
+
+# a name with no plain character at all is never written empty (dt#861 r1 N3): ASK_WHO, else the word unknown
+rm -f "$L"; WHO=$'\u00e9\u00e0\u00fc\u2192' ASK_WHO=plan-chat run
+IFS=$'\t' read -r _ _ _ _ who < "$L"; [ "$who" = plan-chat ] && grep -qF "ledger: $L (plan-chat, the name given had no plain characters)" <<<"$out" \
+  && ok "an all-non-ASCII name falls back to ASK_WHO, and says so" || bad "nonascii-ask [$(cat -A "$L") $out]"
+rm -f "$L"; WHO=$'\u00e9\u00e0\u00fc\u2192' run
+IFS=$'\t' read -r _ _ _ _ who < "$L"; [ "$who" = unknown ] && ok "an all-non-ASCII name with no ASK_WHO is written as unknown" || bad "nonascii-unknown [$(cat -A "$L")]"
+
+# ── the file itself: created 0600; a FIFO, a symlink or a directory there is refused, never waited on or followed ──
+rm -f "$L"; run
+[ "$(stat -c %a "$L")" = 600 ] && ok "a new ledger file is created 0600" || bad "mode [$(stat -c %a "$L")]"
+rm -f "$L"; mkfifo "$L"; s=$SECONDS; run
+[ "$rc" = 0 ] && [ $((SECONDS - s)) -lt 30 ] && [ -p "$L" ] && grep -q "^LEDGER NOT WRITTEN: $L: cannot open it: .* (the merge stands)$" <<<"$out" \
+  && grep -q "^MERGED " <<<"$out" && ok "a FIFO with no reader: refused at once, one line, the merge stands" || bad "fifo [$rc $((SECONDS - s))s $out]"
+exec 7<>"$L"; s=$SECONDS; run; exec 7>&-
+[ "$rc" = 0 ] && [ $((SECONDS - s)) -lt 30 ] && grep -qF "LEDGER NOT WRITTEN: $L: not a regular file, refused (the merge stands)" <<<"$out" \
+  && ok "a FIFO with a reader: refused as not a regular file, nothing written" || bad "fifo-reader [$rc $out]"
+rm -f "$L"; echo "untouched" > "$t/elsewhere"; ln -s "$t/elsewhere" "$L"; run
+[ "$rc" = 0 ] && [ "$(cat "$t/elsewhere")" = untouched ] && grep -q "^LEDGER NOT WRITTEN: $L: cannot open it: " <<<"$out" \
+  && ok "a symlink at the ledger path is not followed: its target is untouched" || bad "symlink [$rc $(cat "$t/elsewhere") $out]"
+rm -f "$L"; mkdir "$L"; run
+[ "$rc" = 0 ] && grep -q "^LEDGER NOT WRITTEN: $L: cannot open it: " <<<"$out" && ok "a directory there: refused, the merge stands" || bad "dir [$rc $out]"
+rmdir "$L"
+
+# ── every other suite that runs pr-merge.sh points the ledger at its own temp dir, never a real ~/Projects tree (N2) ──
+here=$(dirname "$0"); miss=""
+for f in "$here"/test-pr-merge-*.sh "$here"/test-pr-tools.sh "$here"/test-cascade-local-gate.sh; do
+  [ "$(basename "$f")" = test-pr-merge-ledger.sh ] && continue
+  grep -q 'pr-merge' "$f" || continue
+  grep -qE '^export DREAMTEAM_LEDGER_ROOT="\$(t|TMP)/' "$f" || miss+=" $(basename "$f")"
+done
+[ -z "$miss" ] && ok "the other pr-merge suites set a temp ledger root" || bad "unhermetic:$miss"
 
 # ── no tree here, an unwritable tree, a refused merge ──
 rm -rf "$t/projects/r"; run

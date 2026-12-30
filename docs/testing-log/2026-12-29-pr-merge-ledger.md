@@ -34,3 +34,22 @@ and every lane merges as the same GitHub user.
   - no skip for a missing tree: 3 FAIL.
 - None of the suites created `~/Projects/r` (they merge `o/r`).
 - shellcheck was not run: familiar has no shellcheck.
+
+## Round 1 folds (Sen 2026-12-29 23:16, Oracle r1 MERGE-AFTER-NITS at 750880c3, comment 8213286837)
+
+- **N1, a FIFO at the ledger path hung the script after the merge.** The line is now appended by a `python3 -I` step
+  that opens the file `O_WRONLY|O_APPEND|O_CREAT|O_NOFOLLOW|O_NONBLOCK`, mode 0600, and writes only when `fstat` says
+  regular file. A FIFO (with or without a reader), a symlink or a directory there is refused with one
+  `LEDGER NOT WRITTEN: <file>: <why> (the merge stands)` line; nothing waits and nothing is followed.
+- **N2, hermeticity.** The seven other suites that run pr-merge.sh export `DREAMTEAM_LEDGER_ROOT` into their own temp
+  dir, and the ledger suite checks that each one does.
+- **N3, an all-non-ASCII name.** A name that was set but has no plain character falls back to `ASK_WHO`, else the word
+  `unknown`, and the output says the name had no plain characters; an unset name is still written empty and said.
+
+Checked:
+- test-pr-merge-ledger 19/19 at the fold; against the script at 750880c3, 7 rows FAIL (name x2, mode, FIFO rc 124 after
+  60 s, FIFO with a reader, symlink followed, directory); the hermeticity row FAILs on all seven suites before their edit.
+- Mutants on the writer, each one row red: no `O_NOFOLLOW` (symlink), no regular-file check (FIFO with a reader), no
+  `O_NONBLOCK` (FIFO, timed out).
+- The other suites at the fold: base 12, stamp 254, gate-line 53, local-gate 35, filelist-error 6, cascade-local-gate
+  33 ok, pr-tools rc 0; 0 FAIL.
