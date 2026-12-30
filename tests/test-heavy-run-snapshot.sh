@@ -7,7 +7,7 @@
 # is the script's own (5, 18); an interpreter option still applies (bash -e 6, -o errexit 21); a script that reads
 # BASH_SOURCE runs as given and the run says so (7), also over 200 KB (12), but not for a comment (20); a python job runs as
 # given (8); an edit made before the job starts reaches it (9); a --small job is snapshotted too (10); an option it cannot
-# keep (--init-file FILE) runs as given, said (11); env -C DIR runs DIR's script (13); bash -n and -o noexec still check
+# keep (--init-file FILE) runs as given, said (11); env -C DIR runs DIR's script (13), in every spelling (13b); bash -n and -o noexec still check
 # (14); a sourced-or-run script runs its main (15); env -i works and no snapshot variable reaches the job (16, 17); the
 # sweep takes only old s.XXXXXX dirs (19); bash -ec WORD runs WORD and bash -s WORD is not snapshotted (22, 22b); a program script runs as
 # given (23). Rows 12-23 answer the Oracle r1 on dreamteam#855.
@@ -148,6 +148,16 @@ r13a="rc $rc $(cat j13/out13 2>/dev/null)"; rm -f j13/out13
 bash "$S" --wait 5 -- env --chdir=j13 bash job13.sh > j13/log2 2>&1; rc=$?
 r13b="rc $rc $(cat j13/out13 2>/dev/null)"
 [ "$r13a" = "rc 0 INNER" ] && [ "$r13b" = "rc 0 INNER" ] && ok "13: env -C DIR / --chdir=DIR runs DIR's script" || bad "13: -C: $r13a; --chdir=: $r13b"
+
+# 13b (Oracle r2): the other spellings of env's chdir option (a long-option prefix, -C inside a flag cluster) run DIR's script too
+r13c=""
+for f in --chd=j13 --ch=j13 -iCj13 -vCj13 '--chd j13' '-iC j13'; do
+  rm -f j13/out13
+  # shellcheck disable=SC2086  # $f is one or two words on purpose
+  bash "$S" --wait 5 -- env $f bash job13.sh > j13/log3 2>&1; rc=$?
+  r="rc $rc $(cat j13/out13 2>/dev/null)"; [ "$r" = "rc 0 INNER" ] || r13c="$r13c [$f: $r]"
+done
+[ -z "$r13c" ] && ok "13b: env --chd=DIR, --ch=DIR, -iCDIR, -vCDIR, --chd DIR, -iC DIR run DIR's script" || bad "13b:$r13c"
 
 # 14 (Oracle r1 #3): a syntax check still checks (bash -n and bash -o noexec: the syntax error and rc 2)
 mkdir -p j14; printf 'echo ok\nif then\n' > j14/bad.sh
