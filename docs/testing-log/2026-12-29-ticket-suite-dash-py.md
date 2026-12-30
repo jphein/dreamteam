@@ -13,6 +13,9 @@ claude-config hook tests have that name and ran in no gate ticket: `test-hook-la
 - **Mutants**, each on its own copy, 8 of 8 red (control green): no dash in the loop; dash only under hooks/tests; no exit
   shape; the exit shape without its test check; without the star/def/binding part; without the foreign-import part; without
   the unittest-word part; the exit anywhere in the file instead of last.
+- **Review round 1 (nebula):** a ninth mutant survived, and failed open: the FIRST top-level `sys.exit` trusted instead of the
+  last. The eighth mutant and its row only had an exit nested under an `if`. New row `tests/test-exitearly_fail.py` (an early
+  top-level `sys.exit(0)`, then a failing statement): that mutant reads it 0 and is red now, 9 of 9 red, control green.
 - **Real files:** claude-config ad880a46, its three `test-*.py` through the new script with pytest off: 0, 0, 0, exit 0.
 - **Known limit:** a script that swallows its own failures and exits 0 reads 0, as a `test-*.sh` does.
 - **PR:** #852; ordered by Sen 12-29 13:32.

@@ -88,8 +88,11 @@ w tests/test-exitimp_fail.py "${P}from cases_imp import T\nsys.exit(0)\n"
 w tests/test-exitstar_fail.py "${P}from cases_imp import *\nsys.exit(0)\n"
 w tests/test-exitlambda_fail.py 'import sys\ntest_a = lambda: 1/0\nsys.exit(0)\n'
 w tests/test-exitnotlast_fail.py 'import sys\nif 0:\n    sys.exit(0)\ndef check():\n    raise SystemExit(4)\ncheck()\n'
+# an exit at the top level that is NOT the last statement: its own run stops there and reads 0, and what follows never runs
+# (nebula's round 1 on #852: trusting the first top-level exit instead of the last left every row green)
+w tests/test-exitearly_fail.py 'import sys\nsys.exit(0)\nassert False\n'
 DASH_PYTEST_RED="hooks/tests/test-dashfn_fail.py tests/test-exitfn_fail.py tests/test-exitut_fail.py tests/test-exitimp_fail.py
-  tests/test-exitstar_fail.py tests/test-exitlambda_fail.py tests/test-exitnotlast_fail.py"
+  tests/test-exitstar_fail.py tests/test-exitlambda_fail.py tests/test-exitnotlast_fail.py tests/test-exitearly_fail.py"
 R2_PROBES="tests/test_impfunc_fail.py tests/test_impcase_fail.py tests/test_impsub_fail.py tests/test_typecase_fail.py
   tests/test_setattr_fail.py tests/test_assignmade_fail.py tests/test_lambda_fail.py tests/test_runtest_fail.py
   tests/test_afterguard_fail.py tests/test_gimpfunc_fail.py tests/test_gassign_fail.py tests/test_gfactory_fail.py
