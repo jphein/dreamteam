@@ -397,7 +397,8 @@ is "the script the unit names exists in this repo" "$([ -f "$ROOT/scripts/hearth
 # else mise on PATH, else <home>/.local/bin/mise (each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on
 # PATH whose `version` prints 8.30.1; else none, with the reason. Stubs only, on a PATH and a home made here.
 G="$T/gl"; mkdir -p "$G/pm" "$G/pg" "$G/pbad" "$G/empty" "$G/home/.local/bin" "$G/nohome"
-printf '#!/bin/bash\nwhile read -r _; do :; done\nprintf "%%s\\n" "$*" >> "%s/mise.calls"\necho "[]"\n' "$G" > "$G/pm/mise"
+# (the stub mise reports what it reads as the fast stand-in does: a "[]" that did not look is a failed pass, Flow 19258d70)
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/mise.calls"\nexec "%s"\n' "$G" "$GL_FAST" > "$G/pm/mise"
 cp "$G/pm/mise" "$G/home/.local/bin/mise"
 printf '#!/bin/bash\n[ "$1" = version ] && { echo v8.30.1; exit 0; }\nexit 9\n' > "$G/pg/gitleaks"
 printf '#!/bin/bash\n[ "$1" = version ] && { echo "version is set by build process"; exit 0; }\nexit 9\n' > "$G/pbad/gitleaks"

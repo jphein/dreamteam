@@ -31,9 +31,11 @@ HEARTH_MAILDIR, HEARTH_CACHE (heavy-run lock dir), HEARTH_PROC, HEARTH_RAVEN (a 
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
+import string
 import subprocess
 import sys
 import datetime as dt
@@ -183,11 +185,23 @@ def last_mail(name):
     return None
 
 
+def canary_secret():
+    """A secret in gitleaks' github-pat shape, fresh per pass: built here, never a literal (a literal would be the same
+    every run, and a scanner of this file would report it)."""
+    abc = string.ascii_letters + string.digits
+    return "ghp" + "_" + "".join(secrets.choice(abc) for _ in range(36))
+
+
 def redact(texts):
-    """[str] -> ([str or None], count, error). gitleaks over all of them at once; None = dropped (not judged)."""
+    """[str] -> ([str or None], count, error). gitleaks over all of them at once; None = dropped (not judged).
+    A pass is clean only when it is seen to work on this input (Flow 19258d70): a canary line holding a secret made
+    fresh for this run goes last, and a report that does not name it there is a pass that did not look (a wrong binary,
+    a wrapper that prints "[]"): every line is dropped. The canary is judged and then forgotten: it is never returned."""
     if not texts:
         return [], 0, None
     clean = [t.replace("\n", " ") for t in texts]
+    canary = canary_secret()
+    canary_at = len(clean) + 1     # gitleaks numbers stdin lines from 1
     gl, why = gitleaks_cmd()
     if gl is None:
         return [None] * len(texts), 0, f"redaction pass failed (no gitleaks {GITLEAKS_VERSION}: {why}); lines dropped"
@@ -195,7 +209,8 @@ def redact(texts):
         "stdin", "--no-banner", "--log-level", "error", "--report-format", "json", "--report-path", "/dev/stdout",
         "--exit-code", "0"]
     try:
-        rc, out, err = run(cmd, timeout=20, data=("\n".join(clean) + "\n").encode("utf-8", "surrogateescape"))
+        rc, out, err = run(cmd, timeout=20, data=("\n".join(clean + [f"hearth-canary GH_TOKEN={canary}"]) + "\n").encode(
+            "utf-8", "surrogateescape"))
         if rc != 0:
             raise RuntimeError(f"gitleaks exit {rc}")
         if not out.strip():     # gitleaks prints "[]" for no findings: no output is a pass that did not report
@@ -205,9 +220,17 @@ def redact(texts):
             raise ValueError("report is not a list")
     except Exception as e:
         return [None] * len(texts), 0, f"redaction pass failed ({type(e).__name__}: {str(e)[:120]}); lines dropped"
+    seen, rest = False, []
+    for f in findings:
+        if not isinstance(f, dict):
+            return [None] * len(texts), 0, "redaction report holds a finding that is not an object; lines dropped"
+        if f.get("StartLine") == canary_at:
+            seen = seen or any(isinstance(f.get(k), str) and canary in f[k] for k in ("Secret", "Match"))
+        else:
+            rest.append(f)
     n = 0
     read = list(clean)     # each finding is judged against the lines as read, not as an earlier finding redacted them
-    for f in findings:
+    for f in rest:
         secrets = {s for s in (f.get("Secret"), f.get("Match")) if isinstance(s, str) and s}
         start, end = int(f.get("StartLine", 0)), int(f.get("EndLine", f.get("StartLine", 0)))
         if not secrets or start < 1:
@@ -220,6 +243,9 @@ def redact(texts):
                 if s in clean[i]:
                     n += clean[i].count(s)
                     clean[i] = clean[i].replace(s, REDACTED)
+    if not seen:
+        return [None] * len(texts), 0, ("redaction pass failed (its report does not name the canary: the pass did not look);"
+                                        " lines dropped")
     return clean, n, None
 
 
