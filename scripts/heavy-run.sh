@@ -340,6 +340,7 @@ WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never fr
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 NEXT=""; NEXTSET=0; REASON=""; REASONSET=0; LEADCHK=""   # --next (THE LEAD'S NEXT MARK)
+CALLER=${HEAVY_RUN_CALLER:-}; unset HEAVY_RUN_CALLER   # --host sets it on the far side (THE CALLER); a job or a unit never sees it
 SHARD=""; SHARDSET=0; SHW=""; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -838,6 +839,8 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
+  # who holds the far run: this ssh (THE CALLER). In the environment, since an older copy would refuse an option
+  islocal "$pick" || run="$run && export HEAVY_RUN_CALLER=ssh"
   # the hold cap and the admission limits set here go with the run (friction 2026-12-25 04:26); ssh carries no
   # environment, so without this the far side applied its own defaults. Each was checked above (a bad one is 22).
   for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do
@@ -849,7 +852,8 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
-  exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
+  # the sign of life the far side listens for; 60 unanswered ones (30 min), so a host that sleeps a while keeps its run
+  exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=30 -o ServerAliveCountMax=60 "$pick" "$run"
 fi
 # The free-space preflight (see FREE-SPACE PREFLIGHT in the header): this host, before any ticket or slot.
 HR_ROOT=$(cd "$(dirname "$(readlink -f -- "$0")")/.." 2>/dev/null && pwd)
@@ -1404,6 +1408,51 @@ jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never
   return 0
 }
 
+# THE CALLER (Flow ed636f91). sshd does not signal a command without a terminal when its client goes away: the waiter stayed in
+# this host's queue and ran a stale head later (twice by 2026-12-25). So a run that an ssh caller holds ends with it, queued or
+# running. Held: started by --host on another host (HEAVY_RUN_CALLER=ssh; the caller is our parent, sshd's process for that
+# connection), or --attached typed over ssh (the nearest sshd above us; not under nohup, which asks to outlive it). A tmux
+# pane, a unit (--detach) and a run without --attached are held by nobody. Gone is one of two things:
+#   * that process has ended: the client was stopped or killed, or the network said so;
+#   * for --host, whose ssh sends a sign of life every 30 s: the connection has brought neither data nor an acknowledgement for
+#     HEAVY_RUN_CALLER_SILENT s (900; 0 turns this off): the caller's host sleeps or has no power, which sshd does not notice.
+#     A connection that `ss` cannot show ends nothing.
+# One background shell looks every HEAVY_RUN_CALLER_POLL s (5) and sends this run ONE TERM, so the traps below do the rest.
+# A waiter is written to the job record as exit=143, its CMD not run. The shell ends by itself within a look of this run.
+CPID=""; CBEAT=0
+if [ "$CALLER" = ssh ]; then CPID=$PPID; CBEAT=${HEAVY_RUN_CALLER_SILENT:-900}; [[ "$CBEAT" =~ ^[0-9]{1,6}$ ]] || CBEAT=900; CBEAT=$((10#$CBEAT))
+elif [ "$ATTACHED" = 1 ] && [ -n "${SSH_CONNECTION:-}" ] \
+  && ! { [[ "$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$$/status")" =~ ([0-9a-f])$ ]] && [ $((16#${BASH_REMATCH[1]} & 1)) = 1 ]; }; then
+  p=$PPID
+  for ((k = 0; k < 40 && p > 1; k++)); do
+    case $(cat "/proc/$p/comm" 2>/dev/null) in sshd*) CPID=$p; break ;; esac
+    p=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] || break
+  done
+fi
+caller_silent() {   # 0: the caller's connection has been silent for the limit
+  local cip cport sip sport out r a
+  [ "$CBEAT" != 0 ] && read -r cip cport sip sport <<< "${SSH_CONNECTION:-}" && [ -n "$sport" ] || return 1
+  out=$(timeout -k 2 10 ss -tniH state established "sport = :$sport and dst = $cip and dport = :$cport" 2>/dev/null) || return 1
+  [[ "$out" =~ lastrcv:([0-9]{1,15}) ]] || return 1; r=${BASH_REMATCH[1]}   # ms; ss leaves out a 0
+  [[ "$out" =~ lastack:([0-9]{1,15}) ]] || return 1; a=${BASH_REMATCH[1]}
+  [ "$r" -ge $((CBEAT * 1000)) ] && [ "$a" -ge $((CBEAT * 1000)) ]
+}
+if [ -n "$CPID" ]; then
+  CPOLL=${HEAVY_RUN_CALLER_POLL:-5}; [[ "$CPOLL" =~ ^[1-9][0-9]?$ ]] || CPOLL=5
+  cst=$(pstart "$CPID") && case $(cat "/proc/$CPID/comm" 2>/dev/null) in systemd|init) false ;; esac \
+    || { echo "heavy-run: the ssh caller is already gone; CMD not run" >&2; jobrec 143 0 0 "$@"; exit 143; }   # (we were adopted)
+  mst=$(pstart $$)
+  ( exec < /dev/null > /dev/null 2>&1   # it holds no lock and no end of the caller's pipes: every descriptor above 2 is closed
+    for fd in "/proc/$BASHPID/fd/"*; do fd=${fd##*/}; [[ "$fd" =~ ^[0-9]+$ ]] && [ "$fd" -gt 2 ] && [ "$fd" != 255 ] && exec {fd}>&-; done
+    while alive $$ "$mst"; do
+      if ! alive "$CPID" "$cst" || caller_silent; then
+        [ ! -e "$QDIR/$ME" ] || jobrec 143 $((SECONDS - t_in)) 0 "$@"
+        kill -TERM $$; exit 0
+      fi
+      sleep "$CPOLL"
+    done ) &
+fi
+
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
 # The deadline in microseconds (xreview r3 of 571, finding 1): integer SECONDS rounds, so a check "before the deadline"
 # could pass most of a second after it. EPOCHREALTIME (bash 5; its decimal mark follows the locale, so only its digits
@@ -1702,6 +1751,10 @@ else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; f
 # The hold cap: timeout runs the job in its own process group and ends all of it at the cap (see the header).
 [ "$HOLDMAX" = 0 ] || JOB=(timeout -k 30 "$HOLDMAX" "${JOB[@]}")
 [ "$SCAP" = 0 ] || JOB=(timeout -k 30 "$SCAP" "${JOB[@]}")   # a small job's cap (HOLDMAX is 0 for it)
+# A long job has no cap, so no process group of its own, and a TERM would reach only its first process: one that a caller holds
+# gets a group from a limit it never meets (0 would do, but uutils' timeout then never sends the KILL). 10 s to the KILL:
+# lane-tmp-run.sh gives its job 5.
+[ -z "$CPID" ] || [ "$HOLDMAX$SCAP" != 00 ] || JOB=(timeout -k 10 999999 "${JOB[@]}")
 # The admission lock (fd $AFD) stays held from the reading to the launch; the job never gets it. Right after the launch the
 # settle record is written again, so the window runs from the job's own first process, however slow the launch was
 # (see THE SETTLE RECORD in the header), and only then does the lock leave this wrapper.

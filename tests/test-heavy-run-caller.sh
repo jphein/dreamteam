@@ -60,12 +60,18 @@ g_there() {   # the caller is there: nothing changes
   world there; o=$(bash "$S" --host ha -- bash -c 'sleep 3.5; echo "out:${HEAVY_RUN_CALLER-unset}"; exit 7' 2> "$W/err"); rc=$?
   is "a caller that stays gets its job's status and output; the job does not see the marker" "$rc $o" "7 out:unset"
   grep -q 'ServerAliveInterval=30' "$SSHLOG" && ok "the caller's ssh sends a sign of life" || bad "the caller's ssh sends a sign of life"
-  sleep 1.6; is "nothing of the run is left" "$(pgrep -fc "[h]eavy-run.sh.*$W/")" 0
+}
+g_left() {   # the connection outlives the run (a script or a shell on the far side): nothing of the run is left behind
+  world left; "$T/bin/ssh" ha "bash $S --attached -- bash -c 'sleep 2' $W/job; echo over > $W/over; sleep 60" > /dev/null 2>&1 & c=$!
+  until_ '[ -n "$(pgrep -f "[h]eavy-run.sh --attached.*$W/job")" ]' && until_ '[ -e "$W/over" ]' && ok "(control: the check sees the run)" || bad "(control: the check sees the run)"
+  until_ '[ -z "$(pgrep -f "^bash [^ ]*heavy-run.sh --attached.*$W/job")" ]' 40
+  is "its look at the caller ends with it" "$(pgrep -f "^bash [^ ]*heavy-run.sh --attached.*$W/job" | wc -l)" 0
 }
 g_early() {   # the caller went away before the far run began
   world early
   bash -c '( sleep 0.6; exec env HEAVY_RUN_CALLER=ssh SSH_CONNECTION="192.0.2.7 50022 192.0.2.9 22" bash "$0" -- touch "$1/ran" ) & sleep 0.2' "$S" "$W" > /dev/null 2>&1
-  sleep 3.5; [ ! -e "$W/ran" ] && ok "a caller gone before the start: CMD never runs" || bad "a caller gone before the start: CMD ran"
+  until_ '[ -s "$W/.local/state/heavy-run/jobs.log" ]' 200   # the run's own record: however it ended, it has ended
+  is "a caller gone before the start: CMD never runs" "$(grep -oE 'exit=[0-9]+' "$W/.local/state/heavy-run/jobs.log" 2>/dev/null) $(ls "$W/ran" 2>/dev/null)" "exit=143 "
 }
 silent() {   # silent <name> <what ss prints> <seconds>: "ended" or "runs" after a few looks
   world "$1"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$HOME/ss.args"\n%s\n' "$2" > "$W/.local/bin/ss"; chmod +x "$W/.local/bin/ss"
@@ -89,7 +95,7 @@ g_local() {   # --attached with no ssh above it: SSH_CONNECTION alone (a tmux se
   until_ '[ "$(wc -l < "$W/job.pid" 2>/dev/null)" = 2 ]'; sleep 3; is "SSH_CONNECTION with no sshd above it is no caller" "$(up "$W/job")" upup
 }
 g_long() { hand long "--long --attached"; is "a long job, which has no cap and so no group of its own: its child ends too" "$st" ended; }
-n=0; for g in ${ONLY:-queue run there early silent acks noss off hand plain nohup local long}; do n=$((n + 1)); ( "g_$g" > "$T/$g.res" 2>&1 ) & done; wait
+n=0; for g in ${ONLY:-queue run there left early silent acks noss off hand plain nohup local long}; do n=$((n + 1)); ( "g_$g" > "$T/$g.res" 2>&1 ) & done; wait
 cat "$T"/*.res | grep -E '^(PASS|FAIL): '
 p=$(cat "$T"/*.res | grep -c '^PASS: '); f=$(cat "$T"/*.res | grep -c '^FAIL: ')
 echo "heavy-run caller: $p passed, $f failed"
