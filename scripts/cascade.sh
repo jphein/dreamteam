@@ -99,6 +99,7 @@
 #      PR without its local-gate line; or the line's --suite-sha
 #      is not the PR's head)
 #   3  stopped: a PR is not green, its merge was rejected, or it merged but --delete-branch had to keep its branch
+#   6  --json and no working jq (nothing was read or merged)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"

@@ -24,6 +24,7 @@
 #   3  cannot read the PR or its check runs (auth, network, rate limit, no such PR)
 #   4  no check runs at all on the head sha (expected for a repo with no CI —
 #      e.g. palace-daemon has no .github/; gate on the local suite + review instead)
+#   6  --json and no working jq (nothing was read)
 #
 # --json (dreamteam#199): ONE object on stdout when the script exits, and every human line goes to stderr (once):
 #   {"tool":"pr-gate","ok","verdict":"green|not_green|usage|unreadable|no_checks|error|unknown","reason","exit_code","repo","pr","sha",
