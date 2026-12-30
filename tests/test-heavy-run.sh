@@ -988,6 +988,48 @@ case "$t" in "$HOME/.cache/hr/"??????) ok "lane-tmp: a --small job's TMPDIR is ~
 sed -n 1p "$T/priolt" 2>/dev/null | grep -q '^ionice -c3 nice -n 15 -- bash -c ' \
   && ok "lane-tmp: a --small job is still CMD under ionice -c3 nice -n 15" || bad "lane-tmp --small priority: [$(tr '\n' ' ' < "$T/priolt" 2>/dev/null)]"
 
+# 18m. a mutant-ok gate host (HEAVY_RUN_MUTANT_HOSTS, a HOST LIST, default empty; Flow 654c8f86): a heavy perturb or
+# mutant job aimed at a gate host on that list runs there, through the same lock and queue as any heavy job; every other
+# gate host keeps the bar (22), and so does --host auto (it may pick an unflagged one); a bad entry is 22; the list goes
+# with a --host run (ssh carries no environment). Host names are the stub's.
+rm -f t18h/ran-p
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" bash "$S" --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18m1"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "18m: a heavy perturb job on a mutant-ok gate host runs" || bad "18m flagged: rc $rc $(cat "$T/e18m1")"
+rm -f t18h/ran-p
+hn gm HEAVY_RUN_HOSTS="go gm.example.lan" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="go;GM.example.lan." bash "$S" --wait 20 -- bash t18h/job-m.sh 2> "$T/e18m2"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "18m: by its gate identity (case, domain, root dot, a ; list), a job script that runs a perturb" || bad "18m identity: rc $rc $(cat "$T/e18m2")"
+rm -f t18h/ran-p
+for c in "go|--wait 5 --" "gm|--host go --wait 5 --" "gm|--host auto --wait 5 --"; do
+  IFS='|' read -r me w <<< "$c"
+  # shellcheck disable=SC2086
+  hn "$me" HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" bash "$S" $w bash t18h/perturb-y.sh 2> "$T/e18m3"; rc=$?
+  [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'never runs on a gate host' "$T/e18m3" \
+    && ok "18m: an unflagged target beside a mutant-ok host (on $me, $w): still barred (22)" || bad "18m unflagged [$me $w]: rc $rc $(cat "$T/e18m3")"
+done
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m4"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && ok "18m: no list (the default): every gate host keeps the bar" || bad "18m default: rc $rc $(cat "$T/e18m4")"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm,bad/name" bash "$S" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m5"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'HEAVY_RUN_MUTANT_HOSTS holds an entry that is not a host name: bad/name' "$T/e18m5" \
+  && ok "18m: a bad entry in the mutant list: 22, said, CMD not run" || bad "18m bad entry: rc $rc $(cat "$T/e18m5")"
+# the same queue: with the heavy lock held, a mutant job there waits its turn (--wait 0: 75), never ahead of it
+flock "$L" sleep 3 & BG=$!; waitfor "! flock -n '$L' true"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" bash "$S" --wait 0 -- bash t18h/perturb-y.sh 2> "$T/e18m6"; rc=$?
+[ $rc -eq 75 ] && [ ! -e t18h/ran-p ] && ok "18m: the heavy lock held: a mutant job on a mutant-ok host is 75 at --wait 0, not run ahead" || bad "18m queue: rc $rc $(cat "$T/e18m6")"
+wait $BG 2>/dev/null; BG=""   # never kill flock(1) here: its sleep child would keep the heavy lock
+# the list goes with a --host run: the far side (this stub ssh drops the list, as ssh carries no environment) reads it again
+cat > "$T/ssh18m" <<'EOF'
+#!/usr/bin/env bash
+while [ "${1:-}" = -o ]; do shift 2; done
+h=$1; shift
+echo "$h" >> "$STUB_LOG"
+mkdir -p "$STUB_HOSTS/$h"
+exec env -u HEAVY_RUN_MUTANT_HOSTS -u HEAVY_RUN_LOCK -u CLAUDECODE STUB_HOSTNAME="$h" HOME="$STUB_HOSTS/$h" bash -c "$*"
+EOF
+chmod +x "$T/ssh18m"; : > "$T/sshlog18m"
+hn lo HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" HEAVY_RUN_SSH="$T/ssh18m" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog18m" \
+  bash "$S" --host gm --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18m7"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && [ "$(cat "$T/sshlog18m")" = gm ] && ok "18m: --host to a mutant-ok host: the list goes with the run, it runs there" || bad "18m ssh: rc $rc ssh [$(cat "$T/sshlog18m")] $(cat "$T/e18m7")"
+rm -f t18h/ran-p
 # 19. --long (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s job held familiar's small slot 2.5 h): --small's twin on its
 # own lock (HEAVY_RUN_LONG_LOCK, default ~/.cache/heavy-long.lock), never the small slot; and the 15-min rule: a small job
 # past HEAVY_RUN_SMALL_WARN is warned once in its log and its holder line says long-after=HH:MM; it runs on.
