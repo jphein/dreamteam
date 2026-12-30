@@ -405,5 +405,74 @@ is "--tasks: one lone rule and no input box is no frame (a status-looking line u
 is "--tasks: the kind is normalised to lower case (a capitalised status word)" "$(tasksw "$(TFRAME ' · 3 Shells · ↓ to manage')")" "3 shells"
 is "--tasks: the other modes are unchanged (state of the same pane)" "$(state "$(TFRAME ' · 3 shells · ↓ to manage')")" "empty"
 printf '%s' "x" | python3 -I "$PP" --nope >/dev/null 2>&1; is "an unknown mode is still a usage error (22)" "$?" "22"
+# --- friction 2026-12-27 05:35: `empty` is a promise that an Enter there submits nothing. Every line between the box's
+# rules must be blank, and only the footer (each line indented, as Claude Code draws it) may follow the box ---
+FOOT="  Fable 5.2 · max
+  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+NB2=$'\u00a0'
+LATE="──── @lane ──
+❯${NB2}
+  the draft starts on its second line
+────
+$FOOT"
+is "row A: a draft whose first line is blank is typed, never empty" "$(state "$LATE")" "typed"
+is "row A: and its text is what is typed" "$(typed "$LATE")" "the draft starts on its second line"
+LATE3="──── @lane ──
+❯
+
+  third line
+
+  fifth line
+────
+$FOOT"
+is "row A: two blank lines first: typed" "$(state "$LATE3")" "typed"
+is "row A: every written line is in the text" "$(typed "$LATE3")" "third line fifth line"
+is "row A: a bordered box, blank first line: typed" "$(state "╭──────╮
+│ ❯    │
+│   hi │
+╰──────╯
+$FOOT")" "typed"
+ABOVE="──── @lane ──
+❯ a prompt sign typed on a later line
+❯
+────
+$FOOT"
+is "row A: text above a bare prompt line in the box: typed, never empty" "$(state "$ABOVE")" "typed"
+is "row A: only a faint line under a blank first line is a suggestion, never empty" "$(state "──── @lane ──
+❯
+  ${E}[2mpredicted words${E}[0m
+────
+$FOOT")" "ghost"
+BLANKS="──── @lane ──
+❯${NB2}
+  ${NB2}
+
+────
+$FOOT"
+is "row A control: a box of blank lines is empty" "$(state "$BLANKS")" "empty"
+EMPTYBOX="──── @lane ──
+❯${NB2}
+────
+$FOOT"
+is "row B control: an empty box and its footer: empty" "$(state "$EMPTYBOX")" "empty"
+is "row B control: blank lines after the footer: empty" "$(state "$EMPTYBOX
+
+
+")" "empty"
+is "row B control: no footer at all: empty" "$(state "$(boxed "❯")")" "empty"
+is "row B: a [Y/n] line under an old empty box: no input box" "$(state "$EMPTYBOX
+Do you want to continue? [Y/n]")" "none"
+is "row B: a password prompt under it: no input box" "$(state "$EMPTYBOX
+
+[sudo] password for someone:")" "none"
+is "row B: a shell prompt under it: no input box" "$(state "$EMPTYBOX
+someone@host:~\$")" "none"
+is "row B: a prompt right under the box, no footer: no input box" "$(state "$(boxed "❯")
+Overwrite? (y/n)")" "none"
+is "row B: one space of indent is not the footer either" "$(state "$EMPTYBOX
+ Proceed? [y/N]")" "none"
+is "row B: typed text above another program's prompt stays typed (never hidden)" "$(state "$(boxed "❯ my words")
+[Y/n]")" "typed"
+
 echo "pane-plain: $pass passed, $fail failed"
 [ "$fail" = 0 ]
