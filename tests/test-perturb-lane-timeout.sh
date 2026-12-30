@@ -11,6 +11,7 @@
 #
 # Run standalone:  bash tests/test-perturb-lane-timeout.sh
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lane-timeout.XXXXXX")" || exit 2; trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
