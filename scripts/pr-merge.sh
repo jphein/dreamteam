@@ -75,12 +75,13 @@
 #    "pr","title","sha","base","branch","method","dry_run","stamp":"found|missing","gate":"passed|skipped|refused",
 #    "gate_exit","new_base_sha","branch_deleted"}   (a value not reached yet is null; reason names the refusal, e.g.
 #   pr_unreadable, head_unreadable, file_list_unreadable, comments_unreadable, head_moved, no_stamp, stamp_gone,
-#   gate_refused, merge_rejected, merge_result_unknown, interrupted_during_merge, signal:TERM|HUP|INT). The exit code is the same as without it. --json needs a working jq: without one the
-#   script exits 5 before any API call, so nothing is merged.
+#   suite_line_missing, suite_line_other_head, suite_none_refused, wrong_base, stale_count, retargeted, mergeable_unknown,
+#   not_mergeable, branch_kept (merged, exit 5), gate_refused, merge_rejected, merge_result_unknown, interrupted_during_merge, signal:TERM|HUP|INT). The exit code is the same as without it. --json needs a working jq: without one the
+#   script exits 6 before any API call, so nothing is merged.
 #   WITHOUT --json NOTHING CHANGES: every lane's merge runs through this script, and tests/test-pr-json.sh runs main's
 #   copy and this one through the same scenarios and compares stdout, stderr, the exit code and every API call.
 #   "stamp" is null when the comments could not be read (unknown, not missing).
-#   Without jq (exit 5) or when the object cannot be built, a fallback object still carries every key: "outcome":"error",
+#   Without jq (exit 6) or when the object cannot be built, a fallback object still carries every key: "outcome":"error",
 #   "reason":"no_jq" or "json_build_failed", the exit code, the rest null. Text fields read through @tsv (names,
 #   titles, branches) are decoded (\t \n \r \\), so they are the real text; the human lines keep the escaped form.
 #   The object is written by an EXIT trap: a kill no shell can catch (SIGKILL, the OOM killer) prints no object, so a
@@ -97,7 +98,8 @@
 #   merged that is missing or a string) gives outcome "unknown", merged null, reason "merge_result_unknown", ok false.
 #   The exit code and the human lines stay main's (a 202 or a string "true" still exits 0 as main does).
 #   A signal while the object is being built is recorded (the first one wins), never an exit inside the EXIT trap: the
-#   object is built again with it, printed, and the script exits 128+n. From the last look at that record to the exit,
+#   object is built again with it, printed, and the script exits 128+n. After a signal during the run itself every
+#   later one is ignored. From the last look at that record to the exit,
 #   TERM/HUP/INT are ignored (the publication boundary): one arriving then changes nothing. A closed stdout or SIGPIPE: no object can be delivered (no object
 #   means unknown, as after SIGKILL).
 #
@@ -125,7 +127,7 @@ skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is 
 done
 # shellcheck disable=SC2329  # invoked by the EXIT trap set below, under --json
 # every key of the object, all null but the outcome, the reason and the exit code: when jq is missing (reason no_jq,
-# exit 5) or cannot build the object (json_build_failed; ok and exit_code are still the script's own)
+# exit 6) or cannot build the object (json_build_failed; ok and exit_code are still the script's own)
 merge_fallback() {
   local ok=false; [ "$1" = 0 ] && ok=true
   printf '{"tool":"pr-merge","ok":%s,"outcome":"error","reason":"%s","exit_code":%d,"repo":null,"pr":null,"title":null,"sha":null,"base":null,"branch":null,"method":null,"dry_run":null,"stamp":null,"gate":null,"gate_exit":null,"new_base_sha":null,"branch_deleted":null,"merged":null}\n' "$ok" "$2" "$1"
@@ -162,19 +164,27 @@ merge_json() {   # the EXIT trap under --json: one object on the saved stdout (f
   # the exit (children inherit that, so a signal to the whole group cannot kill the rebuild's jq either). A signal
   # recorded before the boundary (and none before the emitter) rebuilds the object with it and exits 128+n; one after
   # it is ignored by design: the object then printed is the one the run's state gave at the boundary.
-  SIG2=""; trap '[ -n "$SIG2" ] || SIG2=TERM' TERM; trap '[ -n "$SIG2" ] || SIG2=HUP' HUP; trap '[ -n "$SIG2" ] || SIG2=INT' INT
+  # With a signal recorded before the emitter (json_sig) all three are ignored already and stay so.
+  SIG2=""
+  if [ -z "$SIG" ]; then trap '[ -n "$SIG2" ] || SIG2=TERM' TERM; trap '[ -n "$SIG2" ] || SIG2=HUP' HUP; trap '[ -n "$SIG2" ] || SIG2=INT' INT; fi
   obj=$(merge_obj "$rc")
   trap '' TERM HUP INT
   if [ -n "$SIG2" ] && [ -z "$SIG" ]; then SIG=$SIG2; case "$SIG2" in TERM) rc=143 ;; HUP) rc=129 ;; *) rc=130 ;; esac; obj=$(merge_obj "$rc"); fi
   printf '%s\n' "$obj" >&3
   exit "$rc"
 }
+json_sig() {   # <name> <128+n>: TERM, HUP or INT under --json, until the emitter records them itself
+  # The emitter is called here, not left to the EXIT trap: bash never starts that trap a second time, so an exit from a
+  # signal that lands as it begins would print nothing.
+  trap '' TERM HUP INT; trap - EXIT
+  SIG=$1; merge_json "$2"
+}
 if [ "$JSON" = 1 ]; then
   jq -n 1 >/dev/null 2>&1 || { echo "pr-merge: --json needs a working jq; nothing was read or merged" >&2; merge_fallback 6 no_jq; exit 6; }
   exec 3>&1 1>&2; trap 'merge_json $?' EXIT
   # TERM, HUP, INT (xreview r2): bash can run the EXIT trap with the LAST command's status, so an interrupted run could
-  # report success. Record the signal and exit 128+n: the one emitter sees a failing status and names the signal.
-  for s in TERM:15 HUP:1 INT:2; do trap "SIG=${s%:*}; trap '' TERM HUP INT; exit $((128 + ${s#*:}))" "${s%:*}"; done
+  # report success. json_sig records the signal and calls the one emitter with 128+n.
+  for s in TERM:143 HUP:129 INT:130; do trap "json_sig ${s%:*} ${s#*:}" "${s%:*}"; done
 fi
 while [ $# -gt 0 ]; do
   case "$1" in

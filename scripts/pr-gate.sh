@@ -29,9 +29,9 @@
 #   {"tool":"pr-gate","ok","verdict":"green|not_green|usage|unreadable|no_checks|error|unknown","reason","exit_code","repo","pr","sha",
 #    "draft","state","counted","bad","ignored","ignored_names":[…],"failing":[{"name","conclusion","status"}],"message"}
 #   (a value not reached yet is null). The exit code is the same as without it. --json needs a working jq: without
-#   one the script exits 5 before reading anything. Without --json nothing changes (tests/test-pr-json.sh compares
+#   one the script exits 6 before reading anything. Without --json nothing changes (tests/test-pr-json.sh compares
 #   the output, the exit code and the API calls with main's script). "reason" is null but in the fallback below and after a signal.
-#   Without jq (exit 5) or when the object cannot be built, a fallback object still carries every key: "verdict":"error",
+#   Without jq (exit 6) or when the object cannot be built, a fallback object still carries every key: "verdict":"error",
 #   "reason":"no_jq" or "json_build_failed", the exit code, the rest null. Text fields read through @tsv (names,
 #   titles, branches) are decoded (\t \n \r \\), so they are the real text; the human lines keep the escaped form.
 #   The object is written by an EXIT trap: a kill no shell can catch (SIGKILL, the OOM killer) prints no object, so a
@@ -42,7 +42,8 @@
 #   Invalid UTF-8 in a name or a title cannot be kept in a JSON string: jq normalises it to U+FFFD.
 #   A signal: verdict "unknown" (the checks were not all judged).
 #   A signal while the object is being built is recorded (the first one wins), never an exit inside the EXIT trap: the
-#   object is built again with it, printed, and the script exits 128+n. From the last look at that record to the exit,
+#   object is built again with it, printed, and the script exits 128+n. After a signal during the run itself every
+#   later one is ignored. From the last look at that record to the exit,
 #   TERM/HUP/INT are ignored (the publication boundary): one arriving then changes nothing. A closed stdout or SIGPIPE: no object can be delivered (no object
 #   means unknown, as after SIGKILL).
 #
@@ -62,7 +63,7 @@ JSON=0; MSG=""; IGN=(); FAILING=""; args=(); SIG=""
 for a in "$@"; do if [ "$a" = --json ]; then JSON=1; else args+=("$a"); fi; done
 set -- ${args[@]+"${args[@]}"}
 # every key of the object, all null but the verdict, the reason and the exit code: when jq is missing (reason no_jq,
-# exit 5) or cannot build the object (json_build_failed; ok and exit_code are still the script's own)
+# exit 6) or cannot build the object (json_build_failed; ok and exit_code are still the script's own)
 gate_fallback() {
   local ok=false; [ "$1" = 0 ] && ok=true
   printf '{"tool":"pr-gate","ok":%s,"verdict":"error","reason":"%s","exit_code":%d,"repo":null,"pr":null,"sha":null,"draft":null,"state":null,"counted":null,"bad":null,"ignored":null,"ignored_names":null,"failing":null,"message":null}\n' "$ok" "$2" "$1"
@@ -91,19 +92,27 @@ gate_json() {   # the EXIT trap under --json: one object on the saved stdout (fd
   # the exit (children inherit that, so a signal to the whole group cannot kill the rebuild's jq either). A signal
   # recorded before the boundary (and none before the emitter) rebuilds the object with it and exits 128+n; one after
   # it is ignored by design: the object then printed is the one the run's state gave at the boundary.
-  SIG2=""; trap '[ -n "$SIG2" ] || SIG2=TERM' TERM; trap '[ -n "$SIG2" ] || SIG2=HUP' HUP; trap '[ -n "$SIG2" ] || SIG2=INT' INT
+  # With a signal recorded before the emitter (json_sig) all three are ignored already and stay so.
+  SIG2=""
+  if [ -z "$SIG" ]; then trap '[ -n "$SIG2" ] || SIG2=TERM' TERM; trap '[ -n "$SIG2" ] || SIG2=HUP' HUP; trap '[ -n "$SIG2" ] || SIG2=INT' INT; fi
   obj=$(gate_obj "$rc")
   trap '' TERM HUP INT
   if [ -n "$SIG2" ] && [ -z "$SIG" ]; then SIG=$SIG2; case "$SIG2" in TERM) rc=143 ;; HUP) rc=129 ;; *) rc=130 ;; esac; obj=$(gate_obj "$rc"); fi
   printf '%s\n' "$obj" >&3
   exit "$rc"
 }
+json_sig() {   # <name> <128+n>: TERM, HUP or INT under --json, until the emitter records them itself
+  # The emitter is called here, not left to the EXIT trap: bash never starts that trap a second time, so an exit from a
+  # signal that lands as it begins would print nothing.
+  trap '' TERM HUP INT; trap - EXIT
+  SIG=$1; gate_json "$2"
+}
 if [ "$JSON" = 1 ]; then
   jq -n 1 >/dev/null 2>&1 || { echo "pr-gate: --json needs a working jq; nothing was read" >&2; gate_fallback 6 no_jq; exit 6; }
   exec 3>&1 1>&2; trap 'gate_json $?' EXIT
   # TERM, HUP, INT (xreview r2): bash can run the EXIT trap with the LAST command's status, so an interrupted run could
-  # report success. Record the signal and exit 128+n: the one emitter sees a failing status and names the signal.
-  for s in TERM:15 HUP:1 INT:2; do trap "SIG=${s%:*}; trap '' TERM HUP INT; exit $((128 + ${s#*:}))" "${s%:*}"; done
+  # report success. json_sig records the signal and calls the one emitter with 128+n.
+  for s in TERM:143 HUP:129 INT:130; do trap "json_sig ${s%:*} ${s#*:}" "${s%:*}"; done
 fi
 [ $# -eq 2 ] || usage
 repo="$1"; pr="$2"

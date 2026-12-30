@@ -81,3 +81,12 @@ TERM and HUP only, since bash handles an INT during a child's run apart); the st
 "(HTTP 405)", the string "false", a 409, a 422, a 200 with the boolean true; 5 new comparisons with main. Red 2ecedb6: 7
 of 169 fail on 924980e. Fix a9627e2. Green: test-pr-json 171/0 twice (40 comparisons with main identical), test-pr-tools
 85, test-pr-merge-stamp and test-pr-merge-local-gate ok. Mutants: 15 on the changed lines, 15 red, 0 survived (no boundary, x3 scripts; the last signal wins, x2; no rebuild; merged true without 200; the type unchecked; any 4xx/5xx a refusal; only 405; a 200 saying false not a refusal; the success branch untyped; ok true when unknown; CR kept; the stderr text read again). shellcheck not run.
+
+**Main merged in, and the two points the review of c3b5651a left open (2026-12-29).** Merge of main 1e95d83b: main's new
+EXIT trap in pr-merge.sh would have replaced the one that prints the object, and main uses exit 5 for "merged, the branch
+kept", so `--json` without a working jq is exit 6 now in all three scripts. The comparison runs against main 1e95d83b.
+(1) cascade reads pr-merge's own object under `--json`: a merge whose result is unknown gives that PR an `unknown` row, is not in
+merged_count, and the outcome is `unknown`, ok false; the exit code stays main's. A merge that went through and was then
+interrupted is a merged row (`interrupted_after_merge`). (2) A signal's handler calls the emitter itself, and after a signal the
+three stay ignored: a second signal to the group while the object is built, or one as the EXIT trap starts, still gives
+one full object. Red 710a6fbc: 9 of the 11 new rows fail; the twelfth row was red on its own. shellcheck not run.
