@@ -174,10 +174,10 @@ rearm_dump() { local f d m now; now=$(date +%s)
 BRIEF0=$BRIEF
 # as if down: what is there NOW ends every line of a lane (xreview r1+r2 on PR 587: parked, --only and refused records too).
 # alive and has-session read tmux by the lane's name alone, so a refused record gets its note too.
-now_of() {
+now_of() {   # now_of <name> [session]
   [ "$DOWN" = 1 ] || return 0
   if bash "$REG" alive "$1"; then printf ' [now: running]'
-  elif tm has-session -t "=$1" 2>/dev/null; then printf ' [now: session without Claude]'
+  elif tm has-session -t "=${2:-$1}" 2>/dev/null; then printf ' [now: session without Claude]'
   else printf ' [now: down]'; fi; }
 rc=0; n=0
 while IFS= read -r name; do
@@ -187,8 +187,8 @@ while IFS= read -r name; do
   val() { printf '%s\n' "$rec" | sed -n "s/^$1=//p" | head -n 1; }
   [ "$(val host)" = "$HOST" ] || continue                 # another host's lane: not a word, not a keystroke
   n=$((n + 1))
-  cwd=$(val cwd); sid=$(val sid); model=$(val model)
-  now=$(now_of "$name")
+  cwd=$(val cwd); sid=$(val sid); model=$(val model); ses=$(val session); ses=${ses:-$name}   # session=: Flow deeae0d0
+  now=$(now_of "$name" "$ses")
   if [ "$(bash "$REG" list 2>/dev/null | awk -F '\t' -v n="$name" '$1 == n { print $3 }')" = yes ]; then
     if [ "$KEYS" = 1 ]; then say "lane $name: parked: nothing set"
     elif [ -n "$ONLY" ]; then say "lane $name: not started: lane is parked$now"; else say "lane $name: parked$now"; fi   # Flow f6601a3e
@@ -200,7 +200,7 @@ while IFS= read -r name; do
       # set only when the helper wrote it in THIS run and read the same value back (r2 finding 1): its status and its
       # result both; the comparison is the helper's, in memory, so the value never reaches this script
       LANE_SESSION_KEY_RESULT=""
-      if LANE_SESSION_KEY_READBACK=1 lane_session_key "$name" 9>&- && [ "$LANE_SESSION_KEY_RESULT" = verified ]; then
+      if LANE_SESSION_KEY_READBACK=1 lane_session_key "$ses" 9>&- && [ "$LANE_SESSION_KEY_RESULT" = verified ]; then
         say "lane $name: session key set"
       else
         case "$LANE_SESSION_KEY_RESULT" in
@@ -213,13 +213,13 @@ while IFS= read -r name; do
         esac
         say "lane $name: session key NOT set: $why"; rc=1
       fi
-    elif tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"
+    elif tm has-session -t "=$ses" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"
     else say "lane $name: not running: nothing to set"; fi
     continue
   fi
   if [ "$DOWN" = 0 ]; then
     if bash "$REG" alive "$name"; then say "lane $name: already running"; continue; fi
-    if tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi
+    if tm has-session -t "=$ses" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi
   fi
   lane_model_ok "$model" || { say "lane $name: not started: its record says $model, and $LANE_MODEL_RULE$now" >&2; rc=1; continue; }
   lane_host_ok "$HOST" "$HREASON" || { say "lane $name: not started: $LANE_HOST_RULE$now" >&2; rc=1; continue; }
@@ -242,7 +242,7 @@ while IFS= read -r name; do
     case "$BRIEF" in *[[:cntrl:]]*) say "lane $name: not started: the brief with the dump path is not one plain line$now"; rc=1; continue ;; esac
   fi
   if [ "$DRY" = 1 ]; then say "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model}${st:+, settings $st}${dump:+, crons from $dump})$now"; continue; fi
-  if ! pane=$(launch "$name" "$cwd" "$sid" "$model"); then say "lane $name: tmux could not start its session"; rc=1; continue; fi
+  if ! pane=$(launch "$name" "$cwd" "$sid" "$model" "$ses"); then say "lane $name: tmux could not start its session"; rc=1; continue; fi
   started=$((started + 1))
   [[ "$pane" =~ ^%[0-9]+$ ]] || { say "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: tmux did not name the new pane"; rc=1; continue; }
   brief "$pane"
