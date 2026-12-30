@@ -160,7 +160,7 @@ def not_a_composer(raw):
     text (normal and faint) must not be shaped like a menu option."""
     raws = raw.split("\n")
     wholes = [split_line_plain(r) for r in raws]
-    box = box_index(wholes)
+    box = box_index(wholes, raws)          # raws too: a sent echo is never the box (dreamteam#502)
     if box is None:
         return "no input box on screen"
     if not (0 < box < len(wholes) - 1 and BOX_RULE.match(wholes[box - 1]) and BOX_RULE.match(wholes[box + 1])):
