@@ -6,9 +6,8 @@
 # load1 and the core count of each candidate (a stub ssh answers canned values per host): a host over 2x its cores is
 # skipped, the least loaded per core of the rest is picked, the first given on a tie, and every host's load and the pick
 # are said on stderr; every host over is 75 with nothing submitted; an unreachable host is skipped and named; --host
-# NAME reads no load and runs where it is told; a bad --hosts entry is 22. With --host, a set HEAVY_RUN_SLOTS and
-# HEAVY_RUN_HOST_SLOTS travel in the remote command (ssh carries no environment) and the far side counts its slots
-# from them; a bad forwarded value is 22 there.
+# NAME reads no load and runs where it is told; a bad --hosts entry is 22. With --host, a set HEAVY_RUN_SLOTS or
+# HEAVY_RUN_HOST_SLOTS never travels: the far host counts its own table, so no caller raises (or lowers) it.
 set -uo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; S="$R/scripts/heavy-run.sh"
 pass=0; fail=0
@@ -27,7 +26,7 @@ export HEAVY_RUN_HOSTS="gate-x"   # this host is no gate host here; the pick cas
 
 # 1. slots: the default table, an override, and the 1-8 bound. A stub hostname names the host; the job copies its own
 #    holder line, whose slot=1/N says how many slots the run counted.
-printf '#!/bin/sh\ncat "%s/name"\n' "$T" > "$T/hn/hostname"; chmod +x "$T/hn/hostname"
+printf '#!/bin/sh\n[ -z "${STUB_FAR:-}" ] || { echo "$STUB_FAR"; exit 0; }\ncat "%s/name"\n' "$T" > "$T/hn/hostname"; chmod +x "$T/hn/hostname"
 slots_of() {   # $1 the host name, then env assignments -> N from the holder's slot=1/N
   printf '%s\n' "$1" > "$T/name"; shift; rm -f -- "$T/h1"
   env PATH="$T/hn:$PATH" "$@" bash "$S" --wait 10 --who sl -- bash -c 'cat "$0" > "$1"' "$T/lock.holder" "$T/h1" 2>/dev/null
@@ -46,7 +45,7 @@ done
 # 2. the load pick. The stub ssh plays the hosts: a call whose command reads the load answers STUB_LOAD_<host> ("load1
 #    cores"); a host in STUB_DOWN answers 255; any other call runs locally with that host's own HOME (so its own lock).
 #    Every call is logged with its host, so a case can tell load reads from submissions. The hosts are made up (ga gb
-#    gs) and this host's name is the stub's "tb" from here on, so no candidate is ever this host, whichever host runs
+#    gs) and this host's name is the stub's "tb" from here on (on the far side of the stub ssh, the name ssh was given), so no candidate is ever this host, whichever host runs
 #    the suite (r1 B2: on a gate host its own name read the real load and ran the job there).
 printf 'tb\n' > "$T/name"; export PATH="$T/hn:$PATH"
 cat > "$T/stub/ssh" <<'EOF'
@@ -58,7 +57,7 @@ case " ${STUB_DOWN:-} " in *" $h "*) exit 255 ;; esac
 case "$*" in *loadavg*) v="STUB_LOAD_${h//-/_}"; [ -n "${!v:-}" ] || exit 1; printf '%s\n' "${!v}"; exit 0 ;; esac
 mkdir -p "$STUB_HOSTS/$h"
 # ssh carries no environment: the far side never inherits this side's slot or hold settings
-exec env -u HEAVY_RUN_LOCK -u CLAUDECODE -u HEAVY_RUN_SLOTS -u HEAVY_RUN_HOST_SLOTS -u HEAVY_RUN_MAX_HOLD HOME="$STUB_HOSTS/$h" bash -c "$*"
+exec env -u HEAVY_RUN_LOCK -u CLAUDECODE -u HEAVY_RUN_SLOTS -u HEAVY_RUN_HOST_SLOTS -u HEAVY_RUN_MAX_HOLD STUB_FAR="$h" HOME="$STUB_HOSTS/$h" bash -c "$*"
 EOF
 chmod +x "$T/stub/ssh"
 export HEAVY_RUN_SSH="$T/stub/ssh" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog"
@@ -106,24 +105,24 @@ STUB_LOAD_ga="40.00 8" pick g --host ga
 [ "$(ran_on g)" = "$T/hosts/ga" ] && ! grep -q loadavg "$STUB_LOG" && ok "--host NAME: no load read, runs there even when loaded" \
   || bad "--host NAME: on $(ran_on g), log $(tr '\n' ';' < "$STUB_LOG")"
 
-# 3. --host forwards the slot settings (12-26: resubmits to gpu1 ran under its default 2, their environ had no
-#    HEAVY_RUN_HOST_SLOTS). The stub drops them as ssh does; the job reads its own holder line on the far side.
-ME=tb   # the stub hostname, on both sides of the stub ssh
+# 3. the slot settings never cross ssh (Oracle r1 F1 on #746): a forwarded HEAVY_RUN_SLOTS=8 beat the far host's own table, so
+#    one caller could take LOCK.5 to LOCK.8 on a host whose count is 4. The stub drops the environment as ssh does and
+#    answers hostname with the host's name; the job reads its own holder line on the far side.
 held='cat "$HOME/.cache/heavy-job.lock.holder" > "$0"'
-fwd() {   # $1 tag, then env assignments -> the far job's slot=1/N, and the remote command in $STUB_LOG
-  local tag=$1; shift; rm -f -- "$T/f$tag"; : > "$STUB_LOG"
-  env "$@" bash "$S" --host gb --wait 20 -- bash -c "$held" "$T/f$tag" 2> "$T/fe$tag"; echo $? > "$T/frc$tag"
-  sed -n 's/.* slot=1\/\([0-9]*\) .*/\1/p' "$T/f$tag" 2>/dev/null
+far() {   # $1 tag, $2 WANT slots, $3 what it shows, $4 --host or --hosts, $5 its value, then env assignments
+  local tag=$1 want=$2 say=$3 opt=$4 h=$5 got rc; shift 5; rm -f -- "$T/f$tag"; : > "$STUB_LOG"
+  env "$@" bash "$S" "$opt" "$h" --wait 20 -- bash -c "$held" "$T/f$tag" 2> "$T/fe$tag"; rc=$?
+  got=$(sed -n 's/.* slot=1\/\([0-9]*\) .*/\1/p' "$T/f$tag" 2>/dev/null)
+  if [ "$rc" = 0 ] && [ "$got" = "$want" ] && ! grep -q 'HEAVY_RUN_SLOTS\|HEAVY_RUN_HOST_SLOTS' "$STUB_LOG"; then ok "$say"
+  else bad "$say: rc $rc, far count '$got' (want $want), log $(tr '\n' ';' < "$STUB_LOG")"; fi
 }
-[ "$(fwd s HEAVY_RUN_SLOTS=3)" = 3 ] && grep -q 'HEAVY_RUN_SLOTS=3' "$STUB_LOG" \
-  && ok "--host: HEAVY_RUN_SLOTS=3 is in the remote command and the far job counts 3 slots" || bad "--host SLOTS: $(cat "$T/fs" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
-[ "$(fwd h HEAVY_RUN_HOST_SLOTS="other=2 $ME=4")" = 4 ] && grep -q "HEAVY_RUN_HOST_SLOTS=.*$ME=4" "$STUB_LOG" \
-  && ok "--host: HEAVY_RUN_HOST_SLOTS is in the remote command and the far side reads its own entry (4)" || bad "--host HOST_SLOTS: $(cat "$T/fh" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
-own=1   # tb is in no table: the far side's own default
-[ "$(fwd n)" = "$own" ] && ! grep -q 'HEAVY_RUN_SLOTS\|HEAVY_RUN_HOST_SLOTS' "$STUB_LOG" \
-  && ok "--host: none set, none sent; the far side keeps its own default" || bad "--host unset: $(cat "$T/fn" 2>/dev/null) log $(tr '\n' ';' < "$STUB_LOG")"
-fwd b HEAVY_RUN_SLOTS=9 > /dev/null
-[ "$(cat "$T/frcb")" = 22 ] && [ ! -s "$T/fb" ] && ok "--host: a forwarded HEAVY_RUN_SLOTS=9 is 22 on the far side, CMD not run" || bad "--host SLOTS=9: rc $(cat "$T/frcb")"
+far u 4 "--host gpu0, nothing set here: gpu0's own 4" --host gpu0
+far s 4 "--host gpu0 with HEAVY_RUN_SLOTS=8: gpu0's own 4, nothing sent" --host gpu0 HEAVY_RUN_SLOTS=8
+far t 4 "--host gpu0 with a table entry gpu0=8: gpu0's own 4, nothing sent" --host gpu0 HEAVY_RUN_HOST_SLOTS="serialhub=2 gpu0=8"
+far h 2 "--host serialhub with HEAVY_RUN_SLOTS=8: serialhub's own 2" --host serialhub HEAVY_RUN_SLOTS=8
+far p 4 "a partial table here (serialhub=2) does not lower gpu1: its own 4" --host gpu1 HEAVY_RUN_HOST_SLOTS="serialhub=2"
+far a 4 "--hosts gpu0 (the load pick) with HEAVY_RUN_SLOTS=8: gpu0's own 4" --hosts gpu0 HEAVY_RUN_SLOTS=8 STUB_LOAD_gpu0="1.00 8"
+far n 1 "--host gb, a host in no table, with HEAVY_RUN_SLOTS=8: its own 1" --host gb HEAVY_RUN_SLOTS=8
 
 for hs in "ga;-x" "ga,a_b"; do
   bash "$S" --hosts "$hs" --wait 5 -- touch "$T/ranh" 2>/dev/null; rc=$?

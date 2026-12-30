@@ -310,7 +310,7 @@ HEAVY_RUN_SSH="$T/sb/ssh" HEAVY_RUN_MAX_HOLD=7200 HEAVY_RUN_MAX_LOAD=40.5 HEAVY_
 [ $rc -eq 0 ] && [ "$(cat "$T/far1" 2>/dev/null)" = "hold=7200 load=40.5 pay=9" ] && ok "--host: the far side sees the hold cap and both admission limits" || bad "--host forward: rc $rc '$(cat "$T/far1" 2>/dev/null)' $(cat "$T/err")"
 HEAVY_RUN_SSH="$T/sb/ssh" bash "$S" --host gate-b --dir "$T/cwd" --wait 30 -- bash -c "$show" "$T/far2" 2> "$T/err"; rc=$?
 [ $rc -eq 0 ] && [ "$(cat "$T/far2" 2>/dev/null)" = "hold=unset load=unset pay=unset" ] && ok "--host: nothing set here, nothing sent" || bad "--host unset: rc $rc '$(cat "$T/far2" 2>/dev/null)'"
-grep -q 'export HEAVY_RUN_MAX_HOLD=7200 && export HEAVY_RUN_MAX_LOAD=40.5 && export HEAVY_RUN_MAX_PAYLOAD=9 && export HEAVY_RUN_SLOTS=1 && exec bash' "$T/sshlog" && ok "--host run string exports the three, then the slot count set here (#746), before heavy-run" || bad "run string: $(cat "$T/sshlog")"
+grep -q 'export HEAVY_RUN_MAX_HOLD=7200 && export HEAVY_RUN_MAX_LOAD=40.5 && export HEAVY_RUN_MAX_PAYLOAD=9 && exec bash' "$T/sshlog" && ok "--host run string exports the three before heavy-run" || bad "run string: $(cat "$T/sshlog")"
 # the far side applies the cap on the far host: over its load there, 75 with --wait 0
 setload 50.00
 HEAVY_RUN_SSH="$T/sb/ssh" bash "$S" --host gate-b --dir "$T/cwd" --wait 0 -- touch "$T/ran" 2> "$T/err"; rc=$?
