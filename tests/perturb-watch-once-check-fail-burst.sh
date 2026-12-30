@@ -36,5 +36,7 @@ mutant sent-is-dropped $WO '|"[sent] "*' ''
 mutant squire-is-dropped $WO '|"[squire] "*' ''
 mutant plan-chat-is-dropped $WO '|"[plan-chat] "*' ''
 mutant the-last-writer-dies    $SW '{ trap "" TERM; lineout ""; }' 'lineout ""'
+mutant plan-chat-reader-dies   $SW "trap '' TERM; held=0" 'held=0'
+mutant plan-chat-writer-dies   $SW "{ trap '' TERM; lineout '[plan-chat] '; }" "lineout '[plan-chat] '"
 wait; cat "$r"/r[0-9]*; echo "$k mutants"
 [ "$(cat "$r"/r[0-9]* | grep -c '^RED: ')" = "$k" ] && echo "ALL RED" || { echo "PERTURB FAIL"; exit 1; }

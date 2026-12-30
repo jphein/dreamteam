@@ -71,6 +71,8 @@ DWP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/die-with-parent.py"
 #     lasts under PC_RESTART_QUICK s (60), so a dead one is back within a minute;
 #   * another watch holds watch.lock (plan-chat waits 30 s for it first): asked again every PC_LOCK_RETRY s (5), and
 #     "listening again" says when it was taken, only if this run said that it was held;
+#   * the watch is ended (TERM): the loop and plan-chat die, the two stages behind plan-chat ignore the TERM and end at the
+#     end of their input, because plan-chat has marked what it wrote as seen (Flow eca2f44a: 2 waiting messages were lost);
 #   * nobody reads the output any more (lineout failed): the loop ends. Running plan-chat again would tell the plan that
 #     someone is listening, and mark messages as seen that nobody got.
 # Each of the two is said once per PC_TELL_EVERY s (3600), by a stamp file in the state dir and not a variable: the
@@ -88,7 +90,7 @@ plan_chat_loop() {
   while true; do
     t0=$(date +%s)
     "$pc" watch 2>&1 | {   # a bash read passes each line on at once; mawk keeps a pipe's lines until the writer ends
-      held=0
+      trap '' TERM; held=0
       while IFS= read -r l || [ -n "$l" ]; do
         case $l in
           "plan-chat watch: another watch is already running"*) held=1 ;;
@@ -97,7 +99,7 @@ plan_chat_loop() {
         esac
       done
       [ "$held" -eq 0 ] || exit 3
-    } | lineout '[plan-chat] '
+    } | { trap '' TERM; lineout '[plan-chat] '; }
     st=("${PIPESTATUS[@]}")   # one copy: the next command resets it
     [ "${st[2]}" -eq 0 ] || return 1
     if [ "${st[1]}" -eq 3 ]; then
