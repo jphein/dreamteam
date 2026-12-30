@@ -414,18 +414,18 @@ side_main() {
         exec "$@"' heavy-run-side "$owner" "$ost" "$max" "$@" < /dev/null >> "$log" 2>&1 9>&- &
       local lp=$! i pg="" t=""
       for i in $(seq 1 50); do   # setsid has not run yet for a moment after the fork
-        side_stat "$lp" || break
+        side_stat "$lp" || { pg=""; break; }   # gone: a group seen before setsid ran is this script's own, never its
         pg=$PS_PG; t=$PS_T
         [ "$pg" = "$lp" ] && break
         sleep 0.1
       done
       if [ "$pg" != "$lp" ] || [ -z "$t" ]; then
-        # only the group the child made (its own pid as pgid): before setsid runs, its pgid is this script's
-        # (our own unreaped child, so the pid is still ours)
-        if [ "$pg" = "$lp" ]; then kill -KILL -- "-$lp" 2>/dev/null; else kill -KILL "$lp" 2>/dev/null; fi
-        # a CMD that ended before the first look leaves its watchdog in the group it led: end that too, and say what happened
+        # the child while it still runs, then the group it made (its own pid as pgid; before setsid runs its pgid is this
+        # script's, never signalled). Both: setsid may have run since the last look, and a CMD that ended before a look
+        # leaves its watchdog in the group it led.
+        [ -z "$pg" ] || kill -KILL "$lp" 2>/dev/null
+        kill -KILL -- "-$lp" 2>/dev/null
         if [ -z "$pg" ]; then
-          kill -KILL -- "-$lp" 2>/dev/null
           echo "heavy-run: --side start: CMD ended at once (pid $lp); nothing recorded" >&2; exit 75
         fi
         echo "heavy-run: --side start: the group did not form (pid $lp, pgid ${pg:-gone}); nothing recorded" >&2; exit 75

@@ -120,6 +120,17 @@ for i in 1 2 3 4 5; do
   [ "$g" = ok ] && ok "ends at once ($i): nothing is left running (rc $RC)" || bad "ends at once ($i): rc $RC, left in ${g:-?}: $OUT"
 done
 
+# 6e. the same between two looks: the first look is before setsid runs, the next after CMD ended (a loaded host did this;
+# here a slow setsid and a longer pause force it). The watchdog must not be left behind.
+mkdir -p "$T/slow"; RS=$(command -v setsid); RSL=$(command -v sleep)
+printf '#!/bin/sh\n%s 0.5\nexec %s "$@"\n' "$RSL" "$RS" > "$T/slow/setsid"
+printf '#!/bin/sh\n[ "$1" != 0.1 ] || set -- 3\nexec %s "$@"\n' "$RSL" > "$T/slow/sleep"
+chmod +x "$T/slow/setsid" "$T/slow/sleep"
+OUT=$(PATH="$T/slow:$PATH" bash "$S" --side start "$T/g5f" --owner 0 --max 120 -- true 2>&1 < /dev/null); RC=$?
+g=$(sed -n -E 's/.*\(pid ([0-9]+)[,)].*/\1/p' <<< "$OUT"); [ -z "$g" ] || GROUPS_SEEN+=("$g")
+[ "$RC" = 75 ] && [ -n "$g" ] && wait_gone "$g" 20 && [[ "$OUT" == *"CMD ended at once"* ]] && [ ! -e "$T/g5f" ] \
+  && ok "ends between two looks: said, and nothing is left running" || bad "ends between two looks: rc $RC, left in ${g:-?}: $OUT"
+
 # 7. usage: an existing record is never overwritten; no record to stop is 22; no CMD is 22
 : > "$T/g6"
 bash "$S" --side start "$T/g6" --owner 0 --max 120 -- sleep 3600 > /dev/null 2>&1 < /dev/null; RC=$?

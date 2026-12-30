@@ -1,6 +1,6 @@
 # heavy-run --side: a side process that ends with its caller
 
-**Suite:** `tests/test-heavy-run-process-group.sh` (31 checks), mutants in `tests/perturb-heavy-run-process-group.sh`.
+**Suite:** `tests/test-heavy-run-process-group.sh` (32 checks), mutants in `tests/perturb-heavy-run-process-group.sh`.
 **Source:** friction row 2026-12-16 08:28: load loops started under `timeout` were stopped with SIGKILL to the timeout
 pids, which never reaches what timeout started, so the loops ran orphaned for 100 minutes.
 
