@@ -19,7 +19,12 @@ echo "$*" >> "$HOME/tmux.calls"
 [ -e "$HOME/TMUXHANG" ] && exec sleep 60
 [ -e "$HOME/TMUXFAIL" ] && { echo "error: access denied" >&2; exit 1; }
 [ -e "$HOME/panes" ] || { echo "no server running on /tmp/tmux-1000/default" >&2; exit 1; }
-cat "$HOME/panes"
+# a format that asks for #{pane_pid} gets it as the third field, from "$HOME/pids" (<pane>|<pid>; none = empty)
+case "$*" in
+  *'#{pane_pid}'*) awk -F'|' -v P="$HOME/pids" 'BEGIN { while ((getline l < P) > 0) { split(l, a, "|"); p[a[1]] = a[2] } }
+    { t = $3; for (i = 4; i <= NF; i++) t = t "|" $i; print $1 "|" $2 "|" p[$1] "|" t }' "$HOME/panes" ;;
+  *) cat "$HOME/panes" ;;
+esac
 STUB
 cat > "$TMP/fakessh" <<'STUB'
 #!/usr/bin/env bash
@@ -52,7 +57,7 @@ run() {   # run [args]: $out is the output and rc=<n>
   local b a; b=$(tree_hash)
   local -a hv=("DREAMTEAM_LANE_MODEL_HOSTS=${H:-$HOSTS}"); [ "${H:-}" != default ] || hv=(-u DREAMTEAM_LANE_MODEL_HOSTS)
   out=$(env "${hv[@]}" PATH="$TMP/bin:$PATH" HOME="$F/familiar" DREAMTEAM_LANE_MODEL_SSH="$TMP/fakessh" DREAMTEAM_LANE_MODEL_LOCAL=familiar \
-      DREAMTEAM_LANE_MODEL_TIMEOUT=3 DREAMTEAM_CHECKS_DIR="${CD:-$TMP/checks}" DREAMTEAM_CHECK_HOST=familiar FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" bash "$S" "$@" 2>&1; echo "rc=$?")
+      LANE_MODEL_PROC='~/proc' DREAMTEAM_LANE_MODEL_TIMEOUT=3 DREAMTEAM_CHECKS_DIR="${CD:-$TMP/checks}" DREAMTEAM_CHECK_HOST=familiar FAKESSH_ROOT="$F" FAKESSH_LOG="$TMP/sshlog" bash "$S" "$@" 2>&1; echo "rc=$?")
   a=$(tree_hash); [ "$a" = "$b" ] || echo "changed" >> "$TMP/snapdiffs"
 }
 has() { [[ "$out" == *"$1"* ]]; }
@@ -87,6 +92,53 @@ reset; lane gpu0 moved claude-opus-5-5 "$N" no claude moved:3.1; pane gpu0 moved
 has 'warn · moved@gpu0 unjudged (its recorded pane is gone)' && has 'rc=0' && ok "the recorded pane is gone and the session has several: unjudged, warn, never a guess" || bad "moved" "$out"
 reset; lane gpu0 moved claude-opus-5-5 "$N" no claude moved:3.1; run
 has 'fail · moved@gpu0 runs Sonnet 5.5' && ok "the recorded pane is gone but the session has one pane: that one is judged" || bad "one pane" "$out"
+
+# the LIVE model is read from the lane's own claude process: its argv's --model, and the last model its transcript
+# answered with (Flow f24b8ad9: a lane started with --model claude-sonnet-5-5 passed for days on its record and title)
+# proc <host> <pid> <ppid> <comm> <argv...>: a process in that host's fake /proc (LANE_MODEL_PROC='~/proc')
+proc() {
+  local h=$1 p=$2 pp=$3 c=$4; shift 4; local d="$F/$h/proc/$p"; mkdir -p "$d"
+  printf '%s (%s) S %s 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$p" "$c" "$pp" "${START:-777}" > "$d/stat"
+  printf '%s\n' "$c" > "$d/comm"; printf '%s\0' "$@" > "$d/cmdline"
+}
+# sess <host> <pid> <sid> <cwd> [procStart]: Claude Code's sessions file for that pid
+sess() { mkdir -p "$F/$1/.claude/sessions"; printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","kind":"interactive"}\n' "$2" "$3" "$4" "${5:-777}" > "$F/$1/.claude/sessions/$2.json"; }
+# tx <host> <cwd> <sid> <model|side:model>...: a transcript; side: is a sidechain (a subagent's) message
+tx() {
+  local h=$1 c=$2 s=$3 m sc; shift 3; local d="$F/$h/.claude/projects/${c//[^A-Za-z0-9]/-}"; mkdir -p "$d"
+  for m in "$@"; do sc=false; [ "${m#side:}" = "$m" ] || { sc=true; m=${m#side:}; }
+    printf '{"type":"user","isSidechain":%s,"message":{"role":"user","content":"x"}}\n{"type":"assistant","isSidechain":%s,"message":{"model":"%s","role":"assistant"}}\n' "$sc" "$sc" "$m"
+  done >> "$d/$s.jsonl"
+}
+# live <host> <lane> <title> <argv model|-> [transcript models...]: a lane whose pane runs claude itself (pid 4100)
+live() {
+  local h=$1 n=$2 t=$3 am=$4; shift 4; lane "$h" "$n" claude-opus-5-5 "$t"; printf '%s:0.0|4100\n' "$n" >> "$F/$h/pids"
+  if [ "$am" = - ]; then proc "$h" 4100 1 claude claude --permission-mode bypassPermissions
+  else proc "$h" 4100 1 claude claude --permission-mode bypassPermissions --model "$am"; fi
+  [ "$#" = 0 ] || { sess "$h" 4100 sid-$n /w/$n; tx "$h" /w/$n sid-$n "$@"; }
+}
+reset; live gpu0 wpid "$O" claude-sonnet-5-5 claude-sonnet-5-5; run
+has 'fail · wpid@gpu0 answers claude-sonnet-5-5, started with --model claude-sonnet-5-5; 4 of 5 lanes on Opus' && has 'rc=1' \
+  && ok "record Opus, a stale Opus title, the process runs Sonnet: fail, by the process" || bad "process sonnet, stale title" "$out"
+reset; live gpu0 wpid '✳ Working' claude-sonnet-5-5; run
+has 'fail · wpid@gpu0 started with --model claude-sonnet-5-5; ' && has 'rc=1' && ok "record Opus, no title, the process started on Sonnet: fail" || bad "process sonnet, no title" "$out"
+reset; live gpu0 wpid '🕯 Opus 5.6 · medium' claude-sonnet-5-5 claude-sonnet-5-5 claude-opus-5-6; run
+has 'fail · wpid@gpu0 started with --model claude-sonnet-5-5; ' && has 'rc=1' && ok "started on Sonnet, switched to Opus since (title and transcript Opus): fail, the launch broke the rule" || bad "started sonnet" "$out"
+reset; live gpu0 wpid "$O" claude-opus-5-5 claude-opus-5-5 claude-sonnet-5-5; run
+has 'fail · wpid@gpu0 answers claude-sonnet-5-5; ' && ok "started on Opus, last answered on Sonnet (a /model switch the title missed): fail" || bad "answers sonnet" "$out"
+reset; live gpu0 wpid "$O" claude-opus-5-5 claude-opus-5-5 side:claude-haiku-5-5 side:claude-sonnet-5-5; run
+has 'ok · 5 lanes on Opus' && ok "subagent (sidechain) messages on Haiku or Sonnet: not the lane's model (control)" || bad "sidechain" "$out"
+reset; live gpu0 wpid '✳ Working' claude-opus-5-5 claude-opus-5-5; run
+has 'ok · 5 lanes on Opus on 5 hosts' && has 'rc=0' && ok "no title, but the process started and answers on Opus: judged, ok" || bad "no title, opus process" "$out"
+reset; live gpu0 wpid "$O" - claude-opus-5-5; run; has 'ok · 5 lanes on Opus' && ok "no --model on the command line, answers on Opus: ok" || bad "no argv model" "$out"
+reset; live gpu0 wpid "$O" claude-opus-5-5 claude-opus-5-5; proc gpu0 4200 4100 claude claude -p --model claude-haiku-5-5 x
+pane gpu0 wpid:1.0 claude "$O"; printf 'wpid:1.0|4300\n' >> "$F/gpu0/pids"; proc gpu0 4300 1 claude claude --model claude-sonnet-5-5; run
+has 'ok · 5 lanes on Opus' && ok "a headless claude under the lane's, and a teammate pane on Sonnet: not the lane's process (control)" || bad "child and teammate" "$out"
+reset; live gpu0 wpid "$O" claude-opus-5-5; sess gpu0 4100 sid-old /w/wpid 999; tx gpu0 /w/wpid sid-old claude-sonnet-5-5; run
+has 'ok · 5 lanes on Opus' && ok "a sessions file of an earlier process with that pid (procStart differs): not read (control)" || bad "pid reuse" "$out"
+reset; lane gpu0 wpid claude-opus-5-5 "$O"; printf 'wpid:0.0|4100\n' >> "$F/gpu0/pids"; proc gpu0 4100 1 bash bash -lc x
+proc gpu0 4101 4100 2.1.358 claude --model=claude-sonnet-5-5; run
+has 'fail · wpid@gpu0 started with --model claude-sonnet-5-5; ' && ok "claude under the pane's shell, comm a version number, --model=: found, fail" || bad "child claude" "$out"
 
 # not running: the record alone
 reset; lane gpu0 down claude-opus-5-5 -; lane gpu0 shell claude-opus-5-5 "$N" no bash; run
