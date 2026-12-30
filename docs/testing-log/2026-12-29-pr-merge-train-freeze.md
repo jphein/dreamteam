@@ -12,4 +12,4 @@
 - **Test:** `tests/test-pr-merge-train-freeze.sh`. The other pr-merge suites get an empty marker directory of their own from
   `tests/lib/sen-stamp-key.sh`, so none reads the real one.
 - shellcheck not run.
-- **Mutants:** 40 in `tests/perturb-train-freeze.sh`; every one applies. Not run yet: they wait for their turn.
+- **Mutants:** 42 in `tests/perturb-train-freeze.sh`; the pull request gives the counts.

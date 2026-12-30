@@ -69,10 +69,10 @@ fresh; fz set o/r cb1 "$TIP" "7=$HEAD"; ASKED=O/R run "${LG[@]}"; [ "$rc" = 0 ] 
 fresh; fz set o/r cb1 "$TIP" "8=$H8"; BASE=side run --allow-base side; [ "$rc" = 0 ] && merged && ok "a merge into a side branch is not frozen" || bad "side [$rc $out]"
 # a marker that cannot be read whole refuses
 SET=$'\nset 2026-12-29T00:00:00Z tester'; P7=$'\npr 7 '"$HEAD"; TT=$'train cb1\ntip '"$TIP"
-n=0; for body in '' 'train cb1' $'train cb1\ntip 7777777'"$SET$P7" "$TT$SET" "$TT$SET"$'\npr 7 '"${HEAD:0:8}" "$TT$SET$P7"$'\nand more' "tip $TIP$SET$P7" "$TT$P7" "$TT"$'\nset yesterday tester'"$P7" "$TT"$'\nset 2026-12-29T00:00:00Z'"$P7"; do
+n=0; for body in '' 'train cb1' $'train cb1\ntip 7777777'"$SET$P7" "$TT$SET" "$TT$SET"$'\npr 7 '"${HEAD:0:8}" "$TT$SET$P7"$'\nand more' "tip $TIP$SET$P7" "$TT$P7" "$TT"$'\nset yesterday tester'"$P7" "$TT"$'\nset 2026-12-29T00:00:00Z'"$P7" "$TT"$'\nset 2026-12-29T00:00:00Z a b'"$P7"; do
   fresh; mkdir -p "$D"; [ -z "$body" ] && : > "$K" || printf '%s\n' "$body" > "$K"; run
   { [ "$rc" = 3 ] && ! merged && grep -q "$K" <<<"$out"; } && n=$((n+1)) || bad "marker [$body]: [$rc $out]"; done
-[ "$n" = 10 ] && ok "an empty, cut or odd marker refuses (3) and names the file, even when it lists this PR (10 shapes)"
+[ "$n" = 11 ] && ok "an empty, cut or odd marker refuses (3) and names the file, even when it lists this PR (11 shapes)"
 fresh; mkdir -p "$K"; run; [ "$rc" = 3 ] && ! merged && ok "a directory in the marker's place refuses (3)" || bad "dir [$rc $out]"
 fresh; mkdir -p "$D"; ln -s "$t/nowhere" "$K"; run; [ "$rc" = 3 ] && ! merged && ok "a dangling link in the marker's place refuses (3)" || bad "dangling [$rc $out]"
 # the marker directory: absent = no freeze, with one line that says so; there but not readable = refused
@@ -116,6 +116,8 @@ who DREAMTEAM_TRAIN_FREEZE_WHO=own ASK_WHO=asked TMUX_PANE=%5; a=$(by); who ASK_
 [ "$a/$b/$c" = own/asked/from-tmux ] && ok "the name: DREAMTEAM_TRAIN_FREEZE_WHO, else ASK_WHO, else the tmux session" || bad "who order [$a/$b/$c]"
 n=0; for v in ASK_WHO= 'ASK_WHO=two words' $'ASK_WHO=a\npr 7 x' "ASK_WHO=$(printf 'x%.0s' $(seq 65))" TMUX_PANE=%9; do who "$v"; [ "$frc" = 2 ] && [ -z "$(ls -A "$D")" ] && grep -q DREAMTEAM_TRAIN_FREEZE_WHO <<<"$fout" && n=$((n+1)) || bad "who [$v]: [$frc $fout]"; done
 [ "$n" = 5 ] && ok "no name, or one that is not a plain session name: 2, no marker, the variable named (5 shapes)"
+who DREAMTEAM_TRAIN_FREEZE_WHO='two words' ASK_WHO=asked TMUX_PANE=%5; a=$frc$(by); who ASK_WHO='two words' TMUX_PANE=%5
+[ "$a/$frc$(by)" = 2/2 ] && ok "a bad name is refused, never replaced by the next one in line" || bad "bad name replaced [$a/$frc$(by)]"
 fresh; fz set o/r cb1 "$TIP" "7=$HEAD"
 fz clear o/r cb1; run; [ "$frc" = 0 ] && [ ! -e "$K" ] && [ "$rc" = 0 ] && merged && ok "clear removes it, and the same PR merges" || bad "clear [$frc $fout / $rc $out]"
 fz clear o/r cb1; [ "$frc" = 4 ] && ok "clear with nothing set: 4" || bad "clear none [$frc $fout]"

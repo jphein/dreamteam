@@ -68,5 +68,7 @@ m "F38 ASK_WHO before the own variable" $F '${DREAMTEAM_TRAIN_FREEZE_WHO:-${ASK_
 m "F39 the tmux session not asked"      $F "tmux display-message -p -t \"\$TMUX_PANE\" '#{session_name}' 2>/dev/null" 'true'
 m "F40 ASK_WHO not read"                $F '${ASK_WHO:-}' ''
 m "F41 a marker without a set line"     $P '\nset [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z [A-Za-z0-9][A-Za-z0-9._@-]{0,63}(' '(\nset [^\n]*)?('
+m "F42 a space in the marker's name"    $P '[A-Za-z0-9._@-]{0,63}(' '[A-Za-z0-9._@ -]{0,63}('
+m "F43 a bad name replaced by tmux's"   $F '[ -n "$w" ] || [ -z' '[[ "$w" =~ ^[A-Za-z0-9._@-]+$ ]] || [ -z'
 if [ "$ONLY" = 1 ]; then echo "$n mutants apply-checked, none judged, problems=$problems"; else echo "$n mutants, $red RED, problems=$problems"; fi
 [ "$problems" -eq 0 ]

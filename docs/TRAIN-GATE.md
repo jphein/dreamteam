@@ -76,7 +76,8 @@ does not see the marker.
 
 The marker directory is made once, by hand, on the fleet's shared disk. On a host where it is **absent**, nothing is
 frozen: `pr-merge.sh` prints one line that says so and merges. A directory that is there but **cannot be read**, or a
-marker that cannot be read whole, refuses every merge into that branch (exit 3).
+marker that cannot be read whole, refuses every merge into that branch (exit 3). A marker in the first format, without
+its `set` line, is one of those: it refuses every merge, the train's own too, until `clear`.
 
 ## 6. Bisect
 
