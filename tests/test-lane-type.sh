@@ -9,6 +9,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LT="${LANE_TYPE_UNDER_TEST:-$ROOT/scripts/lane-type.sh}"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+export LANE_TYPE_LOG="$TMP/lane-type.log"   # never the real use log (row a842ef11)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
@@ -40,6 +41,7 @@ case "$sub" in
   capture-pane)
     echo "CAPTURE $t" >> "$S/keys.log"
     [ "$fk" = capture ] && exit 1
+    [ "$fk" = hang ] && { ps -o pgid= -p $$ | tr -d ' ' > "$S/hung.tmp"; mv "$S/hung.tmp" "$S/hung"; exec /bin/sleep 20; }   # a stuck run: killed by the test
     n=$(cat "$S/enters" 2>/dev/null || echo 0); thr=$(cat "$S/threshold"); txt=$(cat "$S/text")
     box=""; [ -s "$S/box" ] && box=$txt
     [ "$mode" = lagclear ] && [ "$n" = 0 ] && box=$txt          # C-u not yet drawn: the old line still shows in the box
@@ -168,6 +170,52 @@ scenario emptynocompact 1 /compact; LANE_TYPE_COMPACT_WAIT=5 LT_STATE="$S" PATH=
 [ "$(rc)" = 3 ] && [ "$(reads_after 1)" = 5 ] && ok "LANE_TYPE_COMPACT_WAIT overrides the 25 s (5: 5 reads)" || bad "compact wait override: rc $(rc), $(reads_after 1) reads (want 5)"
 scenario sent 1; run lane1 "$(printf 'two\nlines')"
 [ "$(rc)" = 22 ] && ! grep -qE '^(CU|LIT|ENTER)' "$S/keys.log" && ok "a control character in the text: 22, nothing sent" || bad "ctrl: rc $(rc)"
+
+# --- the use log (Sen 2026-12-26 11:1x, row a842ef11): one line per run, the before-and-after instrument ---
+LOGF="$TMP/lane-type.log"; HN=$(hostname -s 2>/dev/null || echo '?')
+rm -f "$LOGF"; scenario sent 1; run --reason "raven: wake none" lane1 "$TEXT"   # the script creates it: its mode is checked
+IFS=$'\t' read -r l_ts l_host l_sess l_op l_rc l_why < "$LOGF"
+[ "$(rc)" = 0 ] && [ "$(wc -l < "$LOGF")" = 1 ] && [ "$l_host" = "$HN" ] && [ "$l_sess" = lane1 ] && [ "$l_op" = type ] && [ "$l_rc" = 0 ] \
+  && [ "$l_why" = "raven: wake none" ] && [[ "$l_ts" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4}$ ]] \
+  && ok "a submitted run logs one line: time, host, session, type, 0, the reason" || bad "use log after a submit: rc $(rc): $(cat "$LOGF")"
+[ "$(stat -c %a "$LOGF")" = 600 ] && ok "the use log is 0600" || bad "use log mode $(stat -c %a "$LOGF")"
+: > "$LOGF"; scenario sent 99; run lane1 "$TEXT"
+[ "$(rc)" = 3 ] && [ "$(cut -f5 "$LOGF")" = 3 ] && [ "$(cut -f6 "$LOGF")" = - ] && ok "a NOT-submitted run logs its 3, and no reason reads -" || bad "use log after a stuck run: rc $(rc): $(cat "$LOGF")"
+: > "$LOGF"; scenario sent 1; LANE_TYPE_REASON="from the env" run lane1 "$TEXT"
+[ "$(cut -f6 "$LOGF")" = "from the env" ] && ok "LANE_TYPE_REASON names the reason" || bad "env reason: $(cat "$LOGF")"
+: > "$LOGF"; scenario sent 1; run --reason "$(printf 'tab\there\rcr')" lane1 "$TEXT"
+[ "$(wc -l < "$LOGF")" = 1 ] && [ "$(awk -F'\t' '{print NF}' "$LOGF")" = 6 ] && [ "$(cut -f6 "$LOGF")" = "tab here cr" ] && ok "a tab or CR in the reason cannot split the line" || bad "reason flattening: $(cat -A "$LOGF")"
+: > "$LOGF"; scenario compact 1 /compact; run --compact lane1
+[ "$(cut -f4 "$LOGF")" = compact ] && ok "--compact logs op compact" || bad "compact op: $(cat "$LOGF")"
+: > "$LOGF"; scenario sent 1; LANE_TYPE_NESTED=1 run lane1 "$TEXT"
+[ "$(rc)" = 0 ] && [ ! -s "$LOGF" ] && ok "a nested (remote) run logs nothing: its caller logs it" || bad "nested run logged: $(cat "$LOGF")"
+scenario sent 1; LANE_TYPE_LOG=/proc/no/such/dir/lane-type.log run lane1 "$TEXT"
+[ "$(rc)" = 0 ] && ok "an unwritable use log never changes the outcome (still 0)" || bad "unwritable log: rc $(rc)"
+scenario sent 99; LANE_TYPE_LOG=/proc/no/such/dir/lane-type.log run lane1 "$TEXT"
+[ "$(rc)" = 3 ] && ok "an unwritable use log never changes the outcome (still 3)" || bad "unwritable log on a stuck run: rc $(rc)"
+
+# Oracle dreamteam#745 r1 L1: a run killed by a signal logs the exit code it ends with (128 + the signal), never 0
+: > "$LOGF"; scenario sent 1 "$TEXT" hang
+( LT_STATE="$S" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$ROOT" LANE_TYPE_WAIT=1 LANE_TYPE_STEP=0.5 setsid -w bash "$LT" lane1 "$TEXT" > "$TMP/out" 2> "$TMP/err"; echo $? > "$TMP/rc" ) &
+lt_bg=$!
+for _ in $(seq 1 100); do [ -s "$S/hung" ] && break; /bin/sleep 0.1; done
+if [ -s "$S/hung" ]; then
+  kill -TERM -- "-$(cat "$S/hung")" 2>/dev/null; wait "$lt_bg"
+  [ "$(rc)" = 143 ] && [ "$(wc -l < "$LOGF")" = 1 ] && [ "$(cut -f5 "$LOGF")" = 143 ] \
+    && ok "a run killed by TERM exits 143 and logs 143 (L1)" || bad "killed run: rc $(rc), log: $(cat "$LOGF")"
+else
+  kill "$lt_bg" 2>/dev/null; wait "$lt_bg"; bad "killed run: the stub never hung"
+fi
+# Oracle dreamteam#745 r1 L2: the reason is cut at 300 characters (D6)
+: > "$LOGF"; scenario sent 1; run --reason "$(printf 'r%.0s' $(seq 1 400))" lane1 "$TEXT"
+[ "$(cut -f6 "$LOGF" | tr -d '\n' | wc -c)" = 300 ] && ok "the reason is cut at 300 characters (D6)" || bad "reason cut: $(cut -f6 "$LOGF" | tr -d '\n' | wc -c)"
+# a usage error (22) before the run starts logs nothing (D11)
+: > "$LOGF"; scenario sent 1; run lane1
+[ "$(rc)" = 22 ] && [ ! -s "$LOGF" ] && ok "a usage error (22) logs nothing (D11)" || bad "usage error logged: rc $(rc): $(cat "$LOGF")"
+# LANE_TYPE_LOG= (empty) turns the log off: nothing at the default path either (D4)
+mkdir -p "$TMP/home"; : > "$LOGF"; scenario sent 1; HOME="$TMP/home" LANE_TYPE_LOG= run lane1 "$TEXT"
+[ "$(rc)" = 0 ] && [ ! -s "$LOGF" ] && [ ! -e "$TMP/home/.local/state/dreamteam/lane-type.log" ] && ok "LANE_TYPE_LOG= (empty) logs nothing (D4)" \
+  || bad "empty LANE_TYPE_LOG logged: rc $(rc): $(ls -la "$TMP/home/.local/state/dreamteam" 2>&1)"
 
 echo "lane-type: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

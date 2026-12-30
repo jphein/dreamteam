@@ -14,7 +14,17 @@ Those two message formats are the contract with the gate: tests/test-lead-stamp.
 
     lead-stamp --init                         make the lead's key (refuses if one exists); prints the allowed_signers
                                               line to add to realmwatch
-    lead-stamp <owner/repo#N> [--dry-run]     sign and post the stamp for the PR's head
+    lead-stamp <owner/repo#N> --mail <lane@host> [--dry-run]
+                                              sign and post the stamp for the PR's head, then mail the gate lane
+    lead-stamp <owner/repo#N> --sen-stamp --mail <lane@host> [--dry-run]
+                                              sign and post the SIGNED sen-stamp scripts/pr-merge.sh reads, then
+                                              mail the gate lane. Two lines, nothing else:
+                                                sen-stamp: <head sha40>
+                                                sen-stamp-sig: v1 <token>
+                                              the token an SSHSIG (namespace sen-stamp) by the same key over
+                                              "sen-stamp v1 <owner/repo lower-cased>#<N> <head sha40>"; pr-merge.sh
+                                              verifies it against scripts/lead-stamp.allowed_signers (Flow 9358f391,
+                                              Sen 2026-12-29: unsigned, any lane posting as the owner could stamp)
     lead-stamp <owner/repo#N> --ruling <verdict comment id> --text-file <file> [--dry-run]
                                               sign and post a lead ruling (the file's text, then the signature line)
     lead-stamp --am-i-lead [--session <id>]   exit 0 when this process runs as the lead (used by stamp-guard.sh)
@@ -45,6 +55,17 @@ After posting it reads the comment back, rebuilds the signed message FROM THAT C
 for a ruling its citation and the cited verdict read again) and verifies the token against it; a comment that does not
 verify, or a read-back that fails, is exit 4 (posted, but say so).
 
+A STAMP MAILS ITS LANE (Flow 3b1fbcd2, Sen 2026-12-23 06:4x): on 12-23 two stamps (04:52, 05:37) sat on their PRs
+unseen, because a stamp was a PR comment only and nothing told the lane that gates the PR; the lane's raven wake works,
+but there was no mail to wake on. So both stamp modes take --mail <lane@host> (required: a stamp with no mail sent is a
+failed stamp) and, once the posted comment's read-back verifies, send that lane one raven mail through agent-mail:
+"stamped <owner/repo>#N at <sha40>: merge --gated-sha", followed by the newest trusted ruling's condition when the PR
+has a ruling: ' · condition (ruling <id>): "<the sentence that holds the word merge in its body>"', or ' · ruling
+<id>: no sentence with the word "merge" was found: read the ruling before merging' (Flow 343a0ea8, 2026-12-25: the condition stayed on the PR and the merge went first; the
+comments are read before the post, so an unreadable list posts nothing). A mail that fails is exit 6: the stamp is on
+the PR, the lane was not told, mail it by hand. A read-back that fails (exit 4) sends no mail: that stamp is not to be merged on.
+--dry-run prints the comment and the mail and sends neither. A ruling mails nobody: the stamp that follows it does.
+
 THE RACE, stated (xreview dt#430 r1 #2): the second read and the post are two API calls; a round posted between them is
 not seen here. The gate re-reads the last round itself, so a stamp that a later round overtakes stops counting there.
 
@@ -52,21 +73,32 @@ THE LIMIT, stated (Sen 12:03): the lead and every lane run as one Unix user with
 read this key. The signature makes an accidental stamp impossible and leaves evidence of a deliberate one; it is not
 proof against a forger. scripts/stamp-guard.sh is the speed bump in front of the key and the stamp shape.
 
-Env: GH (default gh), XREVIEW (default ~/.claude/scripts/xreview), LEAD_STAMP_KEY (default
-~/.config/lead-stamp/id_ed25519), LEAD_WATCHDOG_STATE, TMUX_PANE, LEAD_TMUX_SOCKET.
-Exit: 0 ok · 3 refused · 4 posted but the read-back did not verify · 22 usage · 5 a tool failed (gh, ssh-keygen).
+Every GitHub write (the comment POST) goes through scripts/gh-paced.sh beside this script, the host-wide write pacer
+(as scripts/friction-row.sh does), which runs $GH; reads go to $GH directly. No pacer beside the script, or the pacer
+not taking its token (its exit 75): exit 5, nothing sent. A write still running after WRITE_TIMEOUT is stopped, gh
+included, and so is gh when something else ends the pacer. Any end of a write but success or the pacer's 75 and 64 leaves
+open whether GitHub took the comment: the message then says "may have been posted: look at the PR".
+
+Env: GH (default gh), XREVIEW (default ~/.claude/scripts/xreview), AGENT_MAIL (default agent-mail),
+AGENT_MAIL_TIMEOUT (seconds, in (0, 3600], default 60; anything else is exit 6), LEAD_STAMP_KEY
+(default ~/.config/lead-stamp/id_ed25519), LEAD_WATCHDOG_STATE, TMUX_PANE, LEAD_TMUX_SOCKET.
+Exit: 0 ok · 3 refused · 4 posted but the read-back did not verify · 6 posted and verified, but the lane's mail failed
+· 22 usage · 5 a tool failed (gh, ssh-keygen).
 """
 from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import re
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 TARGET = re.compile(r"^([A-Za-z0-9_.-]{1,39})/([A-Za-z0-9_.-]{1,100})#([1-9][0-9]{0,6})$")
 SID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -95,6 +127,10 @@ MD_TAG = re.compile(r"</?[A-Za-z][^>]{0,200}>")
 MD_MARK = re.compile(r"[*`~]")
 MD_UNDERSCORE = re.compile(r"(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
 SIGNER = "lead-stamp@realm"
+# a raven address: <agent>@<host>, plain names only (it is an argv word to agent-mail, never a shell word)
+LANE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}@[a-z0-9][a-z0-9.-]{0,63}$")
+SEN_STAMP = re.compile(r"^sen-stamp: ([0-9a-f]{40})$")
+SEN_SIG = re.compile(r"^sen-stamp-sig: v1 ([A-Za-z0-9+/]{100,2000}={0,2})$")
 
 
 class Refused(Exception):
@@ -107,6 +143,12 @@ class ToolFailed(Exception):
 
 def stamp_message(repo: str, n: int, model: str, rounds: int, sha: str) -> str:
     return f"lead-stamp v1 {repo}#{n} MERGE {model} {rounds} {sha.lower()}"
+
+
+def sen_stamp_message(repo: str, n: int, sha: str) -> str:
+    # what the sen-stamp's signature covers (Flow 9358f391): scripts/pr-merge.sh rebuilds these bytes and verifies the
+    # token against scripts/lead-stamp.allowed_signers, namespace sen-stamp. The repo is lower-cased on both sides.
+    return f"sen-stamp v1 {repo.lower()}#{n} {sha.lower()}"
 
 
 def ruling_message(repo: str, n: int, verdict_id: int, outcome: str, model: str, rounds: int, sha: str) -> str:
@@ -176,15 +218,95 @@ def check_key(k: str) -> None:
         raise Refused(f"the key {k} is not a plain 0600 file of ours: not used")
 
 
-def gh(*args: str, body_file: str | None = None):
-    cmd = [os.environ.get("GH", "gh"), "api", *args] + (["-F", f"body=@{body_file}"] if body_file else [])
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+WRITE_TIMEOUT = 1800   # seconds: the pacer may wait for its lock or a rate-limit hold before gh starts
+
+
+LOOK = "the comment may have been posted: look at the PR before another run"
+
+
+def stop_group(p: subprocess.Popen) -> None:
+    """End whatever is left of the pacer's process group: TERM, so its trap clears its files, then KILL after 5 s."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            try:
+                os.killpg(p.pid, sig)
+            except ProcessLookupError:               # nobody left: the usual case, the pacer has ended by itself
+                p.poll()
+                return
+            sig = 0                                  # sent once; then only ask whether the group is still there
+            p.poll()
+            time.sleep(0.05)
+
+
+def run_group(cmd: list[str], env: dict, timeout: float) -> subprocess.CompletedProcess:
+    """Run the pacer, which runs gh as its child, in a process group of its own, and leave nothing of it behind: when the
+    pacer has ended (by itself, or killed by something else), at the time limit, and when this script gets a HUP, a TERM or
+    a Ctrl-C (which don't reach that group), the group is stopped, or gh would go on alone and post after we said it failed.
+    Output goes to files, not pipes: gh holding a pipe open would keep us waiting for it after the pacer is gone.
+    A SIGKILL of this script can't be handled: the pacer then goes on."""
+    p, got, late, waiting = None, None, False, False
+
+    def ended(signum, _frame):
+        nonlocal got
+        first, got = got is None, got or signum
+        if waiting and first:                        # before the wait and in the clean-up it is only noted, and acted on after
+            raise SystemExit(128 + signum)
+
+    old = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        try:
+            for s in old:
+                if old[s] != signal.SIG_IGN:         # nohup's ignored HUP stays ignored
+                    signal.signal(s, ended)
+            p = subprocess.Popen(cmd, stdout=out, stderr=err, text=True, env=env, start_new_session=True)
+            waiting = True
+            if got is None:
+                p.wait(timeout=timeout)
+        except SystemExit:
+            pass
+        except subprocess.TimeoutExpired:
+            late = True
+        finally:
+            waiting = False
+            if p is not None:
+                stop_group(p)
+            for s, h in old.items():
+                signal.signal(s, h)
+        if got is not None:
+            print(f"lead-stamp: ended by a signal during the GitHub write; {LOOK}", file=sys.stderr)
+            raise SystemExit(128 + got)
+        if late:
+            raise ToolFailed(f"the GitHub write was stopped after {timeout} s; {LOOK}")
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(cmd, p.returncode, out.read(), err.read())
+
+
+def pacer() -> str:
+    """scripts/gh-paced.sh beside this script: the host-wide GitHub write pacer (TOOLING-FRICTION 2026-12-18 18:23)."""
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "gh-paced.sh")
+    if not os.access(p, os.X_OK):
+        raise ToolFailed(f"needs gh-paced.sh beside this script (every GitHub write here is paced): {p}; nothing sent")
+    return p
+
+
+def gh(*args: str, body_file: str | None = None, write: bool = False):
+    """gh api <args>. A WRITE goes through the pacer beside this script (which runs $GH itself); a read goes to $GH."""
+    real = os.environ.get("GH", "gh")
+    cmd = [pacer() if write else real, "api", *args] + (["-F", f"body=@{body_file}"] if body_file else [])
+    if write:
+        p = run_group(cmd, {**os.environ, "GH_PACED_GH": real}, WRITE_TIMEOUT)
+    else:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if p.returncode != 0:
-        raise ToolFailed(f"gh api {args[-1][:60]}: rc {p.returncode}: {(p.stderr or p.stdout).strip()[:160]}")
+        # 75 and 64 are the pacer's own: it sent nothing. Any other end of a write leaves open whether GitHub took it
+        look = f"; {LOOK}" if write and p.returncode not in (64, 75) else ""
+        raise ToolFailed(f"gh api {args[-1][:60]}: rc {p.returncode}: {(p.stderr or p.stdout).strip()[:160]}{look}")
     try:
         return json.loads(p.stdout)
     except ValueError as exc:
-        raise ToolFailed(f"gh api {args[-1][:60]}: not JSON") from exc
+        raise ToolFailed(f"gh api {args[-1][:60]}: not JSON" + (f"; {LOOK}" if write else "")) from exc
 
 
 def comments(owner: str, repo: str, n: int) -> list[dict]:
@@ -305,11 +427,28 @@ def post(owner: str, repo: str, n: int, body: str, dry: bool) -> dict | None:
         f = os.path.join(d, "body.md")
         with open(f, "w") as fh:
             fh.write(body)
-        return gh("-X", "POST", f"repos/{owner}/{repo}/issues/{n}/comments", body_file=f)
+        return gh("-X", "POST", f"repos/{owner}/{repo}/issues/{n}/comments", body_file=f, write=True)
 
 
 def read_back(owner: str, repo: str, cid) -> str:
-    return (gh(f"repos/{owner}/{repo}/issues/comments/{cid}") or {}).get("body") or ""
+    r = gh(f"repos/{owner}/{repo}/issues/comments/{cid}")
+    if not isinstance(r, dict):
+        raise ToolFailed(f"read-back of comment {cid}: not a JSON object")
+    body = r.get("body")
+    return body if isinstance(body, str) else ""
+
+
+def posted_id(got) -> int | None:
+    """The comment id from a live POST's answer, or None when the answer is not a usable comment (xreview #623 r1 #1:
+    a POST that answers JSON null or no id must never reach the read-back's success path, nor the mail)."""
+    cid = got.get("id") if isinstance(got, dict) else None
+    return cid if isinstance(cid, int) and not isinstance(cid, bool) and cid > 0 else None
+
+
+def no_id(what: str, target: str) -> int:
+    print(f"lead-stamp: {what} on {target}: the POST answered no comment id, so nothing could be read back: "
+          "not verified, nobody mailed (look at the PR)", file=sys.stderr)
+    return 4
 
 
 def _one(lines: list[str], prefix: str) -> str | None:
@@ -346,13 +485,125 @@ def checked_after_post(what: str, cid, verify) -> int:
         if verify():
             return 0
         why = "does not verify"
-    except (Refused, ToolFailed, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (Refused, ToolFailed, OSError, ValueError, TypeError, AttributeError, KeyError,
+            subprocess.TimeoutExpired) as exc:
         why = f"could not be checked ({exc})"[:200]
     print(f"lead-stamp: {what} {cid} posted, but its read-back {why}", file=sys.stderr)
     return 4
 
 
-def do_stamp(target: str, dry: bool) -> int:
+def mail_line(target: str, sha: str, cond: str = "") -> str:
+    return f"stamped {target} at {sha}: merge --gated-sha{cond}"
+
+
+# THE CONDITION TRAVELS (Flow 343a0ea8, 2026-12-25): a ruling's condition ("merge via pr-merge.sh after the full suite's
+# line at <sha>") stayed on the PR while the mail said "merge --gated-sha", and the merge went first. The condition is
+# the whole sentence that holds the word "merge" in the newest trusted ruling's body (its first line, the "Lead ruling
+# (Sen" header with its MERGE verdict, is not searched; "mergeable", "pr-merge.sh" and "DO-NOT-MERGE" are not the word).
+# Whole: a quote that starts at the word turns "Do not merge before X" around and loses "After X, merge".
+MERGE_WORD = re.compile(r"(?<![\w./-])[Mm]erge(?![\w/-]|\.\w)")   # never "MERGE": that is a verdict ("r2 MERGE (rounds 2)")
+SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+COND_MAX = 400
+QUOTED = re.compile(r"\s*(?:>|<blockquote\b)", re.I)   # a comment that opens by quoting a ruling is an answer to it, not a ruling
+RULERS = {"OWNER", "MEMBER"}   # the authors pr-merge.sh takes a stamp from: a COLLABORATOR's comment sets no condition
+
+
+def ruling_condition(cs: list[dict]) -> str:
+    """The mail's condition suffix: '' with no ruling by one of RULERS on the PR, else the newest ruling's id and its sentence."""
+    for c in reversed(cs):
+        if str(c.get("author_association") or "").upper() not in RULERS:
+            continue
+        lines = str(c.get("body") or "").replace("\r", "").split("\n")
+        if QUOTED.match(lines[0]) or not _plain(lines[0]).startswith("Lead ruling (Sen"):
+            continue
+        cid = c.get("id")
+        body = " ".join(_plain(x) for x in lines[1:] if not x.startswith("lead-ruling: v1 "))
+        body = " ".join(body.split())
+        m = MERGE_WORD.search(body)
+        if not m:
+            # none found is not none there: "land after X" is a condition too
+            return f' · ruling {cid}: no sentence with the word "merge" was found: read the ruling before merging'
+        end = SENTENCE_END.search(body, m.start())
+        start = max((e.end() for e in SENTENCE_END.finditer(body, 0, m.start())), default=0)
+        sent = body[start:end.end() if end else len(body)].strip()
+        cut = ""
+        if len(sent) > COND_MAX:
+            sent, cut = sent[:COND_MAX - 1] + "…", " (cut: read the ruling before merging)"
+        return f' · condition (ruling {cid}): "{sent}"{cut}'
+    return ""
+
+
+def mail_lane(lane: str, target: str, sha: str, dry: bool, cond: str = "") -> int:
+    """Send the gate lane its one stamp mail; 0 sent (or dry), 6 not sent (the stamp is on the PR either way)."""
+    text = mail_line(target, sha, cond)
+    if dry:
+        print(f"mail {lane}: {text}")
+        return 0
+    am = os.environ.get("AGENT_MAIL", "agent-mail")
+    raw = os.environ.get("AGENT_MAIL_TIMEOUT") or "60"
+    try:
+        secs = float(raw)
+    except ValueError:
+        secs = math.nan
+    if not (math.isfinite(secs) and 0 < secs <= 3600):
+        # nan, inf, zero, negative or over an hour: a bad setting takes the not-mailed path, never a traceback
+        rc, why = -1, f"AGENT_MAIL_TIMEOUT {raw[:40]!r} is not a number of seconds in (0, 3600]"
+    else:
+        try:
+            p = subprocess.run([am, "send", lane, text], capture_output=True, text=True, timeout=secs)
+            rc, why = p.returncode, (p.stderr or p.stdout).strip()[:160]
+        except (OSError, subprocess.TimeoutExpired, ValueError, OverflowError) as exc:
+            rc, why = -1, f"{exc.__class__.__name__}: {exc}"[:160]
+    if rc == 0:
+        print(f"lead-stamp: mailed {lane}: {text}")
+        return 0
+    print(f"lead-stamp: the stamp on {target} is posted, but {lane} was NOT mailed (agent-mail rc {rc}: {why}): "
+          f"mail it by hand: {text}", file=sys.stderr)
+    return 6
+
+
+def do_sen_stamp(target: str, lane: str, dry: bool) -> int:
+    owner, repo, n = parse(target)
+
+    def head() -> str:
+        h = str((gh(f"repos/{owner}/{repo}/pulls/{n}") or {}).get("head", {}).get("sha") or "").lower()
+        if not SHA40.match(h):
+            raise ToolFailed(f"{target}: no 40-hex head sha")
+        return h
+    # read twice: a head seen to move between the reads refuses. Not atomic: a push after the second read (or A→B→A)
+    # is not seen here; pr-merge.sh --gated-sha checks the head against the stamp at merge time (xreview #623 r1 #4).
+    key = key_path()
+    check_key(key)
+    public_half(key)
+    first = head()
+    msg = sen_stamp_message(f"{owner}/{repo}", n, first)
+    tok = sign(msg, "sen-stamp", key)
+    if not verify_own(msg, tok, "sen-stamp", key):
+        raise ToolFailed("the fresh signature does not verify with the key's public half: nothing posted")
+    body = f"sen-stamp: {first}\nsen-stamp-sig: v1 {tok}"
+    cond = ruling_condition(comments(owner, repo, n))   # read before the post: an unreadable list posts nothing
+    if not dry and head() != first:
+        raise Refused("the head moved while stamping: nothing posted, run again")
+    if dry:
+        post(owner, repo, n, body, dry)
+        return mail_lane(lane, target, first, dry, cond)
+    cid = posted_id(post(owner, repo, n, body, dry))
+    if cid is None:
+        return no_id("sen-stamp", target)
+
+    def verify() -> bool:
+        lines = [x.rstrip("\r") for x in read_back(owner, repo, cid).splitlines()]
+        if len(lines) != 2 or lines[0] != f"sen-stamp: {first}" or not SEN_STAMP.fullmatch(lines[0]):
+            return False
+        m = SEN_SIG.fullmatch(lines[1])
+        return bool(m) and m.group(1) == tok and verify_own(msg, m.group(1), "sen-stamp", key)
+    if checked_after_post("sen-stamp", cid, verify):
+        return 4
+    print(f"lead-stamp: sen-stamp posted on {target} at {first[:12]}: comment {cid}")
+    return mail_lane(lane, target, first, dry, cond)
+
+
+def do_stamp(target: str, dry: bool, lane: str) -> int:
     owner, repo, n = parse(target)
     key = key_path()
     check_key(key)
@@ -374,17 +625,21 @@ def do_stamp(target: str, dry: bool) -> int:
             f"(The lead's signed stamp, from round {k}'s record, comment {cid}; posted by dreamteam scripts/lead-stamp.)")
     if not dry and snapshot() != first:   # r1 #2: head, count and last round read again just before the post
         raise Refused("the head, the round count or the last round changed while signing: nothing posted, run again")
-    got = post(owner, repo, n, body, dry)
-    if got is None:
-        return 0
+    cond = ruling_condition(comments(owner, repo, n))   # read before the post: an unreadable list posts nothing
+    if dry:
+        post(owner, repo, n, body, dry)
+        return mail_lane(lane, target, head, dry, cond)
+    cid = posted_id(post(owner, repo, n, body, dry))
+    if cid is None:
+        return no_id("stamp", target)
 
     def verify() -> bool:
-        back = posted_stamp_message(read_back(owner, repo, got.get("id")), f"{owner}/{repo}", n)
+        back = posted_stamp_message(read_back(owner, repo, cid), f"{owner}/{repo}", n)
         return bool(back) and back == (msg, tok) and verify_own(back[0], back[1], "lead-stamp", key)
-    if checked_after_post("comment", got.get("id"), verify):
+    if checked_after_post("comment", cid, verify):
         return 4
-    print(f"lead-stamp: stamp posted on {target} at {head[:12]}, rounds {k}, model {model}: comment {got.get('id')}")
-    return 0
+    print(f"lead-stamp: stamp posted on {target} at {head[:12]}, rounds {k}, model {model}: comment {cid}")
+    return mail_lane(lane, target, head, dry, cond)
 
 
 def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
@@ -397,6 +652,8 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
         text = fh.read().rstrip("\n")
     if not text.startswith("Lead ruling (Sen"):
         raise Refused("the ruling text's first line must start 'Lead ruling (Sen'")
+    if any(x.startswith("lead-ruling: v1 ") for x in text.split("\n")):
+        raise Refused("the ruling text already holds a 'lead-ruling: v1' token line: take it out, this tool adds its own")
     if not re.search(rf"(?:#issuecomment-|\bcomments?\s*(?:#|id\s+)?){verdict_id}(?!\d)", text):
         raise Refused(f"the ruling text must cite the verdict as 'comment {verdict_id}'")
     public_half(key)
@@ -405,14 +662,17 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
     tok = sign(msg, "lead-ruling", key)
     if not verify_own(msg, tok, "lead-ruling", key):
         raise ToolFailed("the fresh signature does not verify with the key's public half: nothing posted")
-    got = post(owner, repo, n, f"{text}\nlead-ruling: v1 {tok}", dry)
-    if got is None:
+    if dry:
+        post(owner, repo, n, f"{text}\nlead-ruling: v1 {tok}", dry)
         return 0
+    cid = posted_id(post(owner, repo, n, f"{text}\nlead-ruling: v1 {tok}", dry))
+    if cid is None:
+        return no_id("ruling", target)
 
     def verify() -> bool:
         # rebuilt from the posted text: its first line, its citation of the verdict, its one token, and the cited
         # verdict read again (the gate's reading), never from the message held in memory
-        lines = [x.rstrip("\r") for x in read_back(owner, repo, got.get("id")).splitlines()]
+        lines = [x.rstrip("\r") for x in read_back(owner, repo, cid).splitlines()]
         rtok = _one(lines, "lead-ruling: v1 ")
         if not lines or not lines[0].startswith("Lead ruling (Sen") or not rtok:
             return False
@@ -421,9 +681,9 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
         o, mo, r, sh = verdict_fields(comments(owner, repo, n), verdict_id, target)
         again = ruling_message(f"{owner}/{repo}", n, int(verdict_id), o, mo, r, sh)
         return again == msg and rtok == tok and verify_own(again, rtok, "lead-ruling", key)
-    if checked_after_post("ruling", got.get("id"), verify):
+    if checked_after_post("ruling", cid, verify):
         return 4
-    print(f"lead-stamp: ruling posted on {target} on verdict {verdict_id} ({sha[:12]}): comment {got.get('id')}")
+    print(f"lead-stamp: ruling posted on {target} on verdict {verdict_id} ({sha[:12]}): comment {cid}")
     return 0
 
 
@@ -442,8 +702,9 @@ def do_init() -> int:
     with open(key + ".pub") as fh:
         kind, b64 = fh.read().split()[:2]
     after = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%SZ")
-    print(f'{SIGNER} namespaces="lead-stamp,lead-ruling",valid-after="{after}" {kind} {b64} lead-stamp@{socket.gethostname()}')
-    print("lead-stamp: add the line above to realmwatch plugins/system-updates/lead-stamp.allowed_signers; keep a "
+    print(f'{SIGNER} namespaces="lead-stamp,lead-ruling,sen-stamp",valid-after="{after}" {kind} {b64} lead-stamp@{socket.gethostname()}')
+    print("lead-stamp: add the line above to realmwatch plugins/system-updates/lead-stamp.allowed_signers and to "
+          "dreamteam scripts/lead-stamp.allowed_signers (namespace sen-stamp, read by pr-merge.sh); keep a "
           "copy of the private key in the vault (item 'lead-stamp ed25519 (familiar)')", file=sys.stderr)
     return 0
 
@@ -465,6 +726,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--ruling")
     ap.add_argument("--text-file")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--sen-stamp", action="store_true")
+    ap.add_argument("--mail")
     try:
         a = ap.parse_args(argv)
     except SystemExit:
@@ -477,15 +740,22 @@ def main(argv: list[str]) -> int:
         if a.init:
             return do_init()
         if not a.target or not TARGET.match(a.target):
-            print("lead-stamp: usage: lead-stamp <owner/repo#N> [--ruling <id> --text-file <f>] [--dry-run]",
-                  file=sys.stderr)
+            print("lead-stamp: usage: lead-stamp <owner/repo#N> [--sen-stamp] --mail <lane@host> | "
+                  "--ruling <id> --text-file <f>  [--dry-run]", file=sys.stderr)
             return 22
         if a.ruling or a.text_file:
-            if not (a.ruling and a.text_file):
-                print("lead-stamp: --ruling and --text-file go together", file=sys.stderr)
+            if not (a.ruling and a.text_file) or a.sen_stamp or a.mail:
+                print("lead-stamp: --ruling and --text-file go together, without --sen-stamp or --mail "
+                      "(a ruling mails nobody: its stamp does)", file=sys.stderr)
                 return 22
             return do_ruling(a.target, a.ruling, a.text_file, a.dry_run)
-        return do_stamp(a.target, a.dry_run)
+        if not a.mail or not LANE.fullmatch(a.mail):
+            print("lead-stamp: a stamp needs --mail <lane@host>, the lane that gates the PR (a stamp with no mail "
+                  "sent is a failed stamp; Flow 3b1fbcd2)", file=sys.stderr)
+            return 22
+        if a.sen_stamp:
+            return do_sen_stamp(a.target, a.mail, a.dry_run)
+        return do_stamp(a.target, a.dry_run, a.mail)
     except Refused as exc:
         print(f"lead-stamp: REFUSED: {exc}", file=sys.stderr)
         return 3

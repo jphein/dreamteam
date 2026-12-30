@@ -1,0 +1,9 @@
+[Unit]
+Description=dreamteam: CHECK scratch-ignore (every scratch symlink into the fleet share is ignored by Syncthing here)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+# read only: readlink of ~/Projects/*/scratch and a grep of ~/Projects/.stignore; the share itself is never touched
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/fleet-mount.sh scratch-check
+Nice=15
+TimeoutStartSec=2min

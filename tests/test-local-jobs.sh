@@ -69,7 +69,7 @@ scripts/a.sh
 scripts/b.sh
 scripts/c.sh
 EOF
-{ [ "$RC" -eq 0 ] && [ "$(printf '%s\n' "$OUT" | grep -v '^#')" = $'scripts/b.sh\nscripts/a.sh' ] && [[ "$(printf '%s\n' "$OUT" | head -n 1)" == "# DRAFT by the local lane"* ]] && grep -q "which files touch the timer" "$IN"; } \
+{ [ "$RC" -eq 0 ] && [ "$(printf '%s\n' "$OUT" | grep -v '^#')" = $'scripts/b.sh\nscripts/a.sh' ] && [[ "$(printf '%s\n' "$OUT" | sed -n 1p)" == "# DRAFT by the local lane"* ]] && grep -q "which files touch the timer" "$IN"; } \
   && pass "triage: prints only names that were IN the input (a name the model invents is dropped), in the model's order, under the DRAFT header" \
   || fail "triage (rc=$RC out=[$OUT])"
 run STUB_REPLY='nothing here' -- triage "q" <<< "scripts/a.sh"

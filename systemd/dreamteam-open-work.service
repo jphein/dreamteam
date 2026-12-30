@@ -8,4 +8,4 @@ WorkingDirectory=%h/Projects/dreamteam
 ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/open-work.sh
 Nice=15
 IOSchedulingClass=idle
-TimeoutStartSec=15min
+TimeoutStartSec=40min
