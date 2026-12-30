@@ -42,7 +42,8 @@ state file, or a lock file that cannot be opened never silences a fail: each is 
 process's own memory of what it printed and saw takes over), so the fail prints.
 
 Environment, set by check-fail-follow.sh for a host read over ssh: CHECK_FAIL_HOST puts " (on <host>)" at the end of each
-printed line; CHECK_FAIL_READ_MARKS is two file names with a ":" between, removed at the first line read (the host is read).
+printed line; CHECK_FAIL_READ_MARKS is two file names with a ":" between, removed at the first line that starts as a journal
+line does (the host is read; a login banner is not a reading); without such a line in CHECK_FAIL_FIRST_LINE s: exit 3.
 
 KNOWN GAPS (documented, not fixed; this is a watch, not a ledger):
  (a) A clock stepped BACKWARDS makes later journal lines look older than the record: they are ignored until the clock
@@ -419,15 +420,21 @@ def main(argv):
                 fcntl.flock(lockf, fcntl.LOCK_UN)
     inp = sys.stdin.buffer
     marks = [m for m in os.environ.get('CHECK_FAIL_READ_MARKS', '').split(':') if m]
+    if marks:                               # nothing is printed or saved before the first journal line, so nothing is cut
+        signal.signal(signal.SIGALRM, lambda *_: os._exit(3))
+        signal.alarm(int(os.environ.get('CHECK_FAIL_FIRST_LINE') or 30))
     while True:
         raw = inp.readline(MAXLINE + 1)
         if not raw:
             break
-        while marks:
-            try:
-                os.unlink(marks.pop())
-            except OSError:
-                pass
+        if marks and re.match(rb'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', raw):
+            signal.alarm(0)
+            for m in marks:
+                try:
+                    os.unlink(m)
+                except OSError:
+                    pass
+            marks = []
         if len(raw) > MAXLINE and not raw.endswith(b'\n'):
             while True:                      # drain the rest of an over-long line
                 more = inp.readline(MAXLINE)

@@ -93,6 +93,9 @@ net; : > "$NET/alpha.txt"; : > "$NET/alpha.hang"
 follow s11 alpha o11; until_ '[ "$(lines . "$NET/calls")" -ge 3 ]'; stop
 eq "a host whose ssh hangs is given up, tried again, and said once" "$(lines 'cannot read alpha' "$TMP/o11") $(lines . "$TMP/o11")" "1 1"
 eq "without a word on stderr (it would end the watch)" "$(cat "$TMP/o11.err")" ""
+# by an exit, not by the signal: without a fifo the follower waits for it bare, and bash says "Alarm clock" on stderr
+sleep 20 | CHECK_FAIL_READ_MARKS="$TMP/m1:$TMP/m2" python3 -I "$ROOT/scripts/lib/check-fail-dedupe.py" "$TMP/s11.json" & sp=$!
+wait "$sp"; eq "the deduper ends by an exit of its own" "$?" "3"; pkill -P $$ -x sleep
 net; : > "$NET/alpha.txt"; echo 'Welcome to alpha' > "$NET/alpha.hang"
 follow s12 alpha o12; until_ '[ "$(lines . "$NET/calls")" -ge 3 ]'; stop
 eq "a line that is not the journal's does not count as read" "$(lines 'cannot read alpha' "$TMP/o12") $(lines . "$TMP/o12")" "1 1"

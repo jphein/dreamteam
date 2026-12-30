@@ -5,7 +5,9 @@
 # host and no mixing of two hosts' records. " (on <host>)" ends its lines (at the end: watch-once.sh matches the start).
 # It is tried again every 60 s. A host that cannot be read is SAID, once per outage, when it lasted
 # CHECK_FAIL_UNREAD_AFTER s (600): unread-since and unread-said in its state dir hold that over a restart, and the deduper
-# removes both at the first line it reads (CHECK_FAIL_READ_MARKS). A host that is back is no line.
+# removes both at the first journal line it reads (CHECK_FAIL_READ_MARKS). A host that is back is no line.
+# An ssh that connects and then says nothing is no reading either: without a journal line in CHECK_FAIL_FIRST_LINE s (30)
+# the deduper ends, which ends the source, and the host counts as unread. A dead line later on is ServerAlive's (90 s).
 # Source: `journalctl --user -f -n 200 -o short-iso-precise`. There is NO cursor file: every restart re-reads the last
 # 200 lines, and the deduper ignores any line older than the recorded one for its name (see its header for the rules and
 # the KNOWN GAPS: a clock stepped backwards, no durable pending position, the 2000-name cap).
@@ -26,6 +28,8 @@ if [ -n "$host" ]; then   # it becomes an ssh argument and a directory name
   [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "check-fail: not a host name: $host" >&2; exit 22; }
   STATE="$STATE/hosts/$host"
   export CHECK_FAIL_READ_MARKS="$STATE/unread-since:$STATE/unread-said"
+  [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || CHECK_FAIL_FIRST_LINE=30
+  export CHECK_FAIL_FIRST_LINE="${CHECK_FAIL_FIRST_LINE:-30}"
 fi
 mkdir -p "$STATE" 2>/dev/null
 # SETUP FAILS OPEN (a fail never goes silent): a setup problem is one stderr line per kind, never an exit. The runtime dir

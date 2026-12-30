@@ -34,7 +34,7 @@ for f in glob.glob(sys.argv[1] + "/check-fail-state.json") + glob.glob(sys.argv[
 PY
 }
 printed() { sed -nE 's/^\[check-fail\] CHECK ([^ ]+) fail .* daily( \(on ([^)]+)\))?$/\3 \1/p' "$1" | sed 's/^ /- /'; }
-once() { SEN_WATCH_STATE="$TMP/$1" timeout "${2:-20}" bash "$R/scripts/watch-once.sh" sen 2>> "$TMP/$1.err"; }
+once() { mkdir -p "$TMP/$1"; SEN_WATCH_STATE="$TMP/$1" timeout "${2:-20}" bash "$R/scripts/watch-once.sh" sen 2>> "$TMP/$1.err"; }
 burst() {   # burst <name> <state> <how many>: watch-once.sh again and again, as the lead runs it, until every fail was printed (8 at most)
   local i lost=0; : > "$TMP/$2.out"
   for i in 1 2 3 4 5 6 7 8; do
@@ -59,10 +59,24 @@ once c > "$TMP/c.out"
 eq "a muted fail between two: both others are printed" "$(printed "$TMP/c.out" | tr '\n' ' ')" "- disk-1 - disk-3 "
 grep -q 'CHECK known fail .*(muted)' "$TMP/c.err" && pass "a muted fail after the first line is still muted" || fail "a muted fail after the first line is still muted"
 : > "$NET/local.lines"; t0=$(date +%s%N)
-EXTRA='printf "%s\n" "first event" "second event" "first event"; sleep 300' once d > "$TMP/d.out"; rc=$?; ms=$((($(date +%s%N) - t0) / 1000000))
-eq "any event already in the pipe is printed, a repeat is not" "$rc $(tr '\n' '|' < "$TMP/d.out")" "0 first event|second event|"
+EXTRA='printf "%s\n" "first event" "[check-fail] CHECK x fail · a" "second event" "[check-fail] CHECK x fail · a" "[check-fail] CHECK y fail · b"; sleep 300' once d > "$TMP/d.out"; rc=$?; ms=$((($(date +%s%N) - t0) / 1000000))
+eq "behind another event the fails are printed too, a repeat and any other line are not" "$rc $(tr '\n' '|' < "$TMP/d.out")" "0 first event|[check-fail] CHECK x fail · a|[check-fail] CHECK y fail · b|"
 [ "$ms" -lt 8000 ] && pass "the watch ends by itself, not when its sources do" || fail "the watch ends by itself, not when its sources do ($ms ms)"
 t0=$(date +%s%N); EXTRA='setsid bash -c "trap \"\" TERM; while sleep 0.2; do date +%N; done" & sleep 300' once e > "$TMP/e.out"; ms=$((($(date +%s%N) - t0) / 1000000))
 [ "$ms" -lt 12000 ] && [ -s "$TMP/e.out" ] && pass "a source that ignores TERM and goes on writing does not hold it" || fail "a source that ignores TERM and goes on writing does not hold it ($ms ms)"
+EXTRA='echo "first event"; sleep 2.5; echo "[check-fail] CHECK late fail · a"; sleep 300' once f > "$TMP/f.out"
+eq "the first event ends the sources: a fail 2.5 s later is the next watch's" "$(cat "$TMP/f.out")" "first event"
+# a frozen wrapper passes no TERM on and KILLs nothing, so only the drain's own limit ends the reading
+EXTRA='echo "first event"; kill -STOP $PPID; while sleep 0.2; do echo "[check-fail] CHECK n fail · $((++n))"; done' once g > "$TMP/g.out"; rc=$?
+eq "a frozen wrapper and a source that goes on do not hold the watch" "$rc $(head -n 1 "$TMP/g.out")" "0 first event"
+# a fail written while the TERM is under way (the deduper finishes its print and its record) still passes the last writer
+cat > "$TMP/late.sh" <<'EOF'
+trap 'trap "" TERM; sleep 0.4; echo "a fail recorded as announced"; exit 0' TERM
+echo up; while :; do sleep 0.1; done
+EOF
+( set +u; eval "$(sed -n -e '/^lineout() {/,/^}/p' -e '/^CF_RUN=/p' "$ROOT/scripts/sen-watch.sh")"; export -f lineout
+  python3 -I "$ROOT/scripts/lib/die-with-parent.py" -- bash -c "$CF_RUN" "$TMP/late.sh" > "$TMP/late.out" & p=$!
+  for _ in $(seq 100); do [ -s "$TMP/late.out" ] && break; sleep 0.1; done; kill -TERM "$p"; wait "$p" )
+eq "a fail written while the watch is being ended passes the last writer" "$(tr '\n' '|' < "$TMP/late.out")" "up|a fail recorded as announced|"
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

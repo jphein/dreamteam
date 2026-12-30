@@ -227,15 +227,18 @@ export -f lineout
 CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
 unset CHECK_FAIL_HOST CHECK_FAIL_READ_MARKS      # set per follower below, never taken from the caller
 # The follower's test seams are honoured only with CHECK_FAIL_TEST_MODE=1; without it they are removed here too.
-[ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF CHECK_FAIL_UNREAD_AFTER
+[ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF CHECK_FAIL_UNREAD_AFTER CHECK_FAIL_FIRST_LINE
 # CHECK_FAIL_SETSID_DELAY=N (test mode only) holds the child N s before it becomes a session leader, to test a shutdown in that window.
 # The follower runs under die-with-parent.py, which makes its own session (as setsid did) and ends that session when
 # this shell dies, SIGKILL included (the EXIT trap below covers only the signals a trap can catch).
 CF_PARENT=$$
+# The deduper records a fail once it is written to this pipe, so lineout must pass it on although the watch is ended: it
+# ignores TERM and ends at the end of its input, which the follower's own TERM brings (die-with-parent.py KILLs after 1 s).
+CF_RUN='bash "$0" | { trap "" TERM; lineout ""; }'
 if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ -n "${CHECK_FAIL_SETSID_DELAY:-}" ]; then
-  ( sleep "$CHECK_FAIL_SETSID_DELAY"; DIE_WITH_PARENT_PPID=$CF_PARENT exec python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" ) &
+  ( sleep "$CHECK_FAIL_SETSID_DELAY"; DIE_WITH_PARENT_PPID=$CF_PARENT exec python3 -I "$CF_DIR/die-with-parent.py" -- bash -c "$CF_RUN" "$CF_DIR/check-fail-follow.sh" ) &
 else
-  DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" &
+  DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c "$CF_RUN" "$CF_DIR/check-fail-follow.sh" &
 fi
 CF_PID=$!
 CFH_PIDS=(); cf_hosts=" $(hostname -s 2>/dev/null || hostname) "      # the names that need no follower (more): this host first
@@ -245,7 +248,7 @@ while read -r h _ || [ -n "$h" ]; do
   [ -n "$h" ] || continue
   [[ $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "check-fail-hosts: not a host name: $h" >&2; continue; }
   cf_hosts="$cf_hosts$h "
-  CHECK_FAIL_HOST=$h DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" < /dev/null &
+  CHECK_FAIL_HOST=$h DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c "$CF_RUN" "$CF_DIR/check-fail-follow.sh" < /dev/null &
   CFH_PIDS+=("$!")
 done < <(cat "${SEN_WATCH_CHECK_HOSTS_FILE:-$HOME/.config/dreamteam/check-fail-hosts}" 2>/dev/null)
 # CF_PID is the wrapper (its TERM ends the follower's session); -$CF_PID is kept for a follower that leads its own
