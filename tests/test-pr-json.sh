@@ -530,6 +530,21 @@ for nm in gate merge cascade; do
   OUT=$(env "${GHENV[@]}" DREAMTEAM_PR_GATE="$GATE" DREAMTEAM_PR_MERGE="$MERGE" bash "$TMP/inj/$sc.sh" "${ar[@]}" o/r 1 2>"$TMP/err") || RC=$?
   jok "$nm: TERM as the emitter starts: one full object, signal:TERM, exit 143" 143 '.ok == false and .reason == "signal:TERM" and .exit_code == 143 and .repo == "o/r"'
 done
+# lines of this round no row above can see
+printf '#!/bin/sh\necho "{\\"tool\\":\\"other\\",\\"merged\\":true}"\n' > "$TMP/other"
+: > "$LOG"; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE "${GHENV[@]}" DREAMTEAM_PR_MERGE="$TMP/other" bash "$CASCADE" --json "${LG[@]}" o/r 1 2>"$TMP/err") || RC=$?
+jok "cascade, an object that is not pr-merge's: unknown, never merged" 0 '.ok == false and .outcome == "unknown" and .merged_count == 0 and (.prs | map(.outcome)) == ["unknown"]'
+printf '#!/bin/sh\necho "{\\"tool\\":\\"pr-merge\\",\\"merged\\":null}"\nexit 5\n' > "$TMP/kept"
+: > "$LOG"; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE "${GHENV[@]}" DREAMTEAM_PR_MERGE="$TMP/kept" bash "$CASCADE" --json "${LG[@]}" o/r 1 2>"$TMP/err") || RC=$?
+jok "cascade, exit 5 with merged unknown: stopped, branch_kept, the row unknown and not counted, exit 3" 3 '.ok == false and .reason == "branch_kept" and .merged_count == 0 and (.prs | map(.outcome)) == ["unknown"]'
+jrun "$MERGE" --allow-base main --dry-run --json o/r 1
+jok "merge, --json after --allow-base's value: found" 0 '.tool == "pr-merge" and .outcome == "would_merge"'
+jrun "$CASCADE" --gate-rc 1=0 --suite "1=bash tests/run.sh" --suite-sha 1=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 --ran-on 1=a-host --bogus --json o/r 1
+jok "cascade, --json after the gate options' values, in a usage error: found" 2 '.tool == "cascade" and .outcome == "usage"'
+mkdir -p "$TMP/tmpd"; JENV=(TMPDIR="$TMP/tmpd")
+sigrun TERM "GET_repos_o_r_compare_main...aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111" "$MERGE" --json --dry-run o/r 1; JENV=()
+jok "merge, TERM while the file list is read: signal:TERM, exit 143" 143 '.ok == false and .reason == "signal:TERM" and .merged == false'
+[ -z "$(ls -A "$TMP/tmpd")" ] && pass "…and the file list's temp file is gone" || fail "temp file left: $(ls -A "$TMP/tmpd")"
 
 echo "── without --json: byte-identical to main's scripts ──────────────"
 GITDIR="${PR_JSON_GIT:-$ROOT}"   # where main's copy is read from (a test run on a copy of the tree points it at a checkout)
