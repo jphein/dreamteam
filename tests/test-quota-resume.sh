@@ -571,6 +571,17 @@ off_line='fx-seat (seat wall: the seat path is off (QUOTA_RESUME_SEAT_TYPE is 0)
 sstart; echo typed > "$T/gap-mode"; working_pane "$T/seatpane.second"; ( unset QUOTA_RESUME_SEAT_TYPE; sreal )
 t "seat path on by default: a seat serving, the placeholder box, continue typed and Enter (Sen 12-26 01:4x)" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume: per-seat usage wall" "$1"' _ "$T/tmux.log"
 t "…and the line says resumed, with no off reason" bash -c 'grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$1" && ! grep -q "seat path is off" <<<"$1"' _ "$(L)"
+# NO INPUT BOX ON SCREEN (TOOLING-FRICTION 2026-12-18 19:14: a walled lane sat unseen; the piece of closed #534 that #576
+# did not carry): the notice is up, a seat serves, but no box is read, so nothing is typed AND the pane is named in the
+# CHECK line, never skipped in silence. SEATNB is the real capture with the frame's two rules removed: the ❯ line is
+# still there (look() finds it and the notice below it), but with no frame pane_plain reads no input box (none).
+SEATNB="$T/seat-wall-pane-noframe.txt"
+grep -v '────' "$SEATFX" > "$SEATNB"
+t "the frame-less variant reads none, a ❯ line and the notice under it still there" bash -c '[ "$(python3 -I "$1" --state < "$2")" = none ] && awk "/❯/ {b=NR} /Usage limit reached/ {n=NR} END {exit !(b && n && n > b)}" "$2"' _ "$ROOT/scripts/lib/pane_plain.py" "$SEATNB"
+cp "$SEATNB" "$T/seatpane"; sstart; sreal
+t "NO BOX: a seat serving, no input box read: no key at all, and the pane is named in the line" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: no input box read on screen: not typed into)" <<<"$2"' _ "$T/tmux.log" "$(L)"
+t "…named once: the no-box reason ends the pane's turn (no second reason from a later check)" bash -c '[ "$(grep -o "fx-seat (" <<<"$1" | wc -l)" = 1 ]' _ "$(L)"
+cp "$SEATFX" "$T/seatpane"
 # the off switch is EXACTLY 0: each of these values leaves the path on (a .strip() or a startswith would turn " 0"
 # or "0\n" off, and an unset/0-only test would pass it)
 printf -v NL0 '0\n'
