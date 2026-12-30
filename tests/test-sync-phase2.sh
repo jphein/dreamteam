@@ -170,6 +170,23 @@ rm "$C/hooks/link.sh"; ln -s b.sh "$C/hooks/link.sh"
 out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*"1 tracked entries not handled"*) [ "$(readlink "$C/hooks/link.sh")" = b.sh ] && ok "a symlink with another target: not handled, left pointing where it did" || bad "other target retargeted" ;; *) bad "other target: '$out'" ;; esac
 rm "$C/hooks/link.sh"; echo "a file, not a link" > "$C/hooks/link.sh"
 out=$(bash "$CP"); case "$out" in "CHECK config-pull warn · "*"1 tracked entries not handled"*) [ "$(cat "$C/hooks/link.sh")" = "a file, not a link" ] && [ ! -L "$C/hooks/link.sh" ] && ok "a regular file where a link is tracked: not handled, the file is kept" || bad "file at link path changed" ;; *) bad "file at link path: '$out'" ;; esac
+# entries are NAMED on stderr (the journal), never in the CHECK line (friction #269.2): one EDIT <path> per local edit and one
+# SKIP <path> per tracked entry not handled, at most 50, then a count of the rest. Here: link.sh is a regular file where the repo
+# has a link (SKIP), c.sh is a local edit (EDIT).
+echo "my c edit" > "$C/hooks/c.sh"
+err=$(res named 2>&1 >/dev/null)
+grep -qx "SKIP hooks/link.sh" <<< "$err" && grep -qx "EDIT hooks/c.sh" <<< "$err" && ok "the core names each entry it leaves alone: EDIT for a local edit, SKIP for an entry not handled" || bad "named entries: '$err'"
+out=$(bash "$CP" 2>"$TMP/cp.err"); [ "$(wc -l <<< "$out")" = 1 ] && grep -qx "EDIT hooks/c.sh" "$TMP/cp.err" && grep -qx "SKIP hooks/link.sh" "$TMP/cp.err" \
+  && ok "config-pull.sh keeps the CHECK line one line and lets the names through to stderr (the journal)" || bad "cp stderr: '$(cat "$TMP/cp.err")' / out '$out'"
+# the cap: 55 local edits name 50, then say how many more
+mkdir -p "$TMP/w/hooks/many"; for n in $(seq 1 55); do echo "m$n" > "$TMP/w/hooks/many/f$n"; done
+q -C "$TMP/w" add hooks/many; q -C "$TMP/w" commit -m many; q -C "$TMP/w" push origin main; bash "$CP" >/dev/null
+for n in $(seq 1 55); do echo "mine$n" > "$C/hooks/many/f$n"; done
+lhead=$(git --git-dir="$stdir/repo.git" rev-parse refs/remotes/origin/main)
+cres=$(res cap 2>"$TMP/cap.err"); ce=$(sed -n 's/.* edits=\([0-9]*\) .*/\1/p' <<< "$cres"); cs=$(sed -n 's/.* skipped=\([0-9]*\) .*/\1/p' <<< "$cres")
+[ "$(grep -cE '^(EDIT|SKIP) ' "$TMP/cap.err")" = 50 ] && [ "$((ce + cs))" -gt 50 ] && grep -qx "\.\.\. and $((ce + cs - 50)) more entries not named" "$TMP/cap.err" \
+  && ok "at most 50 entries are named, then the rest are counted" || bad "cap: $(grep -cE '^(EDIT|SKIP) ' "$TMP/cap.err") named of $((ce + cs)); tail: $(tail -n 2 "$TMP/cap.err")"
+rm -rf "$C/hooks/many"; rm -f "$C/hooks/c.sh"; bash "$CP" >/dev/null
 rm "$C/hooks/link.sh"; ln -s a.sh "$C/hooks/link.sh"
 # the right link behind a symlinked directory is not current: no component on the way is followed or created
 mkdir -p "$TMP/w/deep"; ln -s ../hooks/a.sh "$TMP/w/deep/l.sh"; q -C "$TMP/w" add deep/l.sh; q -C "$TMP/w" commit -m deeplink; q -C "$TMP/w" push origin main
