@@ -657,6 +657,11 @@ t "the empty-box variant reads as empty" bash -c '[ "$(python3 -I "$1" --state <
 sstart; echo typed > "$T/gap-mode"; echo 4 > "$T/second-from"; working_pane "$T/seatpane.second"; sreal
 t "an empty box: the text is typed, then Enter, and the line says so" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 2 ] && grep -q "^tmux send-keys -t %7 -l continue (auto-resume: per-seat usage wall, a seat serves again) \[" "$1" && grep -qxF "tmux send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: continue typed, resumed)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 t "…in that order, with a capture between the text and Enter (round 1 X3)" bash -c 'awk "/send-keys -t %7 -l/ {x=NR} /capture-pane -e -p -t %7/ && x && !e {c=NR} /send-keys -t %7 Enter/ {e=NR} END {exit !(x && c && e && x < c && c < e)}" "$1"' _ "$T/tmux.log"
+# Flow 74628087 (Oracle r1 dt 514 low 1): a text wider than the box wraps onto a second line inside the frame. Then
+# not_a_composer sees two lines between the rules and the gap capture's box line holds only the first part, so the pane
+# never gets Enter and every later run finds a typed box. The typed text must fit one line of a 40-column pane: with the
+# "❯ " prompt and the frame's margin, at most 36 characters.
+t "…the typed text fits one line of a 40-column pane (at most 36 characters), so it never wraps in the box" bash -c 'm=$(sed -n "s/^tmux send-keys -t %7 -l //p" "$1" | head -n 1); [ -n "$m" ] && [ "${#m}" -le 36 ]' _ "$T/tmux.log"
 # X3: the pane changes DURING the gap (the agent starts working, someone types): the text stays, no Enter
 sstart; echo working > "$T/gap-mode"; sreal
 t "a working marker appearing during the gap: the text is left in the box and Enter is NOT pressed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && ! grep -q "send-keys -t %7 Enter" "$1" && grep -q "fx-seat (seat wall: continue typed, changed during the gap: text left in the box, no Enter)" <<<"$2"' _ "$T/tmux.log" "$(L)"
