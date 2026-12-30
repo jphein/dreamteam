@@ -84,8 +84,8 @@
 # host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
 # A set HEAVY_RUN_MAX_HOLD, HEAVY_RUN_MAX_LOAD or HEAVY_RUN_MAX_PAYLOAD goes to the host with the job (they are enforced
-# there; ADMISSION CAP), and so do a set HEAVY_RUN_SLOTS and HEAVY_RUN_HOST_SLOTS (the slots are counted there; 12-26);
-# no other HEAVY_RUN_* does.
+# there; ADMISSION CAP); no other HEAVY_RUN_* does. The slot settings (HEAVY_RUN_SLOTS, HEAVY_RUN_HOST_SLOTS) never do:
+# the far host counts its own table, so no caller can raise its count (Oracle r1 F1 on #746).
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
@@ -220,7 +220,7 @@
 #   is 22 (HEAVY_RUN_MAX_LOAD up to 99999.999, HEAVY_RUN_MAX_PAYLOAD 0-999, HEAVY_RUN_ADMIT_POLL whole seconds,
 #   HEAVY_RUN_ADMIT_SETTLE 0 or 10-999; HEAVY_RUN_MAX_HOLD, for a heavy job, 0-999999, which used to fall back to 3600 unsaid). --probe and
 #   --queue never read it (--probe is never limited). A --host run is checked on the far host by its own heavy-run:
-#   the run sent there carries HEAVY_RUN_MAX_HOLD, HEAVY_RUN_MAX_LOAD, HEAVY_RUN_MAX_PAYLOAD and the slot settings when set here
+#   the run sent there carries HEAVY_RUN_MAX_HOLD, HEAVY_RUN_MAX_LOAD and HEAVY_RUN_MAX_PAYLOAD when they are set here
 #   (friction 2026-12-25 04:26: a granted longer hold was lost over ssh). A --detach unit carries every HEAVY_RUN_*.
 #
 #   heavy-run.sh --queue [--json] [--small | --long]
@@ -808,15 +808,12 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # here, this run already chose attached or capped: --attached keeps the inner run from capping again. Never sent over
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
-  # the hold cap, the admission limits and the slot count or table set here go with the run (friction 2026-12-25
-  # 04:26; slots 12-26: resubmits ran under the far default of 2); ssh carries no environment, so without this the
-  # far side applied its own defaults. Each limit was checked above (a bad one is 22); the far side checks the slot
-  # count it takes against 1-8 (22, CMD not run), as for its own settings.
+  # the hold cap and the admission limits set here go with the run (friction 2026-12-25 04:26); ssh carries no
+  # environment, so without this the far side applied its own defaults. Each was checked above (a bad one is 22).
+  # The slot settings stay here: sent, a HEAVY_RUN_SLOTS=8 beat the far host's own count of 4 (Oracle r1 F1 on #746).
   for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do
     [ -z "${!v:-}" ] || run="$run && export $v=$(q "${!v}")"
   done
-  [ -z "${HEAVY_RUN_SLOTS-}" ] || run="$run && export HEAVY_RUN_SLOTS=$(q "$HEAVY_RUN_SLOTS")"
-  [ -z "${HEAVY_RUN_HOST_SLOTS-}" ] || run="$run && export HEAVY_RUN_HOST_SLOTS=$(q "$HEAVY_RUN_HOST_SLOTS")"
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
   for a in "${ARTS[@]}"; do run="$run --expect-artifact $(q "$a")"; done
   [ "$SHARDSET" = 0 ] || run="$run --shard $(q "$SHARD")"   # ssh carries no environment (see SHARD)
