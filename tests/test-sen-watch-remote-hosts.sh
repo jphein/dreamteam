@@ -89,25 +89,36 @@ follow s5 alpha o5b; until_ '[ -s "$TMP/o5b" ]'; stop
 eq "its length counts over a restart" "$(lines 'cannot read alpha' "$TMP/o5b")" "1"
 
 # --- sen-watch.sh's block with a list
-sed -n -e '/^lineout() {/,/^}/p' -e '/^# CF-BEGIN/,/^# CF-END/p' "$W" > "$TMP/parent.sh"; echo wait >> "$TMP/parent.sh"
+sed -n -e '/^lineout() {/,/^}/p' -e '/^# CF-BEGIN/,/^# CF-END/p' "$W" > "$TMP/parent.sh"
+# what the cleanup leaves the moment it returns, before this shell's death makes the kernel end the rest
+cat >> "$TMP/parent.sh" <<'EOF'
+trap 'cf_cleanup; for d in "$SEN_WATCH_STATE" "$SEN_WATCH_STATE"/hosts/*/; do [ -d "$d" ] || continue; flock -n "$d/check-fail.lock" true && echo free || echo held; done > "$SEN_WATCH_STATE/atexit"' EXIT
+wait
+EOF
 self=$(hostname -s 2>/dev/null || hostname)
 parent() {   # parent <state dir> <out> [VAR=value ...]: the block in the background; FP = its pid
   local s=$1 o=$2; shift 2
   env CF_DIR="$ROOT/scripts/lib" SEN_WATCH_STATE="$TMP/$s" SEN_WATCH_CHECK_SRC="cat $NET/local.lines; exec sleep 300" "$@" bash "$TMP/parent.sh" > "$TMP/$o" 2> "$TMP/$o.err" & FP=$!; }
 net; L 1 here disk-space fail full > "$NET/local.lines"
 L 1 alpha disk-space fail full > "$NET/alpha.txt"; L 1 beta disk-space fail full > "$NET/beta.txt"; : > "$NET/gamma.txt"; : > "$NET/gamma.down"; : > "$NET/$self.txt"
-printf '# hosts\nalpha\n\n  beta   # the second\ngamma\nalpha\n%s\n-oProxyCommand=x\n' "$self" > "$TMP/hosts"
+printf '# hosts\n#delta\nalpha\n\n  beta   # the second\ngamma#glued\nalpha\n%s\n-oProxyCommand=x\n' "$self" > "$TMP/hosts"
 parent s6 o6 SEN_WATCH_CHECK_HOSTS_FILE="$TMP/hosts"
 until_ '[ "$(lines "CHECK disk-space" "$TMP/o6")" -ge 3 ] && grep -q gamma "$NET/calls"'
 eq "the same fail on this host and on two others is three lines" "$(sort "$TMP/o6")" "$(printf '[check-fail] CHECK disk-space fail · full · daily%s\n' '' ' (on alpha)' ' (on beta)' | sort)"
 eq "each listed host is read by one follower; this host, a repeat and a bad name by none" "$(grep -o -- '-- [^ ]* journalctl' "$NET/calls" | sort -u | tr '\n' ' ')" "-- alpha journalctl -- beta journalctl -- gamma journalctl "
+grep -q 'holds the lock' "$TMP/o6.err" && fail "a repeat starts no second follower" || pass "a repeat starts no second follower"
 eq "alpha is asked once" "$(lines '-- alpha ' "$NET/calls")" "1"
 grep -q 'not a host name: -oProxyCommand=x' "$TMP/o6.err" && pass "a bad name in the list is said" || fail "a bad name in the list is said"
 [ "$(own_pids | wc -l)" -gt 3 ] && pass "control: this run's processes are seen" || fail "control: this run's processes are seen"
-kill -TERM "$FP"; wait "$FP"; rc=$?; until_ '[ -z "$(own_pids)" ]'
+kill -TERM "$FP"; wait "$FP"; rc=$?
+until_ '[ -z "$(own_pids)" ]'
 eq "TERM ends every follower" "$rc $(own_pids | wc -l)" "143 0"
-free=1; for d in "$TMP/s6" "$TMP"/s6/hosts/alpha "$TMP"/s6/hosts/beta; do [ -e "$d/check-fail.lock" ] && flock -n "$d/check-fail.lock" true || free=0; done
-eq "and every lock is free" "$free" "1"
+eq "and the cleanup returns with this host's lock and all three others free (the next watch starts at once)" "$(sort "$TMP/s6/atexit" | uniq -c | tr -s ' ')" " 4 free"
+
+net; L 1 here disk-space fail full > "$NET/local.lines"; L 1 alpha disk-space fail full > "$NET/alpha.txt"; echo alpha > "$TMP/hosts1"
+parent s10 o10 SEN_WATCH_CHECK_HOSTS_FILE="$TMP/hosts1"; until_ '[ "$(lines . "$TMP/o10")" -ge 2 ]'; n=$(own_pids | wc -l)
+kill -KILL "$FP"; wait "$FP" 2>/dev/null; until_ '[ -z "$(own_pids)" ]'
+[ "$n" -gt 3 ] && [ -z "$(own_pids)" ] && pass "KILL of the watch ends every follower too" || fail "KILL of the watch ends every follower too ($n before, $(own_pids | wc -l) after)"
 
 net; L 1 here disk-space fail full > "$NET/local.lines"; : > "$NET/alpha.txt"
 parent s7 o7 SEN_WATCH_CHECK_HOSTS_FILE="$TMP/none"; until_ '[ -s "$TMP/o7" ]'; sleep 0.5; kill -TERM "$FP"; wait "$FP" 2>/dev/null

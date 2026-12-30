@@ -216,7 +216,8 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
 }
 ( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
 # CHECK fail watcher (friction a30cd43/3e8416e: a lane-liveness fail ran 17 h unseen). Follows THIS host's user journal
-# only (other hosts' fails are out of scope) and prints each NEW `CHECK <name> fail` state once as "[check-fail] ...";
+# and, over ssh, that of each host in ~/.config/dreamteam/check-fail-hosts (SEN_WATCH_CHECK_HOSTS_FILE; one name per line,
+# "#" starts a comment; no file, no other host), one follower and one state dir per host, and prints each NEW `CHECK <name> fail` state once as "[check-fail] ...";
 # state in $STATE/check-fail-state.json survives a restart (scripts/lib/check-fail-dedupe.py). Own session, so the EXIT
 # trap kills the whole pipeline (journalctl included), not just a subshell.
 # A bash EXIT trap does not run on a fatal signal, so TERM/INT/HUP are routed to `exit` (status kept: 128+n) and
@@ -224,8 +225,9 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
 # CF-BEGIN
 export -f lineout
 CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
+unset CHECK_FAIL_HOST CHECK_FAIL_READ_MARKS      # set per follower below, never taken from the caller
 # The follower's test seams are honoured only with CHECK_FAIL_TEST_MODE=1; without it they are removed here too.
-[ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF
+[ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF CHECK_FAIL_UNREAD_AFTER
 # CHECK_FAIL_SETSID_DELAY=N (test mode only) holds the child N s before it becomes a session leader, to test a shutdown in that window.
 # The follower runs under die-with-parent.py, which makes its own session (as setsid did) and ends that session when
 # this shell dies, SIGKILL included (the EXIT trap below covers only the signals a trap can catch).
@@ -236,6 +238,16 @@ else
   DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" &
 fi
 CF_PID=$!
+CFH_PIDS=(); cf_hosts=" $(hostname -s 2>/dev/null || hostname) "      # the names that need no follower (more): this host first
+while read -r h _ || [ -n "$h" ]; do
+  h=${h%%#*}
+  case "$cf_hosts" in *" $h "*) continue;; esac
+  [ -n "$h" ] || continue
+  [[ $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "check-fail-hosts: not a host name: $h" >&2; continue; }
+  cf_hosts="$cf_hosts$h "
+  CHECK_FAIL_HOST=$h DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" < /dev/null &
+  CFH_PIDS+=("$!")
+done < <(cat "${SEN_WATCH_CHECK_HOSTS_FILE:-$HOME/.config/dreamteam/check-fail-hosts}" 2>/dev/null)
 # CF_PID is the wrapper (its TERM ends the follower's session); -$CF_PID is kept for a follower that leads its own
 # group. The PID itself is signalled too; then wait (bounded, 2 s) for it to go, so the lock is free when this returns.
 # Everything is TOLD FIRST, then the follower is waited for (Flow 8876a395): waiting on the follower before telling the
@@ -250,11 +262,12 @@ cf_cleanup() {
   [ -z "${PC_PID:-}" ] || { kill -TERM "$PC_PID" 2>/dev/null; PC_PID=; }
   [ -z "${AM_PID:-}" ] || { kill -TERM "$AM_PID" 2>/dev/null; AM_PID=; }
   if [ "$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')" = "$$" ]; then trap '' TERM; kill -TERM -- "-$$" 2>/dev/null; fi
+  local p; for p in "${CFH_PIDS[@]}"; do kill -TERM -- "-$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; done
   [ -n "${CF_PID:-}" ] || return 0
   kill -TERM -- "-$CF_PID" 2>/dev/null; kill -TERM "$CF_PID" 2>/dev/null
-  # then wait (bounded, 2 s) for the follower, so the lock is free when this returns
-  local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$CF_PID" 2>/dev/null); case "$st" in ""|Z*) break;; esac; sleep 0.1; done
-  CF_PID=
+  # then wait (bounded, 2 s) for the followers, so their locks are free when this returns
+  local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$(IFS=,; echo "$CF_PID${CFH_PIDS[*]:+,${CFH_PIDS[*]}}")" 2>/dev/null | grep -v '^Z'); [ -n "$st" ] || break; sleep 0.1; done
+  CF_PID=; CFH_PIDS=()
 }
 trap cf_cleanup EXIT
 trap 'exit 143' TERM
