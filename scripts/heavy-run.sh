@@ -1578,11 +1578,12 @@ CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice 
 # as a script: bash -n still checks it, a `(return 0)` test still says "not sourced", set -u still ends with 1, and nothing
 # goes in the environment (env -i works). What differs: BASH_SOURCE, bash's own error messages and a set -x trace name the
 # copy (same base name), and the trace shows the BASH_ARGV0 assignment. Not snapshotted, and said: a script whose code (not
-# a comment) names BASH_SOURCE; a wrapper that changes directory first (env -C, --chdir: the name would be looked up in the
-# wrong place); an interpreter option other than a flag cluster without c, s or i, -o/-O NAME, --, or a long option without
-# a value; a bash older than 5 (no BASH_ARGV0); a copy that cannot be made. sh and dash cannot set $0, and python, perl, node
-# and ruby compile the whole file at start: their scripts run as given, as does a script that is CMD's program. A run ended
-# by SIGKILL leaves its directory; a later run removes s.XXXXXX directories older than 7 days, and nothing else.
+# a comment) names BASH_SOURCE; a wrapper that changes directory first (env -C or --chdir in any spelling, --ch=DIR and
+# -iCDIR too: the name would be looked up in the wrong place); an interpreter option other than a flag cluster without c, s
+# or i, -o/-O NAME, --, or a long option without a value; a bash older than 5 (no BASH_ARGV0); a copy that cannot be
+# made. sh and dash cannot set $0, and python, perl, node and ruby compile the whole file at start: their scripts run as
+# given, as does a script that is CMD's program. A run ended by SIGKILL leaves its directory; a later run removes
+# s.XXXXXX directories older than 7 days, and nothing else.
 SNAPD=""
 snapshot_job() {   # sets SNAPCMD (CMD, its script word now the copy); 1 when the job runs as given
   local at ii i w script base k opt=0 hits name; local -a v=("$@")
@@ -1593,7 +1594,7 @@ snapshot_job() {   # sets SNAPCMD (CMD, its script word now the copy); 1 when th
   script=${v[$i]}
   for ((k = 0; k < ii; k++)); do
     case "${v[$k]}" in
-      -C*|--chdir|--chdir=*) echo "heavy-run: $(clean "$script" 160) is not snapshotted (CMD changes directory first: $(clean "${v[$k]}" 40)); an edit to it while the job runs reaches the job" >&2; return 1 ;;
+      -C*|--ch*|-[!-]*C*) echo "heavy-run: $(clean "$script" 160) is not snapshotted (CMD changes directory first: $(clean "${v[$k]}" 40)); an edit to it while the job runs reaches the job" >&2; return 1 ;;
     esac
   done
   for ((k = ii + 1; k < i; k++)); do
