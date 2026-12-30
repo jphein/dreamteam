@@ -3,6 +3,7 @@
 # home per host, a fake ssh (DREAMTEAM_MODEL_DEFAULT_SSH) that runs the probe with that host's fixture as HOME, a
 # private checks dir, no network. The fixture tree is hashed around every run: the check only reads.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 S="${MODELDEFAULT_SCRIPT:-$ROOT/scripts/model-default-check.sh}"
 TMP="$(mktemp -d)"; trap 'chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM

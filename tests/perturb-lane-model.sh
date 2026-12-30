@@ -6,6 +6,7 @@
 # launch: section 9 of tests/test-lane-registry.sh on that suite's own harness · check: tests/test-lane-model-check.sh
 # The last line is "problems=<n>"; exit 0 only when n is 0.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; J=4
 [ "${1:-}" = -j ] && [[ "${2:-}" =~ ^[1-9][0-9]?$ ]] && J=$2
