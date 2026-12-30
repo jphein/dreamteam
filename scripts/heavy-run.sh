@@ -64,6 +64,11 @@
 # what it starts, and a run that finds it set is not capped again: the outer limit already bounds it, and a copy
 # that ignored --attached could otherwise cap itself again and again, each in a new process group.
 #
+# UNDER TIMEOUT (friction 2026-12-29 12:20; Sen 12-29 12:21: bound the job, never the wait): `timeout N heavy-run.sh ... -- CMD`
+# counts the queue wait too, so a busy host ends the run before CMD starts, with no result. A run that may wait and whose parent is
+# timeout(1) says so once and goes on. The forms that hold: `heavy-run.sh --wait SECS -- timeout SECS CMD`, or --detach LOG.
+# Only the direct parent is looked at: a timeout further up (around a shell or an ssh) is not seen.
+#
 # --host runs the job on a lane host instead of here (Sen 2026-12-15 05:10, Flow 2c575e47: serialhub, gpu0, gpu1).
 # `auto` looks at the hosts in HEAVY_RUN_HOSTS (default "serialhub gpu0 gpu1"), in that order, and takes the FIRST
 # that its own `heavy-run.sh --probe` calls free (no live run queued, the lock free); when none is free it waits (up to
@@ -941,6 +946,12 @@ if [ -n "$DETACH" ]; then
   echo "heavy-run: detached as $unit.service, class $CLASS${SHW}; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
   exit 0
 fi
+# started under timeout(1) (see UNDER TIMEOUT in the header); a capped run's timeout is our own, and --host on this host execs
+# back into this script with the same pid, so the line is said once
+if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$WAIT" != 0 ] && [ -z "${HEAVY_RUN_CAPPED:-}" ] \
+  && [ "${HEAVY_RUN_TIMEOUT_SAID:-}" != "$$" ] && [ "$(cat "/proc/$PPID/comm" 2>/dev/null)" = timeout ]; then
+  echo "heavy-run: started under timeout(1): its limit also counts the wait in the queue, so it can end this run before CMD starts, with no result; limit the job instead: heavy-run.sh --wait SECS -- timeout SECS CMD, or --detach LOG" >&2
+fi
 if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
   # (--probe and --queue are reads that end at once: never capped; friction 214a367: a capped --queue printed usage, no queue)
   MAX=${HEAVY_RUN_ATTACHED_MAX:-60}; [[ "$MAX" =~ ^[1-9][0-9]{0,5}$ ]] || MAX=60
@@ -995,6 +1006,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   [ "$SHARDSET" = 0 ] || run="$run --shard $(q "$SHARD")"   # ssh carries no environment (see SHARD)
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
+  export HEAVY_RUN_TIMEOUT_SAID=$$   # the exec below keeps this pid (see UNDER TIMEOUT)
   if islocal "$pick"; then exec bash -c "$run"; fi
   exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$pick" "$run"
 fi
