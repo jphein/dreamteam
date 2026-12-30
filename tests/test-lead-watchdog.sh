@@ -575,7 +575,7 @@ def_id=$(sed -n 's/^readonly LEAD_MODEL_DEFAULT=\([a-z0-9.-]*\)$/\1/p' "$here/sc
 #      session id and the directory, and the record says anything else, the record is rewritten and Sen is told once.
 #      What is believed (xreview round 1): the process is named claude, its file names ITS pid and carries a procStart equal
 #      to its start time in /proc, the file is a plain one of ours, and the Claude nearest the pane's shell decides alone.
-LIVE=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee; INNER=bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee
+LIVE=$(printf "%08x" $(( ($$ * 131071 + RANDOM * 32768 + RANDOM) & 0xffffffff )))-bbbb-cccc-dddd-eeeeeeeeeeee; INNER=$(printf "%08x" $(( 0x${LIVE:0:8} ^ 1 )))-bbbb-cccc-dddd-eeeeeeeeeeee   # per run, as SID (S8): a second suite at once holds ITS ids, never ours
 export LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0
 printf '#!/bin/bash\necho "$*" >> "%s/mail.log"\nexit 0\n' "$T" > "$T/bin/log-mail"; chmod +x "$T/bin/log-mail"
 # a Claude that runs a second Claude (both comm `claude`): the outer one is the lead, the inner a headless run it started
@@ -601,7 +601,7 @@ sess_file lwtest:1.1 "$CWDR"; sed -i "s/^session=.*/session=$OTHER/" "$T/state/l
 out=$(wd)
 { grep -qx "session=$LIVE" "$T/state/lead.session" && grep -qx "pane=lwtest:0.0" "$T/state/lead.session" && grep -qx "cwd=$CWDR" "$T/state/lead.session" && [ "$(stat -c %a "$T/state/lead.session")" = 600 ]; } \
   && ok "reconcile: a record naming another pane and session is rewritten from the live lead (0600)" || bad "reconcile rewrite: $(cat "$T/state/lead.session")"
-grep -q "lead.session corrected: .*the live lead is aaaaaaaa in lwtest:0.0" "$T/mail.log" && [ "$(wc -l < "$T/mail.log")" = 1 ] && ok "…and Sen is told, once" || bad "reconcile mail: $(cat "$T/mail.log")"
+grep -q "lead.session corrected: .*the live lead is ${LIVE:0:8} in lwtest:0.0" "$T/mail.log" && [ "$(wc -l < "$T/mail.log")" = 1 ] && ok "…and the lead is told, once" || bad "reconcile mail: $(cat "$T/mail.log")"
 grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 has a running child' <<<"$out" && ok "…and the same tick judges liveness by the corrected pane" || bad "reconcile line: $out"
 : > "$T/mail.log"; ino=$(stat -c %i "$T/state/lead.session"); out=$(wd)
 { [ "$(stat -c %i "$T/state/lead.session")" = "$ino" ] && [ ! -s "$T/mail.log" ]; } && ok "a record that already matches is not rewritten and nobody is told" || bad "matching record touched: ino $ino -> $(stat -c %i "$T/state/lead.session"), mail $(cat "$T/mail.log")"
@@ -675,11 +675,19 @@ grep -q '^CHECK lead-liveness ok · pane lwtest:0.0 runs a Claude as its own pro
 kill "$PP" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null; rm -rf "$T/bin-nochild" "$T/nochild.fifo"
 #      Positive control, today's rule kept: a pane whose own process is a plain SHELL with no child is no lead. The
 #      launcher is typed into it.
+#      Meanwhile a second copy of this suite runs on the host (two gates at once): its stub Claude carries ITS run's lead
+#      id. The other run's id is this file's own LIVE line, read in a new shell; a process holds it in its command line.
+#      Only a fixed id would make it ours, and the watchdog would then see the lead alive outside the pane.
+OTHER_LIVE=$(bash -c "$(grep -m1 '^LIVE=' "$0")"'; echo "$LIVE"')
+bash -c 'sleep 120; :' "$OTHER_LIVE" & OTHER_RUN=$!   # two commands: bash stays, its command line keeps the id
+for _i in $(seq 1 20); do grep -qaF -e "$OTHER_LIVE" "/proc/$OTHER_RUN/cmdline" 2>/dev/null && break; sleep 0.1; done
+grep -qaF -e "$OTHER_LIVE" "/proc/$OTHER_RUN/cmdline" 2>/dev/null && ok "control: another run's lead id is held on the host" || bad "control: no process holds the other run's id '$OTHER_LIVE'"
 fresh ""; reset; SID=$LIVE sess_file lwtest:0.0 "$CWDR"; rm -rf "$T/sessions"
 PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')
 { [ "$(cat "/proc/$PP/comm" 2>/dev/null)" = bash ] && [ -z "$(pgrep -P "$PP")" ]; } && ok "control: the pane's own process is a shell with no child" || bad "control: comm $(cat "/proc/$PP/comm" 2>&1), children '$(pgrep -P "$PP" | tr '\n' ' ')'"
 out=$(wd)
-{ [ -e "$T/claude.starts" ] && grep -q '^CHECK lead-liveness ok · relaunched ' <<<"$out"; } && ok "a shell with no child in the lead's pane is still no lead: the launcher is typed and the lead relaunched" || bad "shell pane not relaunched: $out"
+{ [ -e "$T/claude.starts" ] && grep -q '^CHECK lead-liveness ok · relaunched ' <<<"$out"; } && ok "a shell with no child in the lead's pane is still no lead: the launcher is typed and the lead relaunched (another run's lead id held on the host meanwhile)" || bad "shell pane not relaunched: $out"
+kill "$OTHER_RUN" 2>/dev/null; wait "$OTHER_RUN" 2>/dev/null
 #      A childless Claude that is the pane's process but names ANOTHER session than the record: the reconcile path as it
 #      is today (the record is rewritten to the live session and Sen is told once), and the tick then sees that Claude.
 tmux -L $LW kill-server 2>/dev/null; reset; sleep 0.5
@@ -690,7 +698,7 @@ PP=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}')
 rm -rf "$T/sessions"; sfile "$PP" interactive "$LIVE" "$CWDR"; SID=$OTHER sess_file lwtest:0.0 "$CWDR"; : > "$T/mail.log"
 out=$(wd)
 grep -qx "session=$LIVE" "$T/state/lead.session" && ok "another session in the record: reconcile rewrites it to the pane's Claude, as today" || bad "reconcile, childless pane Claude: $(cat "$T/state/lead.session")"
-grep -q "lead.session corrected: .*the live lead is aaaaaaaa in lwtest:0.0" "$T/mail.log" && [ "$(wc -l < "$T/mail.log")" = 1 ] && ok "…and Sen is told, once" || bad "reconcile mail, childless pane Claude: $(cat "$T/mail.log")"
+grep -q "lead.session corrected: .*the live lead is ${LIVE:0:8} in lwtest:0.0" "$T/mail.log" && [ "$(wc -l < "$T/mail.log")" = 1 ] && ok "…and the lead is told, once" || bad "reconcile mail, childless pane Claude: $(cat "$T/mail.log")"
 PP2=$(tmux -L $LW display -p -t lwtest:0.0 '#{pane_pid}' 2>/dev/null)
 { [ "$PP2" = "$PP" ] && kill -0 "$PP" 2>/dev/null && [ ! -e "$T/claude.starts" ]; } && ok "…and that Claude is not respawned or relaunched" || bad "reconciled childless pane Claude respawned: pid $PP -> ${PP2:-none}; $out"
 kill "$PP" 2>/dev/null; tmux -L $LW kill-server 2>/dev/null; rm -rf "$T/bin-nochild" "$T/nochild.fifo"
@@ -904,21 +912,21 @@ rm -f "$T/state/lead-watchdog.off"
 
 rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; stale; dprep; rm -f "$T/claude.args"
 out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --dry-run)   # the reconcile group unset both
-grep -q "^DRY would rewrite lead.session: it said session ${OTHER:0:8} in lwtest:0.0, directory $CWDR; the live lead is aaaaaaaa in lwtest:0.0, directory $CWDR (not written)" <<<"$out" \
+grep -q "^DRY would rewrite lead.session: it said session ${OTHER:0:8} in lwtest:0.0, directory $CWDR; the live lead is ${LIVE:0:8} in lwtest:0.0, directory $CWDR (not written)" <<<"$out" \
   && [ "$(cat "$T/state/lead.session")" = "$STALE" ] && ok "dry run: a stale record is shown with what it would become, and not rewritten" || bad "dry reconcile: $out $(cat "$T/state/lead.session")"
 untouched "stale record"
 # xreview r1 on PR 588: the rest of the dry run decides from the record as it would have been rewritten (held in memory)
-grep -q "^DRY record: session aaaaaaaa pane lwtest:0.0 cwd $CWDR .*launch=bash .* (as the rewrite would write it)" <<<"$out" && ! grep -q 'relaunch by hand' <<<"$out" \
+grep -q "^DRY record: session ${LIVE:0:8} pane lwtest:0.0 cwd $CWDR .*launch=bash .* (as the rewrite would write it)" <<<"$out" && ! grep -q 'relaunch by hand' <<<"$out" \
   && ok "dry run: after a would-rewrite, the rest of the run reads the rewritten record, not the stale file" || bad "dry reconcile carry: $out"
 rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; printf 'garbage\n' > "$T/state/lead.session"; dprep; rm -f "$T/claude.args"
 out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 drun --dry-run)
-grep -q "^DRY would rewrite lead.session: " <<<"$out" && grep -q "^DRY record: session aaaaaaaa" <<<"$out" && ! grep -q 'no valid lead.session' <<<"$out" && [ "$(cat "$T/state/lead.session")" = garbage ] \
+grep -q "^DRY would rewrite lead.session: " <<<"$out" && grep -q "^DRY record: session ${LIVE:0:8}" <<<"$out" && ! grep -q 'no valid lead.session' <<<"$out" && [ "$(cat "$T/state/lead.session")" = garbage ] \
   && ok "dry run: a corrupt record with a live lead is shown repaired and the run goes on from it (the file stays as it was)" || bad "dry corrupt: $out"
 untouched "corrupt record"
 # xreview r2 on PR 588 #4: a FIFO where the record should be does not hang a dry run either (the rewrite is held in memory)
 rm -rf "$T/sessions"; fresh ""; live "claude"; K=$(pane_kids); K=${K% }; sfile "$K" interactive "$LIVE" "$CWDR"; rm -f "$T/state/lead.session"; mkfifo "$T/state/lead.session"; dprep; rm -f "$T/claude.args"
 t0=$(date +%s); out=$(LEAD_CLAUDE_SESSIONS="$T/sessions" DREAMTEAM_LEAD_PANE=lwtest:0.0 timeout 30 env LEAD_WATCHDOG_MAIL="$T/bin/log-mail" bash "$WD" --dry-run 2>&1); t1=$(date +%s)
-{ [ "$((t1 - t0))" -le 15 ] && [ -p "$T/state/lead.session" ] && grep -q "^DRY record: session aaaaaaaa" <<<"$out"; } \
+{ [ "$((t1 - t0))" -le 15 ] && [ -p "$T/state/lead.session" ] && grep -q "^DRY record: session ${LIVE:0:8}" <<<"$out"; } \
   && ok "dry run: a FIFO where the record should be does not hang it; the record is shown as rebuilt and the FIFO is left" || bad "dry FIFO: $((t1 - t0)) s, $out"
 untouched "FIFO record"
 rm -f "$T/state/lead.session"
