@@ -55,8 +55,10 @@ subagent needs `MODEL-REASON:` as the prompt's first line (hook `~/.claude/hooks
 ## Local first (JP #5489, 2026-12-20: "always utilize our local GPU models when we can")
 
 A lane gives a task in this table to our own GPUs first, through its forge alias. It uses a paid model (a Claude seat,
-Haiku included, or a paid API) only when the local answer fails that task's check, and says so where it reports the work:
-`local failed: <check>`. "It is quicker" is not a reason. The tables above still decide which paid model does the rest.
+Haiku included, or a paid API) only when the local answer fails that task's check, and says so where it reports the
+work: `local failed: <check>`. A paid call through the gateway carries the same record as a request tag,
+`local-failed:<check>` (`metadata.tags` in the body). "It is quicker" is not a reason. The tables above still decide
+which paid model does the rest.
 
 | task | forge alias | local model | the check that allows paid |
 |---|---|---|---|
@@ -83,10 +85,11 @@ B60 is Ember's model, `b60-qwen36-coder`, on familiar's Arc Pro B60.
 Mechanism: the forge's routing rule `local-first` refuses an alias marked `mechanical: true` whose chain does not start
 on a local model. CHECK local-model-share (teamclaude, Mondays 05:20, Flow 50167443) reads a week of the gateway's
 spend log: calls and tokens served local and paid, per key alias, on those aliases (`mail-sort`, `star-route`,
-`brief-summary`, `dream-judge`, `embed`). It fails on any call served by a provider it lists as paid and names the key;
-a provider it does not know, a week in which no local model served a call, and a week with no calls are each a warn,
-never an ok. Not covered, no mechanism yet (2026-12-29): the other aliases, and table work a lane gives straight to a
-Claude seat or a Haiku subagent, which never reaches the gateway.
+`brief-summary`, `dream-judge`, `embed`). It fails on a paid call without that tag, naming the key, and on a call
+served by a provider it does not know; a week in which no local model served a call, and a week with no calls, are each
+a warn, never an ok. The tag is the caller's claim: nothing checks that it is true. Not covered, no mechanism yet
+(2026-12-29): the other aliases, and table work a lane gives straight to a Claude seat or a Haiku subagent, which never
+reaches the gateway.
 
 ## Lane hosts
 
