@@ -33,6 +33,7 @@ pass() { echo "PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+. "$(dirname "$0")/lib/merger-map.sh"; merger_map_for_tests "$TMP" o/r   # pr-merge.sh merges only for a listed merger (practice 11)
 FIX="$TMP/fix"; mkdir -p "$FIX"
 
 # ── the gh stub ──────────────────────────────────────────────────────────────
@@ -106,7 +107,7 @@ checks() { # checks <sha> <name@conclusion@status> …
 }
 pull() { # pull <pr> <sha> <draft> <state> <merged> <branch> <base>
   fixture "GET_repos_o_r_pulls_$1" <<JSON
-{"number":$1,"title":"a change","head":{"sha":"$2","ref":"$6"},"base":{"ref":"$7","repo":{"default_branch":"main"}},
+{"number":$1,"title":"a change","head":{"sha":"$2","ref":"$6"},"base":{"ref":"$7","repo":{"default_branch":"main","full_name":"o/r"}},
  "draft":$3,"state":"$4","merged":$5,"changed_files":1}
 JSON
   # pr-merge.sh's Sen-stamp gate (#457) reads the PR's file list by head sha: one ordinary file, no sensitive path, so
@@ -282,6 +283,7 @@ usage_case "a PR number that is not a number"          o/r 1a
 # negative control: valid edge names are NOT usage errors (they reach the API: a GET, no exit 2)
 long39=$(printf 'a%.0s' $(seq 39)); name100=$(printf 'n%.0s' $(seq 100)); hyph39="$(printf 'a-%.0s' $(seq 19))a"
 for goodrepo in a-b/r "$long39/r" "$hyph39/r" "o/$name100" jphein/r.name_x-1 A1-b2-C3/.github; do
+  printf '%s test-lane\n' "$goodrepo" >> "$TMP/mergers.test"   # listed, so the merger check lets it reach the API
   : > "$TMP/calls.log"; run "$MERGE" --dry-run "$goodrepo" 1
   if [ "$RC" -ne 2 ] && grep -q "^GET repos/$goodrepo/pulls/1" "$TMP/calls.log"; then pass "valid repo '${goodrepo:0:24}' reaches the API"
   else fail "valid repo '$goodrepo' refused — exit $RC; calls: $(cat "$TMP/calls.log")"; fi

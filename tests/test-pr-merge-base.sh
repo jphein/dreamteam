@@ -6,6 +6,7 @@ set -uo pipefail
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prmb.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+. "$(dirname "$0")/lib/merger-map.sh"; merger_map_for_tests "$t" o/r   # pr-merge.sh merges only for a listed merger (practice 11)
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 HEAD=abc1234def5678abc1234def5678abc1234def56
 cat > "$t/gh" <<'FAKE'
@@ -18,7 +19,7 @@ case "$*" in
   *"--jq .changed_files"*) echo 1 ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
   *"/pulls/7"*) case "$*" in
-      *default_branch*) printf 'title\t7\tbr\t%s\t%s\t%s\n' "$BASE" "$HEAD" "${DEFAULT-main}" ;;
+      *default_branch*) printf 'title\t7\tbr\t%s\t%s\t%s\t%s\n' "$BASE" "$HEAD" "${DEFAULT-main}" o/r ;;
       *) printf 'title\t7\tbr\t%s\t%s\n' "$BASE" "$HEAD" ;; esac ;;
   *"/commits/"*) echo 1111111111 ;;
 esac

@@ -10,6 +10,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 C="$ROOT/scripts/cascade.sh"
 [ -n "${CASCADE_SCRIPT-}" ] && C=$CASCADE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/cascadelg.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+. "$(dirname "$0")/lib/merger-map.sh"; merger_map_for_tests "$t" o/r   # pr-merge.sh merges only for a listed merger (practice 11)
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 HEAD=abc1234def5678abc1234def5678abc1234def56
 MERGE40=9999999999999999999999999999999999999999
@@ -29,8 +30,8 @@ case "$*" in
   *"/commits/$HEAD"*".commit.tree.sha"*) echo "$TREE" ;;
   *"--jq .changed_files"*) echo 1 ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
-  *"/pulls/8"*) case "$*" in *default_branch*) printf 'title\t8\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t8\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # pr-merge.sh's base check reads .base.repo.default_branch (#747)
-  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;
+  *"/pulls/8"*) case "$*" in *default_branch*) printf 'title\t8\tbr\tmain\t%s\tmain\to/r\n' "$HEAD" ;; *) printf 'title\t8\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # pr-merge.sh's base check reads .base.repo.default_branch (#747)
+  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\to/r\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;
   *"/commits/HEAD"*) echo "$MERGE40" ;;
   *"/commits/main"*) echo "$MERGE40" ;;
 esac

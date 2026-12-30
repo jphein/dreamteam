@@ -7,6 +7,7 @@ set -uo pipefail
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prmgl.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+. "$(dirname "$0")/lib/merger-map.sh"; merger_map_for_tests "$t" o/r   # pr-merge.sh merges only for a listed merger (practice 11)
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 HEAD=abc1234def5678abc1234def5678abc1234def56
 cat > "$t/gh" <<'FAKE'
@@ -22,7 +23,7 @@ case "$*" in
   *"/pulls/7/files"*) jq '.files' "$T/compare.json" | jq -r "$q" ;;
   *"--jq .changed_files"*) jq '.files | length' "$T/compare.json" ;;
   *"--jq .head.sha"*) echo "$HEAD" ;;
-  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # main's base check reads the default branch in the same answer
+  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\to/r\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # main's base check reads the default branch in the same answer
   *"/commits/main"*) echo 8888888888888888888888888888888888888888 ;;
 esac
 FAKE

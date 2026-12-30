@@ -8,6 +8,7 @@ unset REPO   # a REPO from the caller's environment would reach run()'s ${REPO-o
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prm.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+. "$(dirname "$0")/lib/merger-map.sh"; merger_map_for_tests "$t" o/r jphein/other jphein/lexicon.realm.watch jphein/lexicon.realm.watch-fork   # pr-merge.sh merges only for a listed merger (practice 11)
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 HEAD=abc1234def5678abc1234def5678abc1234def56
 cat > "$t/gh" <<'FAKE'
@@ -56,7 +57,7 @@ case "$*" in
   *"--jq .base.ref"*) echo "${BASE2-main}" ;;   # the base read again just before a refresh (dt#810 N1)
   *"--jq .head.sha"*) if [ -f "$T/head-moved" ]; then echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; else echo "${HEAD2-$HEAD}"; fi ;;
   *"/pulls/7/files"*) [ "${FILES_FAIL-}" = 1 ] && exit 1; cat "$T/files" ;;   # the big-PR path (over 300 files)
-  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # the row the script's own jq asks for
+  *"/pulls/7"*) case "$*" in *default_branch*) printf 'title\t7\tbr\tmain\t%s\tmain\t%s\n' "$HEAD" "$(printf '%s\n' "$@" | sed -n 's#^repos/\([^/]*/[^/]*\)/pulls/.*#\1#p' | head -n 1)" ;; *) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD" ;; esac ;;   # the row the script's own jq asks for
   *"/commits/main"*) echo 1111111111 ;;
 esac
 FAKE

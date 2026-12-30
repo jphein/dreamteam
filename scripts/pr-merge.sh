@@ -56,9 +56,10 @@
 #   .merged true (never merge_commit_sha, which open PRs carry too). --delete-branch asks the same, and also needs
 #   the branch still at the gated head (--gated-sha, else the head merged); otherwise the branch is kept.
 #
-# ONE MERGER PER REPO (docs/MANAGEMENT.md practice 11, Flow 54bd268f): a repo listed in scripts/mergers.conf merges only
-#   when the calling lane (AGENT_MAIL_FROM) is the lane on its line; anyone else is exit 7 before any API call, the
-#   merger named. A repo not listed is not checked. An unreadable or malformed map is exit 3.
+# ONE MERGER PER REPO (practice 11 of docs/MANAGEMENT.md, pending as dreamteam#868; Flow 54bd268f): a repo merges only
+#   when the calling lane (AGENT_MAIL_FROM) is the lane scripts/mergers.conf names for it, checked on the argument
+#   before any API call and on the PR's .base.repo.full_name; anyone else, or a repo with no line, is exit 7. An
+#   unreadable, empty or malformed map is exit 3. A guardrail against an honest mistake, not an authorization (below).
 #
 # Before the merge call it waits, at most 30 s, while GitHub is still computing whether the PR can merge.
 #
@@ -82,16 +83,21 @@
 #   3  cannot read the PR / merge call rejected by the API / the head moved during the run (a dry run reads it last)
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
 #   5  MERGED, but --delete-branch kept the branch: a PR stacked on it could not be retargeted (or the list not read)
+#   7  not merged — the caller is not the repo's merger, or the repo has no merger listed (ONE MERGER PER REPO)
+# --check-merger runs only that check (the argument, then the PR's full name) and exits 0 when the caller is the merger,
+#   7 when not, 3 when the map or the PR cannot be read; nothing else is read or merged. A workflow whose agents merge
+#   with `gh pr merge` themselves runs it first (workflows/merge-cascade.js, workflows/overnight.js).
 #   22 not merged — the PR's base is not the repo's default branch and --allow-base does not name it (below)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
-usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> --gate-rc 0 --suite <cmd> [--ran-on HOST]] [--method squash|merge] [--allow-base REF] <owner/repo> <pr>" >&2; exit 2; }
-DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""; ALLOW_BASE=""
+usage() { echo "usage: pr-merge.sh [--check-merger] [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> --gate-rc 0 --suite <cmd> [--ran-on HOST]] [--method squash|merge] [--allow-base REF] <owner/repo> <pr>" >&2; exit 2; }
+CHECK_MERGER=0; DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""; ALLOW_BASE=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --check-merger)  CHECK_MERGER=1; shift ;;   # the merger check alone (both names), then exit 0: for a merge made elsewhere
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
     --merged-by)     [ $# -ge 2 ] && [ -z "$MERGED_BY" ] || usage; MERGED_BY="$2"; shift 2
@@ -145,39 +151,67 @@ owner=${repo%%/*}; [ "${#owner}" -le 39 ] || usage   # the length counts hyphens
 case "/$repo/" in */./*|*/../*) usage ;; esac
 # a positive decimal PR number, no leading zero (r3: 0 and 000 reached the API)
 case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
-# One merger per repo (docs/MANAGEMENT.md practice 11, Flow 54bd268f): five merges on 2026-12-30 were made by a lane
-#   holding a lead stamp that was not the repo's merger. A repo listed in scripts/mergers.conf ($DREAMTEAM_MERGERS for
-#   tests) merges only when AGENT_MAIL_FROM, the calling lane's name, is the lane on its line: anyone else, an unset or
-#   empty name included, is exit 7 before any API call, the merger named; a dry run too. An unlisted repo is not checked.
-#   A map that cannot be read, lists a repo twice or has a line without a lane is exit 3 for every repo (fail closed).
-MERGERS="${DREAMTEAM_MERGERS:-$HERE/mergers.conf}"
-merger=""; seen=""
-if ! map=$(cat -- "$MERGERS" 2>/dev/null); then
-  echo "NOT MERGED: the merger map $MERGERS cannot be read (docs/MANAGEMENT.md practice 11)" >&2; exit 3
+# One merger per repo (practice 11 of docs/MANAGEMENT.md, pending as dreamteam#868; Flow 54bd268f): five merges on
+#   2026-12-30 were made by a lane holding a lead stamp that was not the repo's merger. scripts/mergers.conf names one
+#   merger lane per repo, and a merge goes on only when AGENT_MAIL_FROM, the calling lane's name, is that lane:
+#   - anyone else, an unset or empty name included, is exit 7, the merger named; a dry run too;
+#   - a repo with NO line is exit 7 too ("no merger listed"): the first merge into a new repo files its line;
+#   - the check runs twice: on the <owner/repo> argument before any API call, and on the PR's .base.repo.full_name
+#     from the first read, so a renamed or transferred repo (GitHub redirects the old name) is checked under the name
+#     it merges under. A full name that cannot be read is exit 3;
+#   - a map that cannot be read, has no entry, lists a repo twice or has a line without a lane is exit 3 for every
+#     repo (fail closed). $DREAMTEAM_MERGERS replaces the map for the tests, and only with DREAMTEAM_MERGERS_TEST=1;
+#     set without it, it is exit 3, never silently ignored and never a way past the check.
+#   This is a GUARDRAIL against an honest mistake, not an authorization: AGENT_MAIL_FROM is set by the caller, every
+#   lane holds the same GitHub credential (a plain `gh pr merge` never runs this script), and the map sits in a
+#   working tree any lane can edit. An authorization needs a merge credential that differs per merger.
+MAPDIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")   # beside the real file, through a symlinked copy too
+MERGERS="$MAPDIR/mergers.conf"
+if [ -n "${DREAMTEAM_MERGERS+x}" ]; then
+  [ "${DREAMTEAM_MERGERS_TEST-}" = 1 ] || {
+    echo "NOT MERGED: DREAMTEAM_MERGERS is set, and it replaces the merger map only in a test (DREAMTEAM_MERGERS_TEST=1). Unset it." >&2; exit 3; }
+  MERGERS=$DREAMTEAM_MERGERS
 fi
+if ! map=$(cat -- "$MERGERS" 2>/dev/null); then
+  echo "NOT MERGED: the merger map $MERGERS cannot be read (practice 11)" >&2; exit 3
+fi
+declare -A MERGER_OF=()
 while read -r mrepo mlane mrest; do
   case "$mrepo" in ''|'#'*) continue ;; esac
   if [ -z "$mlane" ] || [ -n "$mrest" ]; then
     echo "NOT MERGED: the merger map $MERGERS has a line that is not '<owner/repo> <lane>': '$mrepo $mlane $mrest'" >&2; exit 3
   fi
-  case " $seen " in *" ${mrepo,,} "*)
-    echo "NOT MERGED: the merger map $MERGERS lists $mrepo twice" >&2; exit 3 ;; esac
-  seen="$seen ${mrepo,,}"
-  [ "${mrepo,,}" = "${repo,,}" ] && merger=$mlane
+  [ -z "${MERGER_OF[${mrepo,,}]+x}" ] || { echo "NOT MERGED: the merger map $MERGERS lists $mrepo twice" >&2; exit 3; }
+  MERGER_OF[${mrepo,,}]=$mlane
 done <<<"$map"
-if [ -n "$merger" ] && [ "${AGENT_MAIL_FROM-}" != "$merger" ]; then
-  if [ -z "${AGENT_MAIL_FROM-}" ]; then
-    echo "NOT MERGED: $repo is merged by $merger only (scripts/mergers.conf), and no calling lane is named (AGENT_MAIL_FROM is empty)." >&2
-  else
-    echo "NOT MERGED: $repo is merged by $merger only (scripts/mergers.conf), not by $AGENT_MAIL_FROM." >&2
+[ "${#MERGER_OF[@]}" -gt 0 ] || { echo "NOT MERGED: the merger map $MERGERS has no entry (truncated or swapped?): nobody merges" >&2; exit 3; }
+# merger_check <owner/repo as GitHub names it>: exit 7 unless the caller is that repo's listed merger
+merger_check() {
+  local name=$1 m=${MERGER_OF[${1,,}]-}
+  if [ -z "$m" ]; then
+    echo "NOT MERGED: $name has no merger listed in scripts/mergers.conf (practice 11): add a line '$name <the owning lane>' to dreamteam's scripts/mergers.conf, a one-line PR." >&2
+    exit 7
   fi
-  echo "  A stamp means 'ready for $merger': send $merger a ready line (the PR, its stamped sha, the gate and mutant evidence)." >&2
+  [ "${AGENT_MAIL_FROM-}" = "$m" ] && return 0
+  if [ -z "${AGENT_MAIL_FROM-}" ]; then
+    echo "NOT MERGED: $name is merged by $m only (scripts/mergers.conf), and no calling lane is named (AGENT_MAIL_FROM is empty)." >&2
+  else
+    echo "NOT MERGED: $name is merged by $m only (scripts/mergers.conf), not by $AGENT_MAIL_FROM." >&2
+  fi
+  echo "  A stamp means 'ready for $m': send $m a ready line (the PR, its stamped sha, the gate and mutant evidence)." >&2
   exit 7
-fi
+}
+merger_check "$repo"
 
-meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha, (.base.repo.default_branch // "")] | @tsv' 2>/dev/null) \
+meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha, (.base.repo.default_branch // ""), (.base.repo.full_name // "")] | @tsv' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
-IFS=$'\t' read -r title number branch base headsha default <<< "$meta"
+IFS=$'\t' read -r title number branch base headsha default fullname <<< "$meta"
+# the merger check again, under the name GitHub merges the PR under (a redirected old name was checked as itself above)
+[[ "$fullname" =~ ^[A-Za-z0-9](-?[A-Za-z0-9])*/[A-Za-z0-9_.-]{1,100}$ ]] \
+  || { echo "NOT MERGED: cannot read the full name of $repo#$pr's base repo (got '${fullname:0:48}'): the merger check fails closed" >&2; exit 3; }
+[ "${fullname,,}" = "${repo,,}" ] || merger_check "$fullname"
+# --check-merger: a merge that does not go through this script (a workflow agent's own `gh pr merge`) asks here first
+if [ "$CHECK_MERGER" = 1 ]; then echo "merger check: $AGENT_MAIL_FROM is the merger of $fullname (scripts/mergers.conf)"; exit 0; fi
 # the head is the merge call's sha guard: a short or odd one would be refused by GitHub, or worse, read as a prefix
 [[ "$headsha" =~ ^[0-9a-f]{40}$ ]] || { echo "NOT MERGED: the head sha of $repo#$pr is not 40 hex ('${headsha:0:48}'): cannot pin the merge to it" >&2; exit 3; }
 
@@ -360,6 +394,7 @@ fi
 # In [[ =~ ]] the ^ and $ anchor the whole body (no REG_NEWLINE), and $( ) has already dropped trailing newlines.
 STAMP_RE='^sen-stamp: ?([0-9a-fA-F]{7,40})[[:space:]]*$'   # the OLD, unsigned form: named in the refusal, never counted
 SIGNED_RE=$'^sen-stamp: ([0-9a-f]{40})\r?\nsen-stamp-sig: v1 ([A-Za-z0-9+/]{100,2000}={0,2})[[:space:]]*$'
+MERGER_LINE_RE=$'^MERGER: [a-z0-9][a-z0-9-]{0,62}( [^\r\n]*)?$'   # one line naming the repo's merger: may follow a stamp
 SIGNERS="${DREAMTEAM_STAMP_SIGNERS:-$(dirname "${BASH_SOURCE[0]}")/lead-stamp.allowed_signers}"
 # sig_ok <sha40> <token>: 0 when the token is the lead key's signature over THIS repo and PR at that sha
 sig_ok() {
@@ -373,24 +408,33 @@ sig_ok() {
   return "$rc"
 }
 stamp_at_head() {
-  local cm b64 body sha
-  stamped=0; unsigned=0; badsig=0
+  local cm b64 body sha cand_sha="" cand_tok="" after=0
+  stamped=0; unsigned=0; badsig=0; voided=0
   cm=$("$GH" api --paginate "repos/$repo/issues/$pr/comments" --jq 'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end' 2>/dev/null) \
     || return 1
+  # THE NEWEST STAMP WINS, AND ONLY A MERGER LINE MAY FOLLOW IT (Sen 2026-12-30 10:44, dt#874): the comments come
+  # oldest first. A signed-stamp comment (any sha) becomes the candidate; after it, a comment that is one MERGER line
+  # ("MERGER: <lane> ...", as the lead posts it beside the stamp) keeps it, and any other OWNER or MEMBER comment voids
+  # it until a newer stamp. Only the candidate's sha and signature are then checked against the head.
   while IFS= read -r line; do
     # r3 #1: only the filter's two shapes; an empty answer is one empty line here, so it is unreadable, never "no stamp"
     case "$line" in page) continue ;; c*) b64=${line#c} ;; *) return 1 ;; esac
     body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr '\0' '?')
     if [[ $body =~ $SIGNED_RE ]]; then
-      sha=${BASH_REMATCH[1]}
-      [ "$sha" = "${headsha,,}" ] || continue
-      if sig_ok "$sha" "${BASH_REMATCH[2]}"; then stamped=1; return 0; fi
-      badsig=1
-    elif [[ $body =~ $STAMP_RE ]]; then
-      sha=${BASH_REMATCH[1],,}
-      case "${headsha,,}" in "$sha"*) unsigned=1 ;; esac
+      cand_sha=${BASH_REMATCH[1]}; cand_tok=${BASH_REMATCH[2]}; after=0
+    elif [[ $body =~ $MERGER_LINE_RE ]]; then
+      :
+    else
+      [ -n "$cand_sha" ] && after=1
+      if [[ $body =~ $STAMP_RE ]]; then
+        sha=${BASH_REMATCH[1],,}
+        case "${headsha,,}" in "$sha"*) unsigned=1 ;; esac
+      fi
     fi
   done <<< "$cm"
+  [ -n "$cand_sha" ] && [ "$cand_sha" = "${headsha,,}" ] || return 0
+  if [ "$after" = 1 ]; then voided=1; return 0; fi
+  if sig_ok "$cand_sha" "$cand_tok"; then stamped=1; else badsig=1; fi
   return 0
 }
 # the signers file first: none, unreadable or with no key line, and no stamp can be believed (fail closed)
@@ -408,6 +452,7 @@ if [ "$stamped" != 1 ]; then
     echo "NOT MERGED: $repo#$pr has no Sen stamp at its head ${headsha:0:8}: every merge through this script needs one, --gated-sha included (Flow 696adf23)" >&2
   fi
   [ "$unsigned" = 1 ] && echo "  An unsigned 'sen-stamp:' line at this head does not count (Flow 9358f391): only the lead's signed stamp does." >&2
+  [ "$voided" = 1 ] && echo "  The newest sen-stamp at this head is followed by a comment that is not a MERGER line, which voids it: ask for a new stamp after the last comment." >&2
   [ "$badsig" = 1 ] && echo "  A signed sen-stamp at this head did not verify against $SIGNERS (another key, PR or repo, or a changed token)." >&2
   echo "  Sen stamps or rules on the head; then the LEAD runs  scripts/lead-stamp $repo#$pr --sen-stamp --mail <lane@host>  (two lines: the stamp and its signature; a hand-typed line never counts). A push voids it." >&2
   exit 4

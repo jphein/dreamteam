@@ -48,6 +48,8 @@ run "" jphein/dreamteam 7
 { [ "$rc" = 7 ] && ! called; } && ok "an empty AGENT_MAIL_FROM: exit 7, no API call" || bad "empty caller [$rc $out]"
 run other-lane JPHEIN/DreamTeam 7
 { [ "$rc" = 7 ] && ! called; } && ok "the repo matches in any case (GitHub names are case-blind)" || bad "case [$rc $out]"
+run teamclaude JPHEIN/DreamTeam 7
+{ [ "$rc" != 7 ] && called; } && ok "the merger passes under any case of the name" || bad "case merger [$rc $out]"
 run teamclaude jphein/dreamteam 7
 { [ "$rc" != 7 ] && called; } && ok "the merger itself passes the check and reaches the API" || bad "merger [$rc $out]"
 run nebula-management jphein/claude-config 7
@@ -97,6 +99,24 @@ MAPF="$t/map6" FULL=JPHEIN/Moved run other-lane jphein/moved 7
 MAPF="$t/map6" FULL=jphein/dreamteam run teamclaude jphein/oldname 7
 { [ "$rc" = 7 ] && ! called && grep -q 'jphein/oldname is merged by other-lane' <<<"$out"; } \
   && ok "the argument is checked as well: the full name's merger is refused on another repo's line" || bad "arg still checked [$rc $out]"
+
+# --check-merger: the merger check alone, for a merge a workflow agent makes with gh itself (Oracle N1)
+MAPF="$t/map6" FULL=jphein/dreamteam run teamclaude --check-merger jphein/dreamteam 7
+{ [ "$rc" = 0 ] && grep -q 'merger check: teamclaude' <<<"$out" && [ "$(wc -l < "$t/calls")" = 1 ]; } \
+  && ok "--check-merger by the merger: exit 0 after the one PR read, nothing else called" || bad "check-merger ok [$rc $out]"
+MAPF="$t/map6" FULL=jphein/dreamteam run other-lane --check-merger jphein/dreamteam 7
+{ [ "$rc" = 7 ] && ! called; } && ok "--check-merger by another lane: exit 7, no API call" || bad "check-merger other [$rc $out]"
+MAPF="$t/map6" FULL=jphein/dreamteam run other-lane --check-merger jphein/oldname 7
+{ [ "$rc" = 7 ] && grep -q 'jphein/dreamteam is merged by teamclaude' <<<"$out"; } \
+  && ok "--check-merger checks the PR's full name too" || bad "check-merger full name [$rc $out]"
+MAPF="$t/map6" run teamclaude --check-merger jphein/dreamteam 7
+{ [ "$rc" = 3 ]; } && ok "--check-merger with an unreadable PR: exit 3" || bad "check-merger unreadable [$rc $out]"
+# every direct `gh pr merge` the plugin hands an agent is preceded by the merger check
+R="$(cd "$(dirname "$0")/.." && pwd)"
+for f in workflows/merge-cascade.js workflows/overnight.js skills/dreamteam/SKILL.md; do
+  awk '/--check-merger/{seen=1} /gh pr merge [<$0-9]/ && !seen {bad=1} END{exit bad}' "$R/$f" && grep -q -- '--check-merger' "$R/$f" \
+    && ok "$f: the merger check comes before every direct gh pr merge" || bad "$f: a gh pr merge with no --check-merger before it"
+done
 
 # a call through a symlink still finds the map beside the real file (Oracle N3)
 mkdir "$t/link"; ln -s "$M" "$t/link/pr-merge.sh"
