@@ -13,6 +13,7 @@
 # PATH and /proc is a fake tree (DREAMTEAM_LANE_PROC_ROOT). Every value here is an obviously fake string.
 # The last line is "lane-relaunch-session-keys: N passed, M failed"; exit 1 on any FAIL.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REG="$ROOT/scripts/lane-registry.sh"; REL="${LANE_RELAUNCH_SH:-$ROOT/scripts/lane-relaunch.sh}"   # LANE_RELAUNCH_SH: the perturb runner's copy
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/lrsk.XXXXXX") || exit 2

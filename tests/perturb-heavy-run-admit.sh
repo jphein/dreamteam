@@ -118,11 +118,11 @@ mutant "$S" "meter not bounded by the time left" '[ "$s" -ge 20000000 ] || mt=$(
 mutant "$S" "--wait 0 first reading bounded" 'if [ "$WAIT" -gt 0 ] || [ "$reads" -gt 0 ]; then' 'if true; then' '--wait 0 slow meter: rc'
 # heavy-run.sh: FIFO per class (the ticket queue; these pins pass on main, so red comes from the mutants), the memory-floor
 # exception, submitted= on the holder line, and --queue never capped under CLAUDECODE
-mutant "$S" "ticket order ignored"      'if [[ "$b" < "$ME" ]]; then older+=(1); else older+=(0); fi' 'older+=(0)' 'small jumped the queue|two-slot jump'
+mutant "$S" "ticket order ignored"      'if [[ "$b" < "$ME" ]] || { [ -n "$mk" ] && [ "$b" = "$mk" ]; }; then older+=(1); else older+=(0); fi' 'older+=(0)' 'small jumped the queue|two-slot jump'
 mutant "$S" "one queue for every class" 'QDIR="$LOCK.queue"' 'QDIR="${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}.queue"' 'small ticket blocked (heavy|long)|heavy ticket blocked small'
 mutant "$S" "mem waiter counts ahead"   'if [ "${l:0:4}" = "mem " ]; then k=$((k + 1));' 'if false; then k=$((k + 1));' 'mem waiter blocked'
 mutant "$S" "holder: no submitted"      'class=$CLASS${SHW} $tok submitted=$SUBMITTED slot=' 'class=$CLASS${SHW} $tok slot=' 'holder line has no submitted=|submitted vs start'
-mutant "$S" "--queue capped"            '[ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ]' '[ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ]' '--queue capped|--queue --json capped'
+mutant "$S" "--queue capped"            '[ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ]' '[ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ]' '--queue capped|--queue --json capped'
 # heavy-run.sh: the queue lock and the bounded holder reader (item 6). The look's own hold on the queue lock has no
 # mutant: once tickets are named and written under it, a look counts every older ticket, so dropping the look's hold
 # changes no outcome the suites can see (an equivalent mutant; the lock stays as defence in depth).

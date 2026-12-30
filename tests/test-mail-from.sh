@@ -5,6 +5,7 @@
 # the text do not, the 24 h edge (a mail exactly 24 h old counts), a missing dir / an empty dir / an unreadable mailbox /
 # a bad setting is a fail and never an ok, a huge mailbox is read from its tail, a bad argument is 22, and the units exist.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHK="$HERE/scripts/mail-from-check.sh"
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-mf.XXXXXX") || exit 1
