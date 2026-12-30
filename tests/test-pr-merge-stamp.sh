@@ -445,6 +445,33 @@ sen_stamp o/r 7 "$HEAD" > "$t/comments"; DREAMTEAM_STAMP_SIGNERS="$t/no-such-all
 [ "$rc" = 3 ] && ! merged && grep -q "allowed" <<<"$out" && ok "signed: an allowed_signers file that cannot be read fails closed (exit 3)" || bad "signed-nofile [$rc $out]"
 : > "$t/empty-allowed"; DREAMTEAM_STAMP_SIGNERS="$t/empty-allowed" run
 [ "$rc" = 3 ] && ! merged && ok "signed: an EMPTY allowed_signers file fails closed (exit 3)" || bad "signed-emptyfile [$rc $out]"
+# ---- the NEWEST stamp wins, and only a MERGER line may follow it (lead 2026-12-30 10:44, dreamteam#874): a later
+# OWNER or MEMBER comment that is not one "MERGER: <lane> ..." line voids the stamp until a newer one is posted.
+nopages; printf 'src/app.py\n' > "$t/files"
+MLINE='MERGER: teamclaude (dreamteam main merges only through its trains). Not a merge instruction for the author.'
+{ sen_stamp o/r 7 "$HEAD"; printf -- '----\n%s\n' "$MLINE"; } > "$t/comments"; run
+[ "$rc" = 0 ] && merged && ok "order: a stamp followed by one MERGER line merges" || bad "order-merger [$rc $out]"
+{ sen_stamp o/r 7 "$HEAD"; printf -- '----\nlooks good\n'; } > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && grep -q "voids" <<<"$out" && ok "order: a stamp followed by any other comment is void (exit 4, named)" || bad "order-other [$rc $out]"
+run --dry-run; [ "$rc" = 4 ] && ! grep -q "DRY RUN: would merge" <<<"$out" && ok "order: ... and a dry run says the same" || bad "order-other dry [$rc $out]"
+run --gated-sha "$HEAD" --gate-rc 0 --suite "make test"; [ "$rc" = 4 ] && ! merged && ok "order: ... --gated-sha too" || bad "order-other gated [$rc $out]"
+{ sen_stamp o/r 7 "$HEAD"; printf -- '----\n%s\n----\ngate line: green\n' "$MLINE"; } > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "order: a comment after the MERGER line still voids the stamp" || bad "order-merger-then-other [$rc $out]"
+{ sen_stamp o/r 7 "$HEAD"; printf -- '----\nlooks good\n----\n'; sen_stamp o/r 7 "$HEAD"; } > "$t/comments"; run
+[ "$rc" = 0 ] && merged && ok "order: a newer stamp after the voiding comment merges" || bad "order-restamp [$rc $out]"
+{ sen_stamp o/r 7 "$HEAD"; printf -- '----\n'; sen_stamp o/r 7 0000000000000000000000000000000000000000; } > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "order: a newer stamp for another sha wins over the head's (exit 4)" || bad "order-newer-other [$rc $out]"
+{ sen_stamp o/r 7 "$HEAD"; printf -- '----\n%s\nand a second line\n' "$MLINE"; } > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "order: a MERGER comment of two lines is not a MERGER line (void)" || bad "order-merger-2lines [$rc $out]"
+{ sen_stamp o/r 7 "$HEAD"; printf -- '----\nsen-stamp: %s\n' "$HEAD"; } > "$t/comments"; run
+[ "$rc" = 4 ] && ! merged && ok "order: an unsigned stamp line after the signed one voids it" || bad "order-unsigned-after [$rc $out]"
+STAMPJ=$(jq -cn --arg b "$(sen_stamp o/r 7 "$HEAD")" '{author_association: "OWNER", body: $b}')
+page 1 "[$STAMPJ,{\"author_association\":\"CONTRIBUTOR\",\"body\":\"me too\"}]"; run
+[ "$rc" = 0 ] && merged && ok "order: a non-member's later comment is not read, so it voids nothing" || bad "order-contributor [$rc $out]"
+page 1 "[$STAMPJ]"; page 2 '[{"author_association":"MEMBER","body":"one more thing"}]'; run
+[ "$rc" = 4 ] && ! merged && ok "order: a member's comment on a later page voids a stamp on page 1" || bad "order-page2 [$rc $out]"
+nopages
+
 grep -qE '^lead-stamp@realm namespaces="[^"]*sen-stamp[^"]*"[^ ]* ssh-ed25519 [A-Za-z0-9+/]{68}' "$(dirname "$M")/lead-stamp.allowed_signers" 2>/dev/null \
   && ok "signed: the repo ships scripts/lead-stamp.allowed_signers with the lead key for namespace sen-stamp" || bad "signed: no scripts/lead-stamp.allowed_signers line for sen-stamp"
 
