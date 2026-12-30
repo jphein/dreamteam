@@ -699,8 +699,14 @@ w = max(len(re.sub(r"\x1b\[[0-9;]*m", "", l)) for l in raw.split("\n"))
 sys.exit(not (w <= 40 and q.not_a_composer(raw) == "" and q.OUR_LEFT.fullmatch(q.pane_state(raw)[1])))' "$F40" "$ROOT/scripts"
 cp "$F40" "$T/seatpane"; sstart; working_pane "$T/seatpane.second"; sreal
 t "…and our text left in that 40-column box gets Enter alone" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1"' _ "$T/tmux.log"
-# the control: the same pane at 30 columns, where the text wraps onto a second line inside the frame: no Enter
-awk '/─/ { sub(/─+/, "──────────────────────────────") } /❯/ { print substr($0, 1, 30); print substr($0, 31); next } { print }' "$F40" > "$T/seatpane"
+# the control: the same pane at 30 columns, where the text wraps onto a second line inside the frame: no Enter.
+# Whole rule lines and a split at the literal " [" keep it the same pane under mawk (bytes) and gawk (characters):
+# a /─+/ regex repeats only the last byte of ─ in mawk, and a substr cut lands on a different character in each.
+awk '/─/ { print "\033[38;5;244m──────────────────────────────"; next } /❯/ { i = index($0, " ["); print substr($0, 1, i - 1); print substr($0, i); next } { print }' "$F40" > "$T/seatpane"
+t "…the control pane: rules exactly 30 wide, the text wrapped before its time inside the frame" python3 -I -c 'import re, sys
+L = [re.sub(r"\x1b\[[0-9;]*m", "", l) for l in open(sys.argv[1], encoding="utf-8").read().split("\n")]
+r = [i for i, l in enumerate(L) if l.startswith("─")]
+sys.exit(not (len(r) == 2 and all(L[i] == "─" * 30 for i in r) and L[r[0] + 1] == "❯ continue (seat wall)" and L[r[0] + 2] == " [07:12:03]" and r[1] == r[0] + 3))' "$T/seatpane"
 sstart; working_pane "$T/seatpane.second"; sreal
 t "…the control: at 30 columns the text wraps inside the frame and gets no key at all" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
 sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/$OURS/" "$SEATFX" > "$T/seatpane"
