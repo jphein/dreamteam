@@ -45,7 +45,7 @@ fresh; run
 fresh; fz set o/r cb1 "$TIP" "8=$H8"
 [ "$frc" = 0 ] && [ -f "$K" ] && ok "train-freeze set writes the repo's marker" || bad "set [$frc $fout]"
 run
-[ "$rc" = 23 ] && ! merged && grep -q "cb1" <<<"$out" && grep -q "o/r#7 is not in" <<<"$out" && grep -q " 8" <<<"$out" && grep -qi "stamp" <<<"$out" \
+[ "$rc" = 23 ] && ! merged && grep -q "cb1" <<<"$out" && grep -q "o/r#7 is not in" <<<"$out" && grep -qF "(#8)" <<<"$out" && grep -qi "stamp" <<<"$out" \
   && ok "a stamped PR outside the train: refused (23), nothing merged; the train, its PRs and the stamp are named" || bad "outside [$rc $out]"
 run "${LG[@]}"; [ "$rc" = 23 ] && ! merged && ok "…with --gated-sha too" || bad "outside gated [$rc $out]"
 run --dry-run; [ "$rc" = 23 ] && ! grep -q "would merge" <<<"$out" && ok "…and in a dry run" || bad "outside dry [$rc $out]"
