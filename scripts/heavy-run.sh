@@ -106,7 +106,7 @@
 # - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (0 = no cap; this cap is
 #   for heavy jobs only). Unset, it is 3600, or 7200 for a FULL RUN (Flow 767715af: two green full runs were killed at 3600): a CMD
 #   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
-#   tests/run.sh. A set value is kept, above or below. By name only: `cd tests && bash run.sh` is not seen. At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
+#   tests/run.sh. A set value is kept, above or below, except over a gate host's ceiling (HOLD CEILING). By name only: `cd tests && bash run.sh` is not seen. At the cap the whole job (its own process group, through timeout) gets TERM, then KILL 30 s later; the run
 #   says so and its status is timeout's (124, or 137). The holder line says the slot and when the hold ends
 #   (`slot=K/N until=HH:MM`), so every waiting line names who holds and until when. It also says when the run was
 #   submitted (`start=T submitted=S`: start= is when it took the slot, submitted= when it entered the queue; Flow
@@ -116,6 +116,13 @@
 #   whose cgroup is frozen (cgroup.freeze 1 on its cgroup or one above it, read under HEAVY_RUN_CGROOT; Sen 05:44
 #   2026-12-25: three frozen head waiters stalled a gate host's heavy class with two slots free). A run that is sent TERM, INT or
 #   HUP passes it to the job's process group.
+# - HOLD CEILING (Flow 70ed62bb, from 47e8dd32: a job that set HEAVY_RUN_MAX_HOLD=6000 held a gate host 90 min): on a
+#   gate host (this host's short name in HEAVY_RUN_HOSTS), a heavy job's hold above the host's ceiling, or 0 (no cap),
+#   is held to the ceiling, and the run says so ("hold ceiling: ..."); the job runs. The ceiling is the host overlay's
+#   .heavyRun.maxHoldCeil (whole seconds, 1-999999; config.json merged with config.<host>.json, or HEAVY_RUN_CONFIG),
+#   else 7200; an overlay that cannot be read, or a value outside that, is 7200. It is read where the job runs (a
+#   --host run on its far host, a --detach run in its unit), so a caller's hold never lifts it. A full run's default
+#   7200 over a lower ceiling is held too. Not a gate host: no ceiling.
 # - SHARD (Flow a923bd22, Sen 2026-12-27 03:59 (c): push-target-guard's ~301 mutants at ~64 s each are ~5.4 h, far past
 #   the 900 s --small cap): --shard I/N (1 <= I <= N <= 999, no leading zero) sets HEAVY_RUN_SHARD=I/N for the job,
 #   which takes its K-th mutant when (K-1) % N + 1 == I (scripts/lib/heavy-run-shard.sh), so N --small tickets
@@ -308,8 +315,10 @@
 # JOB RECORD (Flow 4c8b80bf, plan-62 2026-12-17: a day of plan-gate waits had to be rebuilt by hand): every run that
 # queues on this host's lock appends ONE line to HEAVY_RUN_JOBLOG (default ~/.local/state/heavy-run/jobs.log) when it
 # ends, whether its CMD ran or it gave up (75):
-#   end=<ISO time> host=<short name> who=<NAME> class=heavy|small|long queue=<live runs ahead at entry> holder=<who> wait=<s>
-#   run=<s> exit=<status> cmd=<first 120 printable chars>
+#   end=<ISO time> host=<short name> who=<NAME> class=heavy|small|long hold=<s> hold_src=env|default|fullrun|ceil|none
+#   queue=<live runs ahead at entry> holder=<who> wait=<s> run=<s> exit=<status> cmd=<first 120 printable chars>
+# hold is the hold cap the job ran under (0: none) and hold_src where it came from (HOLD CAP, HOLD CEILING); a run that
+# gave up before its CMD started says hold=- hold_src=-.
 # holder is the who= of the run holding the lock at entry (on an N-slot host the first held slot; its holder file, pid alive), or - when none. The line is written by the run that holds the queue
 # and the lock, so a --detach, a capped or a --host run is recorded once, on the host where it ran (a --host run on
 # its far host's own log). --probe and usage errors record nothing. One printf with O_APPEND (a line under 4 KiB):
@@ -1397,7 +1406,7 @@ holder_who() {   # the who= of the first slot holder whose pid still runs, else 
 }
 jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never changes the exit status
   local ln d e=$1 w=$2 r=$3; shift 3; d=$(dirname -- "$JOBLOG")
-  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS${SHW} queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
+  ln="end=$(date +%Y-%m-%dT%H:%M:%S%z) host=$(clean "$(hostname -s 2>/dev/null || hostname)" 64) who=$(clean "$WHO" 64) class=$CLASS${SHW} hold=${HOLDMAX:--} hold_src=${HOLDSRC:--} queue=${q_in:-0} holder=$h_in wait=$w run=$r exit=$e cmd=$(clean "$*" 120)"
   if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ] && [ ! -f "$JOBLOG" ]; }; then
     echo "heavy-run: $(clean "$JOBLOG" 160) is not a regular file; job not recorded" >&2; return 0; fi
   { mkdir -p -- "$d" && printf '%s\n' "$ln" >> "$JOBLOG"; } 2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2
@@ -1664,10 +1673,21 @@ if [ "$ADMIT" = 1 ]; then
   admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 fi
 t_run=$SECONDS; w_in=$((t_run - t_in))
-HOLDMAX=0
+HOLDMAX=0; HOLDSRC=none   # the job record's hold= and hold_src= (see HOLD CAP and HOLD CEILING)
 if [ "$CLASS" = heavy ]; then
-  HOLDDEF=3600; ! fullrun "$@" || HOLDDEF=7200
-  HOLDMAX=${HEAVY_RUN_MAX_HOLD:-$HOLDDEF}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || HOLDMAX=$HOLDDEF; HOLDMAX=$((10#$HOLDMAX))
+  HOLDDEF=3600; HOLDSRC=default; ! fullrun "$@" || { HOLDDEF=7200; HOLDSRC=fullrun; }
+  [ -z "${HEAVY_RUN_MAX_HOLD:-}" ] || HOLDSRC=env
+  HOLDMAX=${HEAVY_RUN_MAX_HOLD:-$HOLDDEF}; [[ "$HOLDMAX" =~ ^[0-9]{1,6}$ ]] || { HOLDMAX=$HOLDDEF; HOLDSRC=${HOLDSRC/env/default}; }; HOLDMAX=$((10#$HOLDMAX))
+  gate=0; for g in "${GL[@]}"; do [ "$(ident "$g")" != "$MYID" ] || gate=1; done
+  if [ "$gate" = 1 ]; then   # HOLD CEILING: this host's own overlay, never the caller's hold
+    HCEIL=$(python3 -I "$HR_ROOT/scripts/lib/config_merge.py" "${HEAVY_RUN_CONFIG:-$HR_ROOT/config.json}" 2>/dev/null | jq -r '.heavyRun.maxHoldCeil // empty' 2>/dev/null)
+    [[ "$HCEIL" =~ ^[1-9][0-9]{0,5}$ ]] || HCEIL=7200
+    if [ "$HOLDMAX" = 0 ] || [ "$HOLDMAX" -gt "$HCEIL" ]; then
+      hw="${HOLDMAX}s"; [ "$HOLDMAX" != 0 ] || hw="0 (no cap)"
+      echo "heavy-run: hold ceiling: ${MYID} is a gate host; a hold of $hw ($HOLDSRC) is over its ceiling of ${HCEIL}s (overlay .heavyRun.maxHoldCeil, default 7200), so the job is held ${HCEIL}s" >&2
+      HOLDMAX=$HCEIL; HOLDSRC=ceil
+    fi
+  fi
 fi
 capw=""; [ "$HOLDMAX" = 0 ] || capw=" until=$(date -d "+$HOLDMAX seconds" +%H:%M)"
 SWARN=0; SCAP=0   # the 15-min rule for the small slot (see the header): the mark, and the cap

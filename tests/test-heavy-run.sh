@@ -1382,8 +1382,8 @@ jl() { grep -F " who=$1 " "$JL" 2>/dev/null; }
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-a -- bash -c 'sleep 1; exit 3'; rc=$?
 l=$(jl jr-a)
 [ $rc -eq 3 ] && [ "$(jl jr-a | wc -l)" -eq 1 ] && ok "record: one line for a run, and its status still comes back (3)" || bad "record: rc $rc lines [$(jl jr-a)]"
-[[ "$l" =~ ^end=20[0-9-]{8}T[0-9:]{8}[-+][0-9]{4}\ host=[^\ ]+\ who=jr-a\ class=heavy\ queue=0\ holder=-\ wait=[01]\ run=[1-9][0-9]*\ exit=3\ cmd=bash\ -c\ sleep\ 1\;\ exit\ 3$ ]] \
-  && ok "record: end, host, who, class, queue 0, holder -, wait 0 or 1, run >=1 s, exit 3, cmd" || bad "record line: [$l]"
+[[ "$l" =~ ^end=20[0-9-]{8}T[0-9:]{8}[-+][0-9]{4}\ host=[^\ ]+\ who=jr-a\ class=heavy\ hold=3600\ hold_src=default\ queue=0\ holder=-\ wait=[01]\ run=[1-9][0-9]*\ exit=3\ cmd=bash\ -c\ sleep\ 1\;\ exit\ 3$ ]] \
+  && ok "record: end, host, who, class, hold 3600 (default), queue 0, holder -, wait 0 or 1, run >=1 s, exit 3, cmd" || bad "record line: [$l]"
 # 21b. a waiter behind a holder and a queued run: queue 1 at entry, the holder named, its wait counted; the give-up is a line too
 HEAVY_RUN_LOCK="$JLK" HEAVY_RUN_JOBLOG="$JL" bash "$S" --wait 20 --who jr-hold -- sleep 3 & BG=$!
 waitfor "[ -s '$JLK.holder' ] && [ -z \"\$(ls -A '$JLK.queue' 2>/dev/null)\" ]" || bad "record: the holder never took the lock"

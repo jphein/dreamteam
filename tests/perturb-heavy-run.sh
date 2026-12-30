@@ -204,7 +204,7 @@ mutant "record: holder unnamed"     'h_in=$(holder_who); }' 'h_in=-; }'
 mutant "record: wait not counted"   't_run=$SECONDS; w_in=$((t_run - t_in))' 't_run=$SECONDS; w_in=0'
 mutant "record: follows a symlink"  'if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ]' 'if false || { [ -e "$JOBLOG" ]'
 mutant "record: cmd after ionice"   'jobrec "$r" "$w_in" $((SECONDS - t_run)) "${CMD_IN[@]}"' 'jobrec "$r" "$w_in" $((SECONDS - t_run)) "$@"'
-mutant "record: raw who"            'who=$(clean "$WHO" 64) class=$CLASS${SHW} queue=' 'who=$WHO class=$CLASS${SHW} queue='
+mutant "record: raw who"            'who=$(clean "$WHO" 64) class=$CLASS${SHW} hold=' 'who=$WHO class=$CLASS${SHW} hold='
 mutant "record: write failure kills" '2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2' '2>/dev/null || exit 70'
 mutant "record: none on a memory give-up" '(now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' '(now $(memavail) MB); CMD not run" >&2; exit 75; }'
 mutant "record: slot 1 holder only" '  local k h p w' '  local k h p w SLOTS=1'   # the loop line has 6 sites: shadow SLOTS inside holder_who

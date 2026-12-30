@@ -19,7 +19,7 @@ M = [
     ("S9-not-exported", "hr", '  export HEAVY_RUN_SHARD="$SHARD"; SHW=', '  SHW='),
     ("S10-mode-conflict-ok", "hr", 'if [ "$SHARDSET" = 1 ] && { [ "$PROBE" = 1 ]', 'if false && { [ "$PROBE" = 1 ]'),
     # #793 Oracle r1 (comment 8129669618): every record names the shard
-    ("R1-record-no-shard", "hr", 'class=$CLASS${SHW} queue=${q_in:-0}', 'class=$CLASS queue=${q_in:-0}'),
+    ("R1-record-no-shard", "hr", 'class=$CLASS${SHW} hold=${HOLDMAX:--}', 'class=$CLASS hold=${HOLDMAX:--}'),
     ("R2-holder-no-shard", "hr", 'class=$CLASS${SHW} $tok submitted=', 'class=$CLASS $tok submitted='),
     ("R3-unit-start-no-shard", "hr", 'class $2${3:+, shard $3}, started', 'class $2, started'),
     ("R4-unit-shard-exit-line-lost", "hr", '[ -z "$s" ] || echo "heavy-run: shard $s exit $r"; ', ''),
