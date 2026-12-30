@@ -24,6 +24,11 @@ export const meta = {
 // order. The unmerged tail is reported so the orchestrator can intervene.
 // ─────────────────────────────────────────────────────────────────────────
 
+// prMerge: path to dreamteam's scripts/pr-merge.sh. Before each \`gh pr merge\` the agent runs its --check-merger (one
+// merger per repo, practice 11 of docs/MANAGEMENT.md, pending as dreamteam#868): exit 7 means another lane merges
+// that repo, and the PR is reported blocked. The default is the plugin's own copy.
+const PR_MERGE = (typeof args === 'object' && args && typeof args.prMerge === 'string' && args.prMerge) || '"$CLAUDE_PLUGIN_ROOT/scripts/pr-merge.sh"'
+
 const MERGE_RESULT_SCHEMA = {
   type: 'object',
   required: ['pr', 'merged', 'action'],
@@ -91,7 +96,13 @@ done
 - Still pending after ~${CI_TIMEOUT} min → return action:"ci-timeout", merged:false. Do NOT merge.
 
 ### 4. Merge
-Only if mergeable AND ${REQUIRED} is green:
+Only if mergeable AND ${REQUIRED} is green. First the merger check (one merger per repo, practice 11): a repo is merged
+only by the lane dreamteam's scripts/mergers.conf names for it. Run it as yourself, exactly:
+\`\`\`
+bash ${PR_MERGE} --check-merger ${REPO} ${pr}
+\`\`\`
+Any exit but 0 → return action:"blocked", merged:false, notes = its message. Do NOT merge, and never work around it.
+Exit 0 only:
 \`\`\`
 gh pr merge ${pr} --repo ${REPO} ${flag}${DELETE_BRANCH ? ' --delete-branch' : ''}
 \`\`\`

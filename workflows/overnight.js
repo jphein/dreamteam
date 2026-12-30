@@ -44,6 +44,9 @@ const PR_ONLY = A.prOnly === true
 // prGate: path to dreamteam's scripts/pr-gate.sh. When set, Ship gates on EVERY check run of the
 // head sha via that REST-only script instead of grepping one named check out of the checks list.
 const PR_GATE = typeof A.prGate === 'string' ? A.prGate : ''
+// prMerge: path to dreamteam's scripts/pr-merge.sh. Ship runs its --check-merger before \`gh pr merge\` (one merger per
+// repo, practice 11): exit 7 means another lane merges that repo, and the PR is reported blocked.
+const PR_MERGE = (typeof A.prMerge === 'string' && A.prMerge) || '"$CLAUDE_PLUGIN_ROOT/scripts/pr-merge.sh"'
 
 if (!REPO) {
   return { error: 'overnight needs args: { repo: "owner/name", maxHours?: 6, focus?: "..." }' }
@@ -247,7 +250,7 @@ You are merging ONE PR, then stopping. Full shell + \`gh\`. NEVER force-push mai
 ${PR_GATE ? `3. Gate on EVERY check run of the head sha with \`bash ${PR_GATE} ${REPO} ${w.prNumber}\` (REST only). Exit 0 = green. Exit 1 = failed or still running: re-run it at most every 5 minutes, up to ~${CI_TIMEOUT} min, then action:"ci-timeout" (or "ci-red" if a check failed). Exit 4 = the repo has no CI: do NOT merge, action:"blocked". Exit 3 = unreadable: action:"error". Do NOT merge on anything but exit 0.` : `3. Wait up to ~${CI_TIMEOUT} min for **${REQUIRED}** to pass (advisory bots — CodeRabbit/DeepSource/Gemini — do NOT gate):
    \`until gh pr checks ${w.prNumber} --repo ${REPO} | grep -qiE '${REQUIRED}.*(pass|success)'; do gh pr checks ${w.prNumber} --repo ${REPO} | grep -qiE '${REQUIRED}.*(fail|error)' && break; sleep 30; done\`
    Failed → action:"ci-red", merged:false. Timeout → action:"ci-timeout", merged:false. Do NOT merge either.`}
-4. If green + mergeable: \`gh pr merge ${w.prNumber} --repo ${REPO} --squash --delete-branch\`, then \`git fetch origin\` and confirm MERGED.
+4. If green + mergeable, the merger check first (one merger per repo): \`bash ${PR_MERGE} --check-merger ${REPO} ${w.prNumber}\`. Any exit but 0 → action:"blocked", merged:false, notes = its message; do NOT merge and never work around it. Exit 0 only: \`gh pr merge ${w.prNumber} --repo ${REPO} --squash --delete-branch\`, then \`git fetch origin\` and confirm MERGED.
 
 Return: pr, merged, action, mergeCommit, notes.`,
       { label: `ship:#${w.prNumber}`, phase: 'Ship', schema: MERGE_SCHEMA })

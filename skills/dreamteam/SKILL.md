@@ -1914,8 +1914,12 @@ Pattern that works:
 gh pr edit <N> --base main
 sleep 5
 gh pr view <N> --json baseRefName --jq '.baseRefName'  # must be "main"
-gh pr merge <N> --squash
+scripts/pr-merge.sh --gated-sha <sha40> --gate-rc 0 --suite "<suite>" <owner/repo> <N>   # never a bare gh pr merge
 ```
+
+Merge through `scripts/pr-merge.sh`: it checks the stamp, the gate line and the repo's merger (one merger per repo,
+`scripts/mergers.conf`). Where a merge must be made another way, run `scripts/pr-merge.sh --check-merger <owner/repo> <N>`
+first and stop on any exit but 0.
 
 Or: merge the parent first, give GitHub ~5s to recompute the child's
 mergeable state, then merge the child (the auto-retarget often kicks in).
