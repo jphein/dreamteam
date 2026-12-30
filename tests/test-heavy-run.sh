@@ -522,8 +522,11 @@ grep -q 'limited to 60s' "$T/e17d" && ok "a bad cap value is 60" || bad "17d: $(
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" --probe 2> "$T/e17d2"; rc=$?
 [ $rc -eq 0 ] && ! grep -q 'limited to' "$T/e17d2" && ok "--probe: never capped (0)" || bad "17d2: rc $rc $(cat "$T/e17d2")"
 # 17d3. --queue is a read, never capped (friction 214a367: inside a session it printed the cap line and the usage text, no queue)
+# Each call is made with lists that say the host running the suite is a gate host and no lane host, where --small and --long are
+# refused (22): the rows must not read them, so they answer the same on every host.
+q17d3() { CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" "$@"; }
 for qa in "--queue" "--queue --json" "--queue --json --small" "--queue --long"; do
-  CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" $qa > "$T/o17d3" 2> "$T/e17d3"; rc=$?
+  HEAVY_RUN_HOSTS="$me16f" HEAVY_RUN_LANE_HOSTS="" q17d3 $qa > "$T/o17d3" 2> "$T/e17d3"; rc=$?
   [ $rc -eq 0 ] && ! grep -q 'limited to' "$T/e17d3" && ! grep -q '^usage:' "$T/e17d3" && [ -s "$T/o17d3" ] \
     && ok "$qa inside a session: never capped, answers (0)" || bad "17d3 $qa: rc $rc out [$(head -c 200 "$T/o17d3")] err [$(head -c 200 "$T/e17d3")]"
 done
