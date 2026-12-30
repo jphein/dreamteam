@@ -33,7 +33,7 @@ SS=$(sen_stamp o/r 7 "$HEAD"); BASE=main
 export T="$t" F HEAD SS BASE TIP H8 DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_TRAIN_FREEZE_DIR="$t/share/scratch/dreamteam/train-freeze"
 D=$DREAMTEAM_TRAIN_FREEZE_DIR; K="$D/o__r"
 fresh(){ rm -rf "$t/share"; mkdir -p "$D"; }
-run(){ : > "$t/calls"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+run(){ : > "$t/calls"; out=$(bash "$M" "$@" "${ASKED:-o/r}" 7 2>&1); rc=$?; }
 fz(){ fout=$(bash "$F" "$@" 2>&1); frc=$?; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 LG=(--gated-sha "$HEAD" --gate-rc 0 --suite "train cb1: a-z rc 0")
@@ -49,6 +49,7 @@ run
   && ok "a stamped PR outside the train: refused (23), nothing merged; the train, its PRs and the stamp are named" || bad "outside [$rc $out]"
 run "${LG[@]}"; [ "$rc" = 23 ] && ! merged && ok "…with --gated-sha too" || bad "outside gated [$rc $out]"
 run --dry-run; [ "$rc" = 23 ] && ! grep -q "would merge" <<<"$out" && ok "…and in a dry run" || bad "outside dry [$rc $out]"
+GATE_DO='echo gated >> "$T/calls"' run; [ "$rc" = 23 ] && ! grep -q '^gated' "$t/calls" && ok "…before the gate is waited for" || bad "gate first [$rc $(cat "$t/calls")]"
 # the train's own PR
 fresh; fz set o/r cb1 "$TIP" "8=$H8" "7=$HEAD"; run "${LG[@]}"
 [ "$rc" = 0 ] && merged && ok "the train's own PR at its gated head merges" || bad "own [$rc $out]"
@@ -61,6 +62,9 @@ fresh; GATE_DO='bash "$F" set o/r cb1 "$TIP" "8=$H8"' run
 # another repo, another base
 fresh; fz set o/other cb1 "$TIP" "8=$H8"; run; [ "$rc" = 0 ] && merged && ok "another repo's marker changes nothing" || bad "other repo [$rc $out]"
 fresh; fz set O/R cb1 "$TIP" "8=$H8"; run; [ "$rc" = 23 ] && ! merged && ok "the repo's name is compared without case, as GitHub does" || bad "case [$rc $out]"
+fresh; fz set o/r cb1 "$TIP" "8=$H8"; ASKED=O/R run
+[ "$rc" = 23 ] && ! merged && ok "…also when pr-merge.sh is given the name in another case (O/R)" || bad "asked in another case [$rc $out]"
+fresh; fz set o/r cb1 "$TIP" "7=$HEAD"; ASKED=O/R run "${LG[@]}"; [ "$rc" = 0 ] && merged && ok "…and the train's own PR still merges that way" || bad "own in another case [$rc $out]"
 fresh; fz set o/r cb1 "$TIP" "8=$H8"; BASE=side run --allow-base side; [ "$rc" = 0 ] && merged && ok "a merge into a side branch is not frozen" || bad "side [$rc $out]"
 # a marker that cannot be read whole refuses
 n=0; for body in '' 'train cb1' $'train cb1\ntip 7777777\npr 7 '"$HEAD" $'train cb1\ntip '"$TIP" $'train cb1\ntip '"$TIP"$'\npr 7 '"${HEAD:0:8}" $'train cb1\ntip '"$TIP"$'\npr 7 '"$HEAD"$'\nand more' $'tip '"$TIP"$'\npr 7 '"$HEAD"; do
@@ -107,11 +111,13 @@ set o/r cb1 $TIP 07=$HEAD
 set o/r 'cb 1' $TIP 7=$HEAD
 set r cb1 $TIP 7=$HEAD
 set o/../r cb1 $TIP 7=$HEAD
+set o/.. cb1 $TIP 7=$HEAD
+set o/. cb1 $TIP 7=$HEAD
 clear o/r
 thaw o/r cb1
 
 U
-[ "$n" = 12 ] && ok "train-freeze: bad arguments are a usage error (2) and write nothing (12 shapes)"
+[ "$n" = 14 ] && ok "train-freeze: bad arguments are a usage error (2) and write nothing (14 shapes)"
 rm -rf "$t/share"; fz show o/r; a=$frc; fz clear o/r cb1; b=$frc; fz set o/r cb1 "$TIP" "7=$HEAD"; [ "$a$b$frc" = 333 ] && [ ! -e "$t/share" ] && ok "set where the directory is not there: 3, never a marker only that host sees" || bad "set no share [$frc $fout]"
 
 [ "$fails" = 0 ] && echo "pr-merge-train-freeze: all ok" || echo "pr-merge-train-freeze: $fails FAILED"
