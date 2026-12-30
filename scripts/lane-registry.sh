@@ -414,6 +414,10 @@ except Exception:
       if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then
         read_record "$name" || exit 0                          # a bad record is left for a person, never overwritten
         [ "$R_host" = "$HOST" ] || exit 0                      # another host's lane of the same name: not ours to touch
+        # #856 r1 R1: a record that names another tmux session (session=) belongs to that session; a Claude in a session that is
+        # only NAMED like the lane never takes it (the next relaunch would start the recorded session resuming this one's id)
+        [ -z "$R_session" ] || [ "$R_session" = "${pane%%:*}" ] || {
+          hooklog "$name" "session ${sid%%-*} runs in tmux session ${pane%%:*}, and the record names tmux session $R_session: the record is left as it was"; exit 0; }
       else
         listed "$name" || exit 0                               # nobody registered this session: nothing is written
         R_name=$name; R_host=$HOST; R_parked=no; R_model=""; R_pane=""; R_session=""
