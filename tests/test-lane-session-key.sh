@@ -10,6 +10,7 @@
 # tmux is a stub on PATH that logs argv; one section runs a real tmux server on a private socket when tmux exists.
 # Every value here is an obviously fake string.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB=${LANE_LAUNCH_LIB:-$ROOT/scripts/lib/lane-launch-lib.sh}
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-lsk.XXXXXX") || exit 1
@@ -18,6 +19,10 @@ RS="lsk$$"
 TX=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/lsk.XXXXXX") || { rm -rf "${T:?}"; exit 1; }
 rtm() { env -u TMUX -u ANTHROPIC_API_KEY TMUX_TMPDIR="$TX" tmux -L "$RS" -f /dev/null "$@"; }
 trap 'rtm kill-server >/dev/null 2>&1; rm -rf "${T:?}" "${TX:?}"' EXIT
+# launch() asks raven whether the lane is a raven agent (#758); this suite is about the key, not that lookup, so the
+# host's raven never answers here: with it on PATH, "alpha is no raven agent" landed on stderr (758 gate, gpu0).
+# A missing LANE_RAVEN keeps the export and says nothing; test-lane-registry covers the lookup itself.
+export LANE_RAVEN="$T/no-raven"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1"; }

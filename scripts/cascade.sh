@@ -45,6 +45,23 @@
 #   --post-rebase <cmd>    run in the worktree after a successful rebase — the
 #                          seam for a repo's docs rebuild (entry sha, renderers,
 #                          check-docs). Also DREAMTEAM_POST_REBASE.
+#   --gate-rc <pr>=0 --suite <pr>=<cmd> --suite-sha <pr>=<40-hex sha> [--ran-on <pr>=<host>]
+#                          the local full-suite line for ONE PR of the queue,
+#                          handed to pr-merge.sh for that PR alone (its
+#                          --gate-rc/--suite/--ran-on). pr-merge.sh refuses
+#                          --gated-sha alone on any PR (Flow fb20a266), and the
+#                          cascade always merges with --gated-sha, so every PR
+#                          needs this line; without it the cascade stops
+#                          (exit 2) and names the form. A docs-only PR may
+#                          say --suite <pr>=none. Repeat them per PR. The rc must be 0, the
+#                          suite a command (not blank), all three or none for a
+#                          PR, the PR in the queue: else exit 2 before any API
+#                          call. The suite is the caller's attestation of what it
+#                          ran; the cascade does not run it. --suite-sha is the
+#                          head it ran on: when the PR's head is another commit
+#                          (a rebase, a push), the cascade stops with exit 2 and
+#                          merges nothing, so a run at an old head never counts
+#                          for a new one.
 #
 # --json (dreamteam#199): ONE object on stdout when the script exits, and every human line (the gate's and the merge's
 #   too) goes to stderr:
@@ -74,8 +91,10 @@
 # EXIT CODES
 #   0  every PR in the queue is merged
 #   1  stopped: the next PR needs a rebase (a lane must act, or re-run --rebase)
-#   2  usage error
-#   3  stopped: a PR is not green, or its merge was rejected
+#   2  usage error (also: pr-merge.sh refused the call as a usage error, e.g. a
+#      PR without its local-gate line; or the line's --suite-sha
+#      is not the PR's head)
+#   3  stopped: a PR is not green, its merge was rejected, or it merged but --delete-branch had to keep its branch
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
@@ -84,7 +103,8 @@ MERGE="${DREAMTEAM_PR_MERGE:-$HERE/pr-merge.sh}"
 
 usage() {
   echo "usage: cascade.sh [--dry-run] [--delete-branch] [--rebase] [--repo-path DIR]" >&2
-  echo "                  [--post-rebase CMD] <owner/repo> <pr>[:<lane>] …" >&2
+  echo "                  [--post-rebase CMD] [--gate-rc PR=0 --suite PR=CMD --suite-sha PR=SHA [--ran-on PR=HOST]]…" >&2
+  echo "                  <owner/repo> <pr>[:<lane>] …" >&2
   exit 2
 }
 
@@ -96,7 +116,7 @@ JQDEFS='def s: if . == "" then null else . end; def n: if test("^[0-9]+$") then 
 
 skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is reported in JSON too
   if [ "$skip" = 1 ]; then skip=0; continue; fi
-  case "$a" in --) break ;; --allow-no-ci|--repo-path|--post-rebase) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
+  case "$a" in --) break ;; --allow-no-ci|--repo-path|--post-rebase|--gate-rc|--suite|--suite-sha|--ran-on) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
 done
 # every key of the object, all null but the outcome, the reason and the exit code: when jq is missing (reason no_jq,
 # exit 5) or cannot build the object (json_build_failed; ok and exit_code are still the script's own)
@@ -106,7 +126,7 @@ cascade_fallback() {
 }
 cascade_obj() {   # the object for exit status $1, on stdout
   local rc=$1 o obj prs
-  case "$rc" in 0) o=complete ;; 1) o=needs_rebase ;; 2) o=usage; R=usage ;; *) o=stopped ;; esac
+  case "$rc" in 0) o=complete ;; 1) o=needs_rebase ;; 2) if [ -n "$R" ]; then o=stopped; else o=usage; R=usage; fi ;; *) o=stopped ;; esac
   if [ -n "$SIG" ]; then
     if [ "$INFLIGHT" = merge ]; then o=unknown; R=interrupted_during_merge; row unknown; else o=stopped; R="signal:$SIG"; fi
   fi
@@ -115,7 +135,7 @@ cascade_obj() {   # the object for exit status $1, on stdout
           --arg mc "${merged_count:-}" --arg total "${total:-}" --arg cur "$CUR" --arg behind "$behind" --arg bs "$basesha" --arg nh "$newsha" "$JQDEFS"'
         {tool: "cascade", ok: ($rc == 0), outcome: $o, reason: ($r | s), exit_code: $rc, repo: ($repo | s), dry_run: ($dry == 1),
          merged_count: ($mc | n), total: ($total | n), prs: $prs,
-         stopped_at: (if $rc == 0 or $rc == 2 then null else ($cur | n) end), behind_by: ($behind | n), base_sha: ($bs | s),
+         stopped_at: (if $rc == 0 or $o == "usage" then null else ($cur | n) end), behind_by: ($behind | n), base_sha: ($bs | s),
          head_sha: ($nh | s)}' 2>/dev/null) \
     || obj=$(cascade_fallback "$rc" json_build_failed)
   printf '%s\n' "$obj"
@@ -143,15 +163,39 @@ row() {
             branch: ($branch | untsv | s), base: ($base | untsv | s), title: ($title | untsv | s)}' 2>/dev/null)$'\n' || ROWFAIL=1
 }
 if [ "$JSON" = 1 ]; then
-  jq -n 1 >/dev/null 2>&1 || { echo "cascade: --json needs a working jq; nothing was read or merged" >&2; cascade_fallback 5 no_jq; exit 5; }
+  jq -n 1 >/dev/null 2>&1 || { echo "cascade: --json needs a working jq; nothing was read or merged" >&2; cascade_fallback 6 no_jq; exit 6; }
   exec 3>&1 1>&2; trap 'cascade_json $?' EXIT
   # TERM, HUP, INT (xreview r2): bash can run the EXIT trap with the LAST command's status, so an interrupted run could
   # report success. Record the signal and exit 128+n: the one emitter sees a failing status and names the signal.
   for s in TERM:15 HUP:1 INT:2; do trap "SIG=${s%:*}; trap '' TERM HUP INT; exit $((128 + ${s#*:}))" "${s%:*}"; done
 fi
+declare -A LG_RC=() LG_SUITE=() LG_SHA=() LG_RAN=()
+# lg_kv <value>: split "<pr>=<rest>" into KV_PR and KV_VAL; the PR a positive number with no leading zero
+lg_kv() {
+  case "$1" in *=*) ;; *) usage ;; esac
+  KV_PR="${1%%=*}"; KV_VAL="${1#*=}"
+  [[ "$KV_PR" =~ ^[1-9][0-9]*$ ]] || usage
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --json)          shift ;;
+    --gate-rc)       [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
+                     [ -z "${LG_RC[$KV_PR]+x}" ] || usage                       # once per PR
+                     [ "$KV_VAL" = 0 ] || { echo "cascade: --gate-rc $KV_PR=$KV_VAL is not a pass; a failing local gate does not merge" >&2; exit 2; }
+                     LG_RC[$KV_PR]=0 ;;
+    --suite)         [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
+                     [ -z "${LG_SUITE[$KV_PR]+x}" ] || usage
+                     case "$KV_VAL" in ''|-*|*$'\n'*|*$'\r'*) usage ;; esac    # a command: never empty, a flag, or two lines
+                     [[ "$KV_VAL" =~ ^[[:space:]]*$ ]] && usage                 # never blank
+                     LG_SUITE[$KV_PR]="$KV_VAL" ;;
+    --suite-sha)     [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
+                     [ -z "${LG_SHA[$KV_PR]+x}" ] || usage
+                     [[ "$KV_VAL" =~ ^[0-9a-fA-F]{40}$ ]] || usage              # the full sha, as pr-merge.sh asks
+                     LG_SHA[$KV_PR]="${KV_VAL,,}" ;;
+    --ran-on)        [ $# -ge 2 ] || usage; lg_kv "$2"; shift 2
+                     [ -z "${LG_RAN[$KV_PR]+x}" ] || usage
+                     [[ "$KV_VAL" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || usage   # pr-merge.sh's own rule
+                     LG_RAN[$KV_PR]="$KV_VAL" ;;
     --dry-run)       DRY=1; shift ;;
     --delete-branch) DELETE=1; shift ;;
     --rebase)        REBASE=1; shift ;;
@@ -168,6 +212,14 @@ done
 [ $# -ge 2 ] || usage
 repo="$1"; shift
 case "$repo" in */*) ;; *) usage ;; esac
+# the pass-through, checked before any API call: each named PR is in the queue, and its line is whole
+declare -A INQ=()
+for spec in "$@"; do INQ[${spec%%:*}]=1; done
+for p in "${!LG_RC[@]}" "${!LG_SUITE[@]}" "${!LG_SHA[@]}" "${!LG_RAN[@]}"; do
+  [ -n "${INQ[$p]+x}" ] || { echo "cascade: a local-gate line names #$p, which is not in the queue" >&2; usage; }
+  [ -n "${LG_RC[$p]+x}" ] && [ -n "${LG_SUITE[$p]+x}" ] && [ -n "${LG_SHA[$p]+x}" ] \
+    || { echo "cascade: #$p needs --gate-rc $p=0, --suite $p=<cmd> and --suite-sha $p=<the head it ran on> (a part of them is not a gate line)" >&2; usage; }
+done
 
 hr() { echo "────────────────────────────────────────────────────────────"; }
 
@@ -241,6 +293,13 @@ for spec in "$@"; do
     exit 1
   fi
 
+  # the suite ran at one commit; it says nothing about another
+  if [ -n "${LG_SHA[$pr]+x}" ] && [ "${LG_SHA[$pr]}" != "$headsha" ]; then
+    echo "  CASCADE STOPPED at $repo#$pr: the suite ran at ${LG_SHA[$pr]}, the head is $headsha."
+    echo "  Run it again at the head, then re-run with --suite-sha $pr=$headsha"
+    exit 2
+  fi
+
   echo "  up to date with $base — gating (REST, one shot, no polling)"
   grc=0; bash "$GATE" "$repo" "$pr" || grc=$?
   case "$grc" in
@@ -264,6 +323,7 @@ for spec in "$@"; do
 
   if [ "$DRY" -eq 1 ]; then
     echo "  DRY RUN: would merge $repo#$pr"; row would_merge
+    [ -n "${LG_SUITE[$pr]+x}" ] || echo "    (the real run stops here without --gate-rc $pr=0 --suite \"$pr=<cmd>\" --suite-sha $pr=$headsha)"
     merged_count=$((merged_count + 1))
     continue
   fi
@@ -271,13 +331,30 @@ for spec in "$@"; do
   # --gated-sha: this exact head was just cleared above, so pr-merge re-gates
   # only if it moved. Saves a round trip AND closes the force-push race.
   margs=(--gated-sha "$headsha")
+  # the local suite line for this PR alone (pr-merge.sh needs it on every PR)
+  if [ -n "${LG_SUITE[$pr]+x}" ]; then
+    margs+=(--gate-rc 0 --suite "${LG_SUITE[$pr]}")
+    [ -n "${LG_RAN[$pr]+x}" ] && margs+=(--ran-on "${LG_RAN[$pr]}")
+  fi
   [ "$DELETE" -eq 1 ] && margs+=(--delete-branch)
   INFLIGHT=merge   # until pr-merge's exit code is read, a signal leaves this PR's merge unknown (--json)
-  if ! bash "$MERGE" "${margs[@]}" "$repo" "$pr"; then
-    INFLIGHT=""; R=merge_failed; echo "  CASCADE STOPPED: merge of $repo#$pr failed"
+  mrc=0; bash "$MERGE" "${margs[@]}" "$repo" "$pr" || mrc=$?
+  INFLIGHT=""
+  if [ "$mrc" -eq 2 ]; then
+    # pr-merge.sh refused the call itself: --gated-sha without the suite line
+    R=merge_call_refused; echo "  CASCADE STOPPED at $repo#$pr: pr-merge.sh refused the call (exit 2)."
+    [ -n "${LG_SUITE[$pr]+x}" ] \
+      || echo "  Run the full suite at ${headsha:0:8}, then re-run with: --gate-rc $pr=0 --suite \"$pr=<the full suite command>\" --suite-sha $pr=$headsha [--ran-on $pr=HOST]"
+    exit 2
+  elif [ "$mrc" -eq 5 ]; then   # merged; a PR stacked on its branch could not be retargeted, so the branch was kept
+    merged_count=$((merged_count + 1)); row merged; R=branch_kept
+    echo "  CASCADE STOPPED: $repo#$pr merged, but its branch was kept (see above). Fix that, then re-run."
+    exit 3
+  elif [ "$mrc" -ne 0 ]; then
+    R=merge_failed; echo "  CASCADE STOPPED: merge of $repo#$pr failed"
     exit 3
   fi
-  merged_count=$((merged_count + 1)); INFLIGHT=""; row merged
+  merged_count=$((merged_count + 1)); row merged
 done
 
 hr

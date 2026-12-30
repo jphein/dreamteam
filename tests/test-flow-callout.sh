@@ -223,12 +223,17 @@ allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -le 2 ] && [ "
   || fail "budget: rc=$RC elapsed=${ELAPSED}s calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 rm -f "$FIX/delay"
 # 6f2) xreview #237 r2: the clock starts before ANY external command, the tmux fallback included. A tmux that takes
-#      1 s and a server that takes 2 s, under a 3 s budget (one second of it reserved for the tmux kill grace): the
-#      list is read, the row log is not (budget), ≤ 4 s. With the clock started after tmux the row log would be read.
-reset; printf '#!/usr/bin/env bash\nsleep 1; echo example-lane\n' > "$TMP/bin/tmux"
-list "$H1"; show 88880001 "$H1" "$SPOKE"; echo 2 > "$FIX/delay"
-ASK_WHO="" BUDGET=3 run
-allowed && [ "$ELAPSED" -le "$(( 4 + $(ls_) ))" ] && [ "$(calls)" -eq 1 ] && grep -q 'budget' "$TMP/callout.log" \
+#      1.5 s and a server that takes 4.6 s, under a 6 s budget: the list is read, the row log is not (budget). With the
+#      clock started after tmux the row log would be read. The first jq takes 1 s here, a slow start on purpose: under
+#      load on 2026-12-27 the start-up alone spent the 0.8 s a 3 s budget left, and the list was never asked for. These
+#      numbers leave over 2 s on top of that slow start.
+reset; printf '#!/usr/bin/env bash\nsleep 1.5; echo example-lane\n' > "$TMP/bin/tmux"
+mkdir -p "$TMP/slowjq"; rm -f "$TMP/slowjq/began"
+printf '#!/usr/bin/env bash\n[ -e "%s" ] || { : > "%s"; sleep 1; }\nexec "%s" "$@"\n' "$TMP/slowjq/began" "$TMP/slowjq/began" "$(command -v jq)" > "$TMP/slowjq/jq"; chmod +x "$TMP/slowjq/jq"
+list "$H1"; show 88880001 "$H1" "$SPOKE"; echo 4.6 > "$FIX/delay"
+ASK_WHO="" BUDGET=6 EXTRA_PATH="$TMP/slowjq" run
+[ -e "$TMP/slowjq/began" ] && pass "the slow start was in this run" || fail "the slow start never ran: the next check says less than it claims"
+allowed && [ "$ELAPSED" -le "$(( 8 + $(ls_) ))" ] && [ "$(calls)" -eq 1 ] && grep -q 'budget' "$TMP/callout.log" \
   && pass "a slow tmux fallback spends the same budget: list only (${ELAPSED}s, $(calls) call), the row logged as past the budget" \
   || fail "tmux on the clock: rc=$RC elapsed=${ELAPSED}s calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 rm -f "$FIX/delay"; printf '#!/usr/bin/env bash\necho "%s"\n' "example-lane" > "$TMP/bin/tmux"
@@ -321,39 +326,33 @@ PROCV="$TMP/noproc" ASK_WHO="" BUDGET=2 run
 reset; printf '#!/usr/bin/env bash\necho "%s"\n' "example-lane" > "$TMP/bin/tmux"; list "$(row ffff002b example-lane ordered $T0 null)"; show ffff002b "$(row ffff002b example-lane ordered $T0 null)" "[]"
 PROCV="$TMP/noproc" ASK_WHO="" BUDGET=9 run
 blocked && one_line && grep -q 'NOT CHECKED' "$TMP/callout.log" && pass "a silent row still blocks (exit 2) when the clean-up could not be checked; the log has the line" || fail "block with failed clean-up: rc=$RC log=[$(cat "$TMP/callout.log")]"
-#      (D) STILL ALIVE: the table the hook reads is a FROZEN copy (a mirror that adds every process it sees and
-#          never removes one), so what the hook signalled still shows after KILL: exit 1, one line naming it
-FP="$TMP/fproc"; mkdir -p "$FP"; rm -f "$TMP/mirror.stop" "$TMP/mirror.ready"
-( while [ ! -e "$TMP/mirror.stop" ]; do for d in /proc/[0-9]*; do q=${d##*/}; [ -e "$FP/$q/stat" ] || { mkdir -p "$FP/$q" && cp "$d/stat" "$FP/$q/stat"; } 2>/dev/null; done; : > "$TMP/mirror.ready"; "$REALSLEEP" 0.02; done ) & MIRROR=$!
-for _ in $(seq 100); do [ -e "$TMP/mirror.ready" ] && break; "$REALSLEEP" 0.1; done
+#      (D) STILL ALIVE: the table the hook reads is a FROZEN copy (entries are added, never removed), so what the hook
+#          signalled still shows after KILL: exit 1, one line naming it.
+#          Nothing copies the table from outside: each bash of the case writes its OWN entry before its first command
+#          (BASH_ENV), so the hook is in the table before it can read it, and the call it starts is there before it
+#          prints or sleeps. A background loop that copied /proc lagged behind on a loaded host (load 28 to 42, 12-27:
+#          a pass took 0.5 to 4.7 s), the hook did not find itself, and the case read "could not be read".
+FP="$TMP/fproc"; mkdir -p "$FP"
+printf 'if mkdir "%s/$$" 2>/dev/null; then IFS= read -r FP_ST < "/proc/$$/stat" && printf "%%s\\n" "$FP_ST" > "%s/$$/stat"; unset FP_ST; fi\n' "$FP" "$FP" > "$TMP/selfentry"
 reset; printf '#!/usr/bin/env bash\nexec "%s" 6\n' "$REALSLEEP" > "$TMP/bin/tmux"; list "$(row ffff002d example-lane ordered $T0 null)"
-PROCV="$FP" ASK_WHO="" BUDGET=2 run
+BASH_ENV="$TMP/selfentry" PROCV="$FP" ASK_WHO="" BUDGET=4 run
 [ "$RC" -eq 1 ] && one_line && grep -q 'tmux fallback overran its bound: 1 process(es) of its pid tree (root [0-9]*) signalled (TERM, then KILL after [0-9]* ms); STILL ALIVE: [0-9]' "$TMP/callout.log" && grep -q 'could not be cleaned up or checked' "$TMP/err" && pass "a process the table still shows after KILL: STILL ALIVE, exit 1, exactly one outcome line" || fail "still alive: rc=$RC log=[$(cat "$TMP/callout.log")] err=[$(head -c 120 "$TMP/err")]"
 #          …and on the same frozen table with the budget SPENT before TERM (the clock seam of (B)): nothing is waited
 #          for after KILL either. No sleep at all; with a wait that ignored the budget there would be one.
-#          The stand-in tmux answers (and jumps the clock) only once the MIRROR holds its child, itself and every
-#          ancestor up to the hook's own shell: the hook's first reading of the table proves itself by finding its own
-#          pid there, and with the clock jumped that reading comes at once, before a mirror pass may have copied it
-#          (a failed reading, "NOT CHECKED", in one full-suite run). The wait is on the mirror's state, not on a fixed
-#          time; the budget is 4 s so the hook waits up to 3 s for the answer.
+#          The stand-in tmux is in the table by its own entry; it writes its child's (a subshell reads no BASH_ENV)
+#          BEFORE it jumps the clock and answers, so the hook's first reading holds the whole tree.
 cat > "$TMP/bin/tmux" <<EOF
 #!/usr/bin/env bash
 (trap "" TERM; exec "$REALSLEEP" 20) & c=\$!
-n=0; until [ -e "$FP/\$c/stat" ] || [ "\$n" -ge 400 ]; do "$REALSLEEP" 0.02; n=\$((n+1)); done
-p=\$\$
-while [ "\${p:-0}" -gt 1 ] && [ "\$n" -lt 400 ]; do
-  if [ -e "$FP/\$p/stat" ]; then st=\$(cat "/proc/\$p/stat" 2>/dev/null) || break; st=\${st##*) }; set -- \$st; p=\$2
-  else "$REALSLEEP" 0.02; n=\$((n+1)); fi
-done
+mkdir -p "$FP/\$c"; cat "/proc/\$c/stat" > "$FP/\$c/stat"
 : > "$TMP/clock.jump"
 echo example-lane
 wait
 EOF
 reset; rm -f "$TMP/sleep.calls" "$TMP/clock.jump"; list "$(row ffff002e example-lane ordered $T0 null)"
-EXTRA_PATH="$TMP/slowsleep" PROCV="$FP" ASK_WHO="" BUDGET=4 run
+BASH_ENV="$TMP/selfentry" EXTRA_PATH="$TMP/slowsleep" PROCV="$FP" ASK_WHO="" BUDGET=4 run
 one_line && [ -e "$TMP/clock.jump" ] && grep -q 'signalled (TERM, then KILL after 0 ms); STILL ALIVE: [0-9]' "$TMP/callout.log" && [ ! -s "$TMP/sleep.calls" ] && [ "$RC" -ne 0 ] && pass "budget spent and the table still showing the tree after KILL: no confirmation wait (no sleep at all), STILL ALIVE, a non-zero exit" || fail "spent budget on the frozen table: rc=$RC sleeps=$(grep -c x "$TMP/sleep.calls" 2>/dev/null) log=[$(cat "$TMP/callout.log")]"
 rm -f "$TMP/clock.jump"
-: > "$TMP/mirror.stop"; wait "$MIRROR" 2>/dev/null
 #      (E) a STALE SESSION ID: the id the call prints belongs to a process outside the tree the hook started (a
 #          session leader of its own). It is never signalled; the hook's own child is. The stand-in setsid prints
 #          the bystander's id and then lingers without a name.

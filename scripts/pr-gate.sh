@@ -99,7 +99,7 @@ gate_json() {   # the EXIT trap under --json: one object on the saved stdout (fd
   exit "$rc"
 }
 if [ "$JSON" = 1 ]; then
-  jq -n 1 >/dev/null 2>&1 || { echo "pr-gate: --json needs a working jq; nothing was read" >&2; gate_fallback 5 no_jq; exit 5; }
+  jq -n 1 >/dev/null 2>&1 || { echo "pr-gate: --json needs a working jq; nothing was read" >&2; gate_fallback 6 no_jq; exit 6; }
   exec 3>&1 1>&2; trap 'gate_json $?' EXIT
   # TERM, HUP, INT (xreview r2): bash can run the EXIT trap with the LAST command's status, so an interrupted run could
   # report success. Record the signal and exit 128+n: the one emitter sees a failing status and names the signal.
