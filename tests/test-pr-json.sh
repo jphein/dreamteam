@@ -504,6 +504,9 @@ jok "cascade, GitHub's own refusal (405): stopped, merge_failed, no row" 3 '.out
 printf '#!/bin/sh\nexit 0\n' > "$TMP/mute"; chmod +x "$TMP/mute"; lg 1 aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111
 : > "$LOG"; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE "${GHENV[@]}" DREAMTEAM_PR_MERGE="$TMP/mute" bash "$CASCADE" --json "${LG[@]}" o/r 1 2>"$TMP/err") || RC=$?
 jok "cascade, a merge that printed no object: unknown, never merged" 0 '.ok == false and .outcome == "unknown" and .merged_count == 0 and (.prs | map(.outcome)) == ["unknown"]'
+printf '#!/bin/sh\necho "{\\"tool\\":\\"pr-merge\\",\\"merged\\":true}"\nexit 143\n' > "$TMP/late"
+: > "$LOG"; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE "${GHENV[@]}" DREAMTEAM_PR_MERGE="$TMP/late" bash "$CASCADE" --json "${LG[@]}" o/r 1 2>"$TMP/err") || RC=$?
+jok "cascade, merged and then ended by a signal of its own: stopped, interrupted_after_merge, the row merged and counted, exit 3" 3 '.ok == false and .outcome == "stopped" and .reason == "interrupted_after_merge" and .merged_count == 1 and (.prs | map(.outcome)) == ["merged"]'
 fixture GET_repos_o_r_pulls <<< '[{"number":40,"base":{"ref":"feat/x"}}]'
 jrun "$CASCADE" --json --delete-branch "${LG[@]}" o/r 1
 jok "cascade, merged but the branch kept for a stacked PR: stopped, branch_kept, the row merged and counted, exit 3" 3 '.outcome == "stopped" and .reason == "branch_kept" and .merged_count == 1 and (.prs | map(.outcome)) == ["merged"]'
