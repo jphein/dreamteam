@@ -56,6 +56,10 @@
 #   .merged true (never merge_commit_sha, which open PRs carry too). --delete-branch asks the same, and also needs
 #   the branch still at the gated head (--gated-sha, else the head merged); otherwise the branch is kept.
 #
+# ONE MERGER PER REPO (docs/MANAGEMENT.md practice 11, Flow 54bd268f): a repo listed in scripts/mergers.conf merges only
+#   when the calling lane (AGENT_MAIL_FROM) is the lane on its line; anyone else is exit 7 before any API call, the
+#   merger named. A repo not listed is not checked. An unreadable or malformed map is exit 3.
+#
 # Before the merge call it waits, at most 30 s, while GitHub is still computing whether the PR can merge.
 #
 # --gate-rc N --suite "<cmd>" [--ran-on HOST] (Sen 2026-12-18 13:2x, Flow c417a47f): the caller's LOCAL gate at
@@ -141,6 +145,35 @@ owner=${repo%%/*}; [ "${#owner}" -le 39 ] || usage   # the length counts hyphens
 case "/$repo/" in */./*|*/../*) usage ;; esac
 # a positive decimal PR number, no leading zero (r3: 0 and 000 reached the API)
 case "$pr" in ''|*[!0-9]*|0*) usage ;; esac
+# One merger per repo (docs/MANAGEMENT.md practice 11, Flow 54bd268f): five merges on 2026-12-30 were made by a lane
+#   holding a lead stamp that was not the repo's merger. A repo listed in scripts/mergers.conf ($DREAMTEAM_MERGERS for
+#   tests) merges only when AGENT_MAIL_FROM, the calling lane's name, is the lane on its line: anyone else, an unset or
+#   empty name included, is exit 7 before any API call, the merger named; a dry run too. An unlisted repo is not checked.
+#   A map that cannot be read, lists a repo twice or has a line without a lane is exit 3 for every repo (fail closed).
+MERGERS="${DREAMTEAM_MERGERS:-$HERE/mergers.conf}"
+merger=""; seen=""
+if ! map=$(cat -- "$MERGERS" 2>/dev/null); then
+  echo "NOT MERGED: the merger map $MERGERS cannot be read (docs/MANAGEMENT.md practice 11)" >&2; exit 3
+fi
+while read -r mrepo mlane mrest; do
+  case "$mrepo" in ''|'#'*) continue ;; esac
+  if [ -z "$mlane" ] || [ -n "$mrest" ]; then
+    echo "NOT MERGED: the merger map $MERGERS has a line that is not '<owner/repo> <lane>': '$mrepo $mlane $mrest'" >&2; exit 3
+  fi
+  case " $seen " in *" ${mrepo,,} "*)
+    echo "NOT MERGED: the merger map $MERGERS lists $mrepo twice" >&2; exit 3 ;; esac
+  seen="$seen ${mrepo,,}"
+  [ "${mrepo,,}" = "${repo,,}" ] && merger=$mlane
+done <<<"$map"
+if [ -n "$merger" ] && [ "${AGENT_MAIL_FROM-}" != "$merger" ]; then
+  if [ -z "${AGENT_MAIL_FROM-}" ]; then
+    echo "NOT MERGED: $repo is merged by $merger only (scripts/mergers.conf), and no calling lane is named (AGENT_MAIL_FROM is empty)." >&2
+  else
+    echo "NOT MERGED: $repo is merged by $merger only (scripts/mergers.conf), not by $AGENT_MAIL_FROM." >&2
+  fi
+  echo "  A stamp means 'ready for $merger': send $merger a ready line (the PR, its stamped sha, the gate and mutant evidence)." >&2
+  exit 7
+fi
 
 meta=$("$GH" api "repos/$repo/pulls/$pr" --jq '[.title, .number, .head.ref, .base.ref, .head.sha, (.base.repo.default_branch // "")] | @tsv' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read repos/$repo/pulls/$pr" >&2; exit 3; }
