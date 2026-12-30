@@ -124,7 +124,7 @@ run STUB_RC=3 -- digest-audit <<< "$A"; [ "$RC" -eq 3 ] && tagis x 0 && pass "no
 run STUB_REPLY='' -- triage q <<< "a"; [ "$RC" -eq 3 ] && tagis x 0 && pass "…an empty one neither" || fail "empty tagged (rc=$RC err=[$ERR])"
 for s in nebius/some-model brief-summary '?'; do
   run STUB_SERVED="$s" STUB_REPLY='test-y.sh failed.' -- digest-audit <<< "$A"
-  [ "$RC" -eq 3 ] && [ -z "$OUT" ] && tagis x 0 && grep -qF "$s" <<< "$ERR" && pass "a bad answer not known to be a local model's ($s): 3, no local-failed line, the server named" || fail "served by $s (rc=$RC err=[$ERR])"
+  [ "$RC" -eq 3 ] && [ -z "$OUT" ] && tagis x 0 && grep -qF "check-failed:source-line (served by $s," <<< "$ERR" && pass "a bad answer not known to be a local model's ($s): 3, no local-failed line, the server named" || fail "served by $s (rc=$RC err=[$ERR])"
 done
 run STUB_BACKEND=ollama STUB_SERVED=qwen3.5:9b STUB_REPLY='test-y.sh failed.' -- digest-audit <<< "$A"
 failed source-line && pass "raw Ollama is local whatever the model's name" || fail "ollama (rc=$RC err=[$ERR])"
