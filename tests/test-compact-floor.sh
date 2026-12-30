@@ -12,7 +12,7 @@ ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 F="$TMP/fx"; mkdir -p "$F" "$TMP/st"
 printf '%s\n' '#!/bin/bash' 'cat "$SRC_FX/registry"' > "$TMP/reg.sh"
-printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$SRC_FX/poke.log"; exit 0' > "$TMP/poke.sh"
+printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$SRC_FX/poke.log"; exit "$(cat "$SRC_FX/poke.rc" 2>/dev/null || echo 0)"' > "$TMP/poke.sh"
 cat > "$TMP/ssh.sh" <<'EOS'
 #!/bin/bash
 host="$1"; shift; cmd="$*"
@@ -68,6 +68,30 @@ rm -f "$TMP"/st/*; clear_markers; pane 72 720k 1M; run --dry-run
 # 11. a 1.2M-style total with a decimal is read ("1.2M" = 1200000): floor 500k, 60 % (720k) is held
 rm -f "$TMP"/st/*; echo 500000 > "$TMP/st/floor-a"; clear_markers; pane 60 720k 1.2M; run
 [ "$(nlog)" = 0 ] && grep -qF 're-arms at 800k)' <<< "$OUT" && ok "a 1.2M window: held under 800k" || bad "1.2M window: $OUT"
+
+# 12. review r1 C1: the status line reads 0 after a compact until the first request; 0, or a reading under the sane
+#     minimum (20k), never sets a floor, and the true floor is still read after it
+rm -f "$TMP"/st/*; clear_markers; pane 72 720k 1M; run; clear_markers; pane 0 0k 1M; run
+[ ! -e "$TMP/st/floor-a" ] && ok "a 0 reading after the send sets no floor" || bad "0 became the floor: $(cat "$TMP/st/floor-a")"
+pane 1 10k 1M; run
+[ ! -e "$TMP/st/floor-a" ] && ok "a 10k reading (under the 20k minimum) sets no floor" || bad "10k became the floor: $(cat "$TMP/st/floor-a")"
+pane 61 610k 1M; run
+[ "$(cat "$TMP/st/floor-a" 2>/dev/null)" = 610000 ] && [ "$(nlog)" = 0 ] && ok "after the 0 reading, 610k is the floor and the lane is held" || bad "after 0: floor $(cat "$TMP/st/floor-a" 2>&1), sent $(nlog)"
+# 13. review r1 C2: an undelivered /compact (poke exit 3) sets no floor; the lane is tried again on the flat rule
+rm -f "$TMP"/st/*; clear_markers; echo 3 > "$F/poke.rc"; pane 72 720k 1M; run; echo 0 > "$F/poke.rc"
+[ ! -e "$TMP/st/await-floor-a" ] && ok "a failed poke (exit 3) leaves no floor-await marker" || bad "await kept after exit 3"
+clear_markers; pane 72 719k 1M; run
+[ ! -e "$TMP/st/floor-a" ] && [ "$(nlog)" = 1 ] && ok "after a failed send, 719k sets no floor and 72 % is sent again" || bad "after exit 3: floor $(cat "$TMP/st/floor-a" 2>&1), sent $(nlog)"
+# 14. exit 5 (submission unknown, usual after /compact) keeps the await, but a floor needs a real drop (5 % of USED)
+rm -f "$TMP"/st/*; clear_markers; echo 5 > "$F/poke.rc"; pane 72 720k 1M; run; echo 0 > "$F/poke.rc"
+[ -e "$TMP/st/await-floor-a" ] && ok "exit 5 keeps the floor-await marker" || bad "exit 5 dropped the await"
+clear_markers; pane 70 700k 1M; run
+[ ! -e "$TMP/st/floor-a" ] && ok "700k after a send at 720k (under a 5 % drop) sets no floor" || bad "a 3 % dip became the floor: $(cat "$TMP/st/floor-a")"
+pane 60 600k 1M; run
+[ "$(cat "$TMP/st/floor-a" 2>/dev/null)" = 600000 ] && ok "600k (a real drop) is the floor" || bad "600k not recorded: $(cat "$TMP/st/floor-a" 2>&1)"
+# 15. a floor file with a leading zero is not a decimal number: ignored (bash would read it as octal)
+rm -f "$TMP"/st/*; echo 0810000 > "$TMP/st/floor-a"; clear_markers; pane 50 500k 1M; run
+[ "$(nlog)" = 1 ] && ! grep -q 'value too great\|syntax error' <<< "$OUT" && ok "a leading-zero floor file falls back to the flat 45 %, no bash error" || bad "leading zero: $OUT"
 
 echo "---"; echo "test-compact-floor: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
