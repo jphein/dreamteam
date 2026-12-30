@@ -101,7 +101,7 @@ run() {
     | PATH="${ONLY_PATH:-${EXTRA_PATH:+$EXTRA_PATH:}$TMP/bin:$PATH}" FIX="$FIX" ASK_URL="${ASKURL-http://plan.test}" PLAN_URL_FILE="${PLANURLFILE-$TMP/no-plan-url}" ASK_KEY="${ASK_KEY-$FAKEKEY}" DREAMTEAM_ASK_KEY_FILE="${KEYFILE-$TMP/no-such-key}" DREAMTEAM_LANE_KEY_DIR="${LANEDIR-$TMP/no-lane-keys}" \
       ASK_WHO="${ASK_WHO-example-lane}" DREAMTEAM_AGENT_ID="${DREAMTEAM_AGENT_ID-}" DREAMTEAM_CONFIG="${CFG:-$TMP/on.json}" \
       TMUX="${TMUXV-/stub/tmux-socket,1,0}" DREAMTEAM_FLOW_BUDGET="${BUDGET-9}" DREAMTEAM_FLOW_MAX_LOGS="${MAXLOGS-8}" DREAMTEAM_FLOW_MAX_ROWS="${MAXROWS-200}" \
-      DREAMTEAM_FLOW_LOG="${LOGV-$TMP/callout.log}" DREAMTEAM_FLOW_PROC="${PROCV-/proc}" bash ${TRACE:+-x} "$HOOK" >"$TMP/out" 2>"$TMP/err" || RC=$?
+      DREAMTEAM_FLOW_LOG="${LOGV-$TMP/callout.log}" DREAMTEAM_FLOW_PROC="${PROCV-/proc}" BASH_XTRACEFD="${TRACEFD-}" bash ${TRACE:+-x} "$HOOK" >"$TMP/out" 2>"$TMP/err" 7>"$TMP/trace" || RC=$?
   ELAPSED=$(( $(date +%s) - t0 )); ELAPSED_MS=$(( ($(date +%s%N) - t0ns) / 1000000 ))
 }
 # LOAD SLACK (row 08e941f): the whole-second wall bounds below (`ELAPSED -le 3`, `-le 4`) pin "the hook is back inside its
@@ -483,15 +483,18 @@ blocked && grep -q "X-Ask-Key: $FAKEKEY" "$FIX/curl.log" && pass "an empty lane 
 
 # 7g) a debug trace (bash -x) never prints a key, whichever key it is: traces land in shared temp folders. The control:
 #     the trace is there (a line of it before the key is read, one after), and the key did reach curl.
-for how in lane env file; do
+#     "fd": the trace goes to its own file (BASH_XTRACEFD), where the requests' own 2>/dev/null does not hide it.
+for how in lane env file fd; do
   reset; list "$(row ffff0026 example-lane ordered $T0 null)"; k="$FAKEKEY"
   case "$how" in
     lane) k="$LK"; TRACE=1 LANEDIR="$TMP/lk" run ;;
     env)  TRACE=1 run ;;
     file) TRACE=1 ASK_KEY="" KEYFILE="$TMP/own.key" run ;;
+    fd)   TRACE=1 TRACEFD=7 run ;;
   esac
-  grep -q "$k" "$FIX/curl.log" && grep -q '^+* WHO=example-lane' "$TMP/err" && grep -q '^+* MINE=' "$TMP/err" && ! grep -qF "$k" "$TMP/err" "$TMP/out" "$TMP/callout.log" \
-    && pass "bash -x prints no key ($how)" || fail "bash -x and the key ($how): rc=$RC calls=$(calls) lines with the key: $(grep -cF "$k" "$TMP/err")"
+  cat "$TMP/err" "$TMP/trace" > "$TMP/both"; grep -q '^+* WHO=example-lane' "$TMP/both" && grep -q '^+* MINE=' "$TMP/both" \
+    && grep -qF "$k" "$FIX/curl.log" && ! grep -qF "$k" "$TMP/both" "$TMP/out" "$TMP/callout.log" \
+    && pass "bash -x prints no key ($how)" || fail "bash -x and the key ($how): rc=$RC calls=$(calls) lines with the key: $(grep -cF "$k" "$TMP/both")"
 done
 
 # 8) stop_hook_active → allowed without a request (the harness already continued once; never loop)
