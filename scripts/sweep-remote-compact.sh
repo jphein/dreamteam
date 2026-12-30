@@ -75,6 +75,7 @@ send_one() {
   touch "$a" 2>/dev/null || { echo "pane $tag: ctx ${ctx}% → /compact NOT sent (the attempt marker cannot be written in $ST)"; return; }
   cf_note_send "$ST" "$name" "$used"   # the next lower reading is this lane's floor (Flow fead7c7a)
   bash "$POKE" "$name" /compact >/dev/null 2>&1 {lk}>&-; rc=$?
+  cf_note_sent "$ST" "$name" "$rc"   # an undelivered send reads no floor (review r1 on #877)
   if [ "$rc" = 0 ]; then touch "$m"; echo "pane $tag: ctx ${ctx}% → /compact sent (item 2)"
   else echo "pane $tag: ctx ${ctx}% → /compact NOT taken (poke exit $rc)"; fi
 }
@@ -106,7 +107,9 @@ while IFS=$'\t' read -r name rhost parked _; do
   if [ -n "$floor" ] && [ -n "$total" ]; then
     arm=$(cf_arm_at "$ST" "$name" "$total" "$THR")
     if [ "$used" -lt "$arm" ]; then
-      echo "pane $tag: ctx ${ctx}% → /compact held (under its floor $(cf_kilo "$floor") + room $(cf_kilo "$CF_ROOM"): re-arms at $(cf_kilo "$arm")$([ "$arm" -lt $(( floor + CF_ROOM )) ] && printf ', the %s %% cap' "$CF_CAP_PCT"))"
+      why=""; [ "$arm" -lt $(( floor + CF_ROOM )) ] && why=$(printf ', the %s %% cap' "$CF_CAP_PCT")
+      [ "$arm" -gt $(( floor + CF_ROOM )) ] && why=$(printf ', the flat %s %%' "$THR")
+      echo "pane $tag: ctx ${ctx}% → /compact held (under its floor $(cf_kilo "$floor") + room $(cf_kilo "$CF_ROOM"): re-arms at $(cf_kilo "$arm")$why)"
       continue
     fi
   fi

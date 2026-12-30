@@ -29,10 +29,15 @@ mutant $S "no send is noted" '  cf_note_send "$ST" "$name" "$used"' '  :'
 mutant $L "no working room" 'CF_ROOM="${CF_ROOM:-300000}"' 'CF_ROOM="${CF_ROOM:-0}"'
 mutant $L "no cap" '[ "$a" -le "$cap" ] || a=$cap' ':'
 mutant $L "a small window takes the floor rule" ' || [ "$3" -lt $(( 2 * CF_ROOM )) ]' ''
-mutant $L "a later reading raises the floor (the await is not lowered)" \
-  '  printf '"'"'%s\n'"'"' "$3" > "$aw.tmp" 2>/dev/null && touch -r "$aw" "$aw.tmp" && mv -f -- "$aw.tmp" "$aw"' '  :'
+mutant $L "a later reading raises the floor (the lowest is not checked)" ' && [ "$3" -lt "$low" ]' ''
 mutant $L "a reading long after the send sets the floor" '  if [ $(( now - t )) -gt "$CF_WINDOW_S" ]; then' '  if false; then'
-mutant $L "a garbled floor is trusted" '  [[ "$f" =~ ^[0-9]+$ ]] && printf' '  printf'
+mutant $L "a garbled floor is trusted" '  [[ "$f" =~ ^[1-9][0-9]*$ ]] && printf' '  printf'
+mutant $L "a leading-zero floor is trusted" '  [[ "$f" =~ ^[1-9][0-9]*$ ]] && printf' '  [[ "$f" =~ ^[0-9]+$ ]] && printf'
+mutant $L "a 0 or tiny reading sets the floor (r1 C1)" '  [ "$3" -ge "$CF_MIN_FLOOR" ] && ' '  '
+mutant $L "a small dip sets the floor (no 5 % drop)" ' && [ "$3" -le $(( sent * (100 - CF_DROP_PCT) / 100 )) ]' ''
+mutant $L "an undelivered send keeps its await (r1 C2)" '  case "$3" in 0|5) ;; *) rm -f -- "$1/await-floor-$2" ;; esac' '  :'
+mutant $L "exit 5 drops the await" '  case "$3" in 0|5) ;;' '  case "$3" in 0) ;;'
+mutant $S "the send's exit is not noted" '  cf_note_sent "$ST" "$name" "$rc"' '  :'
 mutant $L "M is not read as millions" '         if (u == "k") n *= 1000; else if (u == "M") n *= 1000000' '         if (u == "k") n *= 1000'
 echo "---"; echo "$red red, $green still green, $na not applied"
 [ "$green" = 0 ] && [ "$na" = 0 ]
