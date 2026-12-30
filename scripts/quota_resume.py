@@ -607,7 +607,13 @@ def keys(pid, *args):
 
 # our own seat text, exactly as step 3 of seat_wall types it (the stamp included): found typed in a box, it is the text
 # an earlier run left when its gap check or Enter failed, not somebody's draft (Flow 0f601dbe)
-OUR_LEFT = re.compile(r"continue \(auto-resume: per-seat usage wall, a seat serves again\) \[\d\d:\d\d:\d\d\]")
+# SEAT_TEXT fits one line of a 40-column pane with its stamp (31 characters; Flow 74628087): the older 76-character text
+# wrapped in any pane under about 82 columns, so not_a_composer saw two lines in the frame, the gap capture held only
+# the first part, and the pane never got Enter. A pane under about 34 columns still wraps it: there the gap check fails
+# and no Enter is sent, the same safe stop as before. OUR_LEFT also knows the older text, which a run of the previous
+# version may have left in a wide pane's box.
+SEAT_TEXT = "continue (seat wall)"
+OUR_LEFT = re.compile(r"continue \((?:seat wall|auto-resume: per-seat usage wall, a seat serves again)\) \[\d\d:\d\d:\d\d\]")
 
 
 def seat_wall(pid, cmd, name, raw, v):
@@ -682,7 +688,7 @@ def seat_wall(pid, cmd, name, raw, v):
     #    doubt above leaves the pane alone and the wall waits for its reset.
     did = "continue typed"
     failed = None
-    message = "continue (auto-resume: per-seat usage wall, a seat serves again)" + time.strftime(" [%H:%M:%S]", time.localtime(now))
+    message = SEAT_TEXT + time.strftime(" [%H:%M:%S]", time.localtime(now))
     if left:
         # our text is already in the box, unchanged since the first look (step 2 compared it): Enter alone
         did = "our continue was left in its box, Enter pressed"
