@@ -690,13 +690,16 @@ sstart; working_pane "$T/seatpane.second"; sreal
 t "the previous version's text left in the box is ours too: Enter alone, no text typed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1"' _ "$T/tmux.log"
 # Flow 74628087 (Oracle r1 on dt 860, low note): our text RENDERED at 40 columns, the narrowest pane it must fit. The
 # fixture is laid out at 40 columns with the 12-05 capture's escapes (mk: rules exactly 40 wide, the footer cut to fit):
-# every line fits, the frame holds the one ❯ line, and our left text there is ours: Enter alone.
+# every line fits, the frame holds the one ❯ line, and our left text there is ours: Enter alone. Two of the capture's
+# transcript lines sit above it: look() reads rule lines as blank and wants history above the box, as a real pane has.
 F40="$ROOT/tests/fixtures/seat-wall-40col-pane.txt"
 t "the 40-column render: every line fits 40 columns and the frame holds only the ❯ line with our text" python3 -I -c 'import re, sys
 sys.path.insert(0, sys.argv[2]); import quota_resume as q
 raw = open(sys.argv[1], encoding="utf-8").read()
 w = max(len(re.sub(r"\x1b\[[0-9;]*m", "", l)) for l in raw.split("\n"))
-sys.exit(not (w <= 40 and q.not_a_composer(raw) == "" and q.OUR_LEFT.fullmatch(q.pane_state(raw)[1])))' "$F40" "$ROOT/scripts"
+v = q.look(raw)
+sys.exit(not (w <= 40 and v is not None and v["seat"] and v["kind"] is None and not v["working"]
+              and q.not_a_composer(raw) == "" and q.OUR_LEFT.fullmatch(q.pane_state(raw)[1])))' "$F40" "$ROOT/scripts"
 cp "$F40" "$T/seatpane"; sstart; working_pane "$T/seatpane.second"; sreal
 t "…and our text left in that 40-column box gets Enter alone" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1"' _ "$T/tmux.log"
 # the control: the same pane at 30 columns, where the text wraps onto a second line inside the frame: no Enter.
