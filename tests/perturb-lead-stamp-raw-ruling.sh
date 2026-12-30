@@ -20,8 +20,8 @@ if s.count(o) != 1: sys.exit(1)
 open(p, "w").write(s.replace(o, os.environ["NEW"]))' "$w/$F" || { echo "NOT APPLIED: $2"; return; }
   timeout -k 5 150 bash "$w/$T" > "$w/log" 2>&1
   if ! grep -q ' passed, ' "$w/log"; then echo "NO RESULT: $2"
-  elif grep '^FAIL' "$w/log" | grep -qE 'raw|round header|that line added|prints the line'; then
-    echo "RED: $2 ($(grep -c '^FAIL' "$w/log"): $(grep '^FAIL' "$w/log" | grep -m1 -E 'raw|round header|that line added|prints the line' | cut -c7-120))"
+  elif grep '^FAIL' "$w/log" | grep -qE 'raw|canonical line|round header|that line added|prints the line'; then
+    echo "RED: $2 ($(grep -c '^FAIL' "$w/log"): $(grep '^FAIL' "$w/log" | grep -m1 -E 'raw|canonical line|round header|that line added|prints the line' | cut -c7-120))"
   else echo "SURVIVED: $2"; fi; }
 k=0
 tree "$r/base"; bash "$r/base/$T" > "$r/base/log" 2>&1 || { echo "FAIL: the unmutated copy is not green"; grep '^FAIL' "$r/base/log"; exit 1; }
@@ -39,5 +39,22 @@ mutant wrong-round              'model, int(h.group(1)), h.group(2)' 'model, int
 mutant wrong-head               'model, int(h.group(1)), h.group(2)' 'model, int(h.group(1)), h.group(2)[:7]'
 mutant line-not-printed         '    if raw:' '    if False:'
 mutant line-always-printed      '    if raw:' '    if True:'
+# what the parse counts is what a reader sees (review r1)
+mutant readings-not-compared    'or any(read(v) != first for v in views[1:])' 'or False'
+mutant odd-line-passed          'if odd is not None or any(' 'if any('
+mutant word-look-alike-passed   'lambda y: _lookalike(y, ("model", "verdict"))' 'lambda y: False'
+mutant canon-look-alike-passed  ' or _lookalike(x, ("xreview", "x-review"))' ''
+mutant odd-outcome-passed       'ODD_CANDIDATE.search(x) or ' ''
+mutant no-width-kept            '("Cf", "Cc", "Mn", "Me")' '("Cc", "Mn", "Me")'
+mutant combining-kept           '("Cf", "Cc", "Mn", "Me")' '("Cf", "Cc", "Me")'
+mutant filler-kept              'ch not in FILLERS and ' ''
+mutant fullwidth-kept           'unicodedata.normalize("NFKD", ' 'unicodedata.normalize("NFD", '
+mutant colon-look-alike-kept    '.translate(COLONS)' ''
+mutant entity-kept              'html.unescape(line)' 'line'
+mutant escape-kept              'r"\1", html.unescape' 'r"\\\1", html.unescape'
+mutant comment-not-taken-out    'for text in (HTML_COMMENT.sub("", body), ' 'for text in (body, '
+mutant open-comment-shown       '(?:-->|\Z)' '-->'
+mutant comment-marks-hide       're.sub(r"<!--|-->", "\n", body)):' '):'
+mutant only-python-lines        'for lines in (text.splitlines(), re.split(r"\r\n?|\n", text)):' 'for lines in (text.splitlines(),):'
 wait; cat "$r"/r[0-9]*; echo "$k mutants"
 [ "$(cat "$r"/r[0-9]* | grep -c '^RED: ')" = "$k" ] && echo "ALL RED" || { echo "PERTURB FAIL"; exit 1; }
