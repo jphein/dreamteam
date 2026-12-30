@@ -54,7 +54,12 @@ m "the shared base removed on a refusal" 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
   exit 78' 'LANE_TMP_ALLOW_TMPFS=1; not run" >&2
   rmdir -- "$base" 2>/dev/null; exit 78'
 m "the job gets SIGINT ignored"        'env --default-signal=INT,QUIT -- "$@" &' '"$@" &'
-m "no PYTHONPYCACHEPREFIX"             'PYTHONPYCACHEPREFIX="$d/pyc" ' ''
+m "bytecode written in the job"       ' PYTHONDONTWRITEBYTECODE=1
+' '
+'
+m "the per-run prefix back"           ' PYTHONDONTWRITEBYTECODE=1
+' ' PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX="$d/pyc"
+'
 m "no command accepted"                '[ $# -ge 1 ] ||' 'true ||'
 m "the default base outside ~/.cache"  '/.cache/hr}' '/hr}'
 m "the old per-lane base"              '/.cache/hr}' '/.cache/${LANE:-lane}/tmp}'

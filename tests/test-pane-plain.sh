@@ -239,6 +239,77 @@ is "82e40dd7 control (green before and after): str.strip() already drops a sugge
 is "82e40dd7 control: a faint suggestion keeps its edge bar (ghost is not stripped of BORDER)" "$(ghost "$(boxed "❯ ${E}[2m| wc -l${E}[0m")")" "| wc -l"
 is "82e40dd7: an NBSP inside real typed text survives (control)" "$(typed "$(boxed "❯ run${NB}the tests")")" "run${NB}the tests"
 is "82e40dd7: a bordered empty box with NBSP" "$(typed "$(boxed "│ ❯${NB}   │")")" ""
+
+# --- Sen 2026-12-18 16:0x: the sweep read plan-62's pane TYPED-NOT-SENT at 14:38:59, 14 s after the turn that line
+# had started (submitted 14:38:37.235, answered, ended 14:38:45.7), and a hand Enter submitted nothing. Claude Code
+# draws the conversation's echo of a sent prompt as ❯ on background 48;5;237 (measured on familiar %25 at 16:0x:
+# ESC[38;5;246m ESC[48;5;237m ❯ ESC[38;5;231m <text> ESC[39m); the live box line has no background. An echo is never
+# the input box, whatever frame it stands in.
+SENT="${E}[38;5;246m${E}[48;5;237m❯ ${E}[38;5;231mplan-chat mail: ~/.local/state/agent-mail/plan-chat.md:1097${E}[39m"
+ECHOFRAMED="  ...transcript...
+──── @lane ──
+${SENT}
+────
+❯${NB}
+  Opus 5.5 · effort:high"
+is "sent echo: an echo framed just above an empty box is not typed text" "$(typed "$ECHOFRAMED")" ""
+is "sent echo: its state is not typed" "$(state "$ECHOFRAMED")" "none"
+is "sent echo: an echo alone in a frame is not typed text" "$(typed "$(boxed "$SENT")")" ""
+is "sent echo: the colon form 48:5:237 is the echo too" "$(typed "$(boxed "${E}[48:5:237m❯ sent line${E}[49m")")" ""
+is "sent echo: 237 among other parameters (1;48;5;237)" "$(typed "$(boxed "${E}[1;48;5;237m❯ sent line${E}[0m")")" ""
+ECHOABOVE="──── @lane ──
+${SENT}
+❯${NB}
+────"
+is "sent echo control: the echo inside the frame above the empty box, the box wins" "$(typed "$ECHOABOVE")" ""
+is "sent echo control: and the state is empty" "$(state "$ECHOABOVE")" "empty"
+is "sent echo control: a real typed line in the box's own colours still prints" "$(typed "$(boxed "${E}[38;5;246m❯ ${E}[39mrun the tests now")")" "run the tests now"
+is "sent echo control: typed text under a framed echo still prints" "$(typed "──── @lane ──
+${SENT}
+────
+❯ still typed here
+────")" "still typed here"
+is "sent echo control: another background (48;5;236) is typed text" "$(typed "$(boxed "${E}[48;5;236m❯ real${E}[49m")")" "real"
+is "sent echo control: background 237 reset by 49 before ❯ is typed text" "$(typed "$(boxed "${E}[48;5;237m${E}[49m❯ real")")" "real"
+is "sent echo control: background 237 reset by 0 before ❯ is typed text" "$(typed "$(boxed "${E}[48;5;237m${E}[0m❯ real")")" "real"
+is "sent echo control: 38;5;237 is a foreground, not the echo" "$(typed "$(boxed "${E}[38;5;237m❯ real${E}[39m")")" "real"
+is "sent echo control: the background set after ❯ is typed text" "$(typed "$(boxed "❯ ${E}[48;5;237mreal${E}[49m")")" "real"
+# xreview dreamteam#502 r1 item 1: an echo is never the box through hint_box either. An echo framed alone whose text
+# is the faint queued hint is no queued box: state none, and the plain view keeps the whole echo
+HINTECHO=$(boxed "${E}[48;5;237m❯ ${E}[2mPress up to edit queued messages${E}[0m")
+is "r1 #1: an echo of the faint queued hint, alone in a frame, is no queued box" "$(state "$HINTECHO")" "none"
+printf '%s' "$HINTECHO" | python3 -I "$PP" | grep -q 'Press up to edit queued messages' && ok || bad "r1 #1: the plain view keeps the whole echo"
+is "r1 #1 control: the real faint hint box is still queued" "$(state "$REALQUEUED")" "queued"
+# r1 item 2: SGR numbers compare by value, so leading zeros change nothing
+is "r1 #2: 049 resets the background like 49: typed text" "$(typed "$(boxed "${E}[48;5;237;049m❯ real typed text")")" "real typed text"
+is "r1 #2: 00 resets the background like 0: typed text" "$(typed "$(boxed "${E}[48;5;237;00m❯ real")")" "real"
+is "r1 #2: palette 0237 is 237: the echo" "$(typed "$(boxed "${E}[48;5;0237m❯ sent line${E}[49m")")" ""
+is "r1 #2: the colon form 48:5:0237 is the echo" "$(typed "$(boxed "${E}[48:5:0237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 048;5;237 is the echo" "$(typed "$(boxed "${E}[048;5;237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 48;05;237 is the echo" "$(typed "$(boxed "${E}[48;05;237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 048:05:237 is the echo" "$(typed "$(boxed "${E}[048:05:237m❯ sent line${E}[49m")")" ""
+is "r1 #2: 038;5;237 is a foreground: typed text" "$(typed "$(boxed "${E}[038;5;237m❯ real${E}[39m")")" "real"
+is "r1 #2: 040 is a basic background: typed text" "$(typed "$(boxed "${E}[48;5;237;040m❯ real")")" "real"
+FAINT02=$(printf '%s\n%s\n%s' "────────────────" "${E}[38;5;246m❯${NB}${E}[02m${E}[39mPress up to edit queued messages${E}[00m" "────────────────")
+is "r1 #2: faint written 02 is faint: the hint box is queued" "$(state "$FAINT02")" "queued"
+is "r1 #2: 022 clears faint like 22: the words after it are typed" "$(typed "$(boxed "❯ ${E}[2mghost${E}[022mreal")")" "real"
+# xreview dreamteam#502 r2 item 2: palette 237 is #3a3a3a, so the same background written as truecolour 58;58;58
+# is the echo too (the ; form, the T.416 colon form with an empty colour-space id, and the common colon form without it)
+is "r2 #2: truecolour 48;2;58;58;58 (palette 237's colour) is the echo" "$(typed "$(boxed "${E}[48;2;58;58;58m❯ sent line${E}[49m")")" ""
+is "r2 #2: the colon form 48:2::58:58:58 is the echo" "$(typed "$(boxed "${E}[48:2::58:58:58m❯ sent line${E}[49m")")" ""
+is "r2 #2: the colon form 48:2:58:58:58 (no colour-space id) is the echo" "$(typed "$(boxed "${E}[48:2:58:58:58m❯ sent line${E}[49m")")" ""
+is "r2 #2: 48;2;058;58;058 is the echo (by value)" "$(typed "$(boxed "${E}[48;2;058;58;058m❯ sent line${E}[49m")")" ""
+is "r2 #2 control: truecolour 58;58;59 is another background: typed text" "$(typed "$(boxed "${E}[48;2;58;58;59m❯ real${E}[49m")")" "real"
+is "r2 #2 control: 38;2;58;58;58 is a foreground: typed text" "$(typed "$(boxed "${E}[38;2;58;58;58m❯ real${E}[39m")")" "real"
+# r2 item 3: an SGR number too long for int() (Python's 4300-digit limit) made the parser raise, and the fallback then
+# printed the whole screen as the --typed answer. Numbers compare by value without int(); the line reads as usual
+BIG=$(head -c 5000 /dev/zero | tr '\0' 9); ZBIG=$(head -c 5000 /dev/zero | tr '\0' 0)
+is "r2 #3: a 5000-digit SGR number before typed text: the typed text, no crash" "$(typed "$(boxed "❯ ${E}[${BIG}mreal")")" "real"
+is "r2 #3: and its state is typed" "$(state "$(boxed "❯ ${E}[${BIG}mreal")")" "typed"
+is "r2 #3: a bare 5000-digit SGR number before ❯ (the background walk's range check): typed text" "$(typed "$(boxed "${E}[${BIG}m❯ real")")" "real"
+is "r2 #3: a 5000-digit palette index is not the echo: typed text" "$(typed "$(boxed "${E}[48;5;${BIG}m❯ real${E}[49m")")" "real"
+is "r2 #3: 5000 zeros then 237 is palette 237 by value: the echo" "$(typed "$(boxed "${E}[48;5;${ZBIG}237m❯ sent line${E}[49m")")" ""
+is "r2 #3: a 5000-digit number in the faint walk does not crash --ghost" "$(ghost "$(boxed "❯ ${E}[2;${BIG}mghost${E}[0m")")" "ghost"
 # --busy (Flow 3010dc18): is a turn running? The footer's "esc to interrupt", or a live spinner just above the frame;
 # a past-tense completion nearer the frame is idle; a quoted "esc to interrupt" in the transcript is not the footer.
 busyw() { printf '%s' "$1" | python3 -I "$PP" --busy; }
@@ -265,6 +336,8 @@ is "501 r1 #2 control: nine output lines under a completion line in the window: 
 # xreview 501 r1 #3: a completion is PAST tense; a present-progressive line above a live spinner is not one
 is "501 r1 #3: '● Searching for 3 matches' above a live spinner is busy" "$(busyw "$(printf '✻ Thinking… (12s)\n● Searching for 3 matches\n%s\nctx 50%%' "$(boxed '❯ ')")")" "busy"
 is "501 r1 #3: any word + 'for <digit>' is no completion ('● Ran for 3 minutes'): the live spinner above wins" "$(busyw "$(printf '✻ Thinking… (12s)\n● Ran for 3 minutes\n%s' "$(boxed '❯ ')")")" "busy"
+is "--busy with PR 502: a frame holding only a sent echo has no input box: none" "$(busyw "$(printf '● out\n%s\n  ctx 50%%' "$(boxed "$SENT")")")" "none"
+is "--busy with PR 502 control: the live box under an echo in its frame is still read: idle" "$(busyw "$(printf '● out\n%s\n  ctx 50%%' "$ECHOABOVE")")" "idle"
 is "501 r1 #3 control: an accented past-tense completion ('✻ Sautéed for 1m 2s') is idle" "$(busyw "$(printf '● out\n✻ Sautéed for 1m 2s\n%s' "$(boxed '❯ ')")")" "idle"
 # JP 12-26 17:14 "why unread?" (realmwatch e059705e): an idle pane whose completion line is gone from the window (Stop-hook
 # output, teammate notices and scheduled-task lines after it) read unknown, and hearth/1 served 8 of familiar's lanes

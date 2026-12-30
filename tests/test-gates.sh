@@ -901,12 +901,9 @@ floors_ok "$TMP/fl-none.json" && fail "overlay floors: no .overnight section pas
 grep -qF "base 1, a host overlay may raise it to a ceiling of 4" "$ROOT/config.json" \
   && pass "config.json documents maxPerSession's base policy (1) and ceiling (4), as floors_ok checks them" \
   || fail "config.json does not document maxPerSession's base 1 and ceiling 4"
-if [ -f "$ROOT/config.familiar.json" ]; then
-  floors_ok "$ROOT/config.familiar.json" \
-    && pass "config.familiar.json (synced tree): the accepted floors, balloonReserveMB left to the base" || fail "config.familiar.json content"
-else
-  pass "config.familiar.json is not in this tree (host data, untracked): nothing to check"
-fi
+# familiar's overlay (config.familiar.json beside the root) is host data: a suite never reads the host it runs on (Sen
+# 2026-12-27 04:2x). Its accepted floors and maxPerSession 1 to 4 are a fact of the weekly audit, scripts/self-audit.sh
+# step 5, tested in tests/test-self-audit.sh section 9.
 
 grep -q 'DREAMTEAM_HOST=dreamteam-test' "$ROOT/tests/run.sh" && pass "tests/run.sh pins DREAMTEAM_HOST, so no real host's overlay reaches a suite" || fail "run.sh does not pin DREAMTEAM_HOST"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

@@ -147,7 +147,7 @@ def wall_under_frame(capture: str) -> bool:
     try:
         raws = capture.split("\n")
         wholes = [pane_plain.split_line_plain(r) for r in raws]
-        box = pane_plain.box_index(wholes)
+        box = pane_plain.box_index(wholes, raws)   # raws too: a sent echo is never the box (dreamteam#502)
         if box is None:
             box = pane_plain.hint_box(raws, wholes)
         if box is None:

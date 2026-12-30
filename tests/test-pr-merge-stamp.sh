@@ -4,6 +4,7 @@
 # script needs one, --gated-sha included). A fake `gh` serves the PR, its files and its comments; the real gate script is
 # replaced by `true` so only the stamp logic is in question. No network, nothing is merged for real.
 set -uo pipefail
+unset REPO   # a REPO from the caller's environment would reach run()'s ${REPO-o/r} (Oracle on #547's merge, 12-29)
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prm.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
@@ -71,7 +72,7 @@ SSF="sen-stamp: $HEAD\\nsen-stamp-sig: v1 $TOK"
 # each run gets an empty TMPDIR, and whatever exit the script took must leave it empty (cb11: #810's refresh exits left
 # pr-merge.XXXXXX files that run.sh refused the suite for; teamclaude, 2026-12-29)
 run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved" "$t/refreshed"; rm -rf "$t/tmpx"; mkdir "$t/tmpx"
-  out=$(TMPDIR="$t/tmpx" bash "$M" "$@" o/r 7 2>&1); rc=$?
+  out=$(TMPDIR="$t/tmpx" bash "$M" "$@" "${REPO-o/r}" 7 2>&1); rc=$?
   local left; left=$(ls -A "$t/tmpx"); [ -z "$left" ] || bad "exit $rc left a temp file ($left): ${out:0:100}"; }
 patched(){ grep -q -- "-X PATCH repos/o/r/pulls/7 -f base=main" "$t/calls"; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
@@ -347,6 +348,41 @@ MOVE_HEAD_AT=2 run --dry-run; [ "$rc" = 3 ] && ! grep -q "DRY RUN: would merge" 
 grep -q 'REST reads and the merge are not atomic' "$M" && ok "r1 #3: the header states the limit" || bad "r1 #3 header"
 grep -q 'A new push moves the head and voids the stamp\.' "$M" && bad "r1 #6: the push claim is still unqualified" || ok "r1 #6: the push claim is qualified"
 rm -rf "$t/later"
+
+# Flow 6ea8e0bf (Sen 2026-12-19 20:2x option B, 20:3x go/ only): in jphein/lexicon.realm.watch ONLY, every change under
+# go/ is a schema/validator path. Since Flow 696adf23 (Sen 2026-12-23) every merge through this script needs a stamp, so
+# what the go/ entry decides is how the PR is named: its go/ paths are listed in the refusal as schema/validator paths and
+# counted on the stamp line. No catalog/ path is one (catalog data stays on its own gate, Sen's ruling): a catalog-only PR
+# gets the plain every-merge refusal, nothing listed, and a plain stamp line. Each row below was 547's, re-asserted on main.
+LEX=jphein/lexicon.realm.watch; nopages
+for p in go/validate.go go/schema.go go/cmd/lexicon/cmd_validate.go go/cmd/lexicon/cmd_schema.go go/validate_ids_kinds_test.go go/catalog.go go/cmd/lexicon/cmd_list.go go/go.mod; do
+  printf 'catalog/projects.yaml\n%s\n' "$p" > "$t/files"; : > "$t/comments"; REPO=$LEX run
+  [ "$rc" = 4 ] && ! merged && grep -q "schema/validator paths and has no Sen stamp" <<<"$out" && grep -q -- "  $p\$" <<<"$out" \
+    && ! grep -q -- "  catalog/projects.yaml\$" <<<"$out" && ok "lexicon: refused without a stamp, named as a schema/validator path: $p" || bad "lexicon $p [$rc $out]"
+done
+printf 'go/validate.go\n' > "$t/files"; : > "$t/comments"
+REPO=JPHein/Lexicon.Realm.Watch run; [ "$rc" = 4 ] && ! merged && grep -q -- "  go/validate.go\$" <<<"$out" \
+  && ok "lexicon: the repo name is matched case-insensitively (GitHub's rule): go/ is named there too" || bad "lexicon case [$rc $out]"
+for r in o/r jphein/other jphein/lexicon.realm.watch-fork; do
+  REPO=$r run; [ "$rc" = 4 ] && ! merged && grep -q "every merge through this script needs one" <<<"$out" && ! grep -q -- "  go/validate.go\$" <<<"$out" \
+    && ok "another repo ($r): go/validate.go is not a schema/validator path there (the plain every-merge refusal)" || bad "other repo $r [$rc $out]"
+done
+printf 'go/schema.go\n' > "$t/files"; sen_stamp jphein/other 7 "$HEAD" > "$t/comments"; REPO=jphein/other run
+[ "$rc" = 0 ] && merged && grep -q "stamp gate: sen-stamp at abc1234d found\$" <<<"$out" && ok "another repo: go/schema.go merges on a stamp, counted as no sensitive path" || bad "other schema [$rc $out]"
+for f in 'catalog/projects.yaml' 'catalog/projects.yaml\ncatalog/hosts.yaml\ncatalog/accounts.yaml'; do
+  printf "$f\n" > "$t/files"; : > "$t/comments"; REPO=$LEX run
+  [ "$rc" = 4 ] && ! merged && grep -q "every merge through this script needs one" <<<"$out" && ! grep -q "schema/validator" <<<"$out" \
+    && ok "lexicon: a catalog data-only PR is no schema/validator path (the plain refusal) ($(printf "$f" | tr '\n' ' '))" || bad "lexicon catalog [$rc $out]"
+  sen_stamp "$LEX" 7 "$HEAD" > "$t/comments"; REPO=$LEX run
+  [ "$rc" = 0 ] && merged && grep -q "stamp gate: sen-stamp at abc1234d found\$" <<<"$out" \
+    && ok "lexicon: ... and merges on a stamp with no sensitive path counted ($(printf "$f" | tr '\n' ' '))" || bad "lexicon catalog stamped [$rc $out]"
+done
+printf 'README.md\ndocs/go/notes.md\njs/go/x.go\n' > "$t/files"; : > "$t/comments"; REPO=$LEX run
+[ "$rc" = 4 ] && ! merged && grep -q "every merge through this script needs one" <<<"$out" && ! grep -q "schema/validator" <<<"$out" \
+  && ok "lexicon: paths outside go/ are not schema/validator paths (go/ is anchored at the repo root)" || bad "lexicon outside go [$rc $out]"
+printf 'go/validate.go\n' > "$t/files"; sen_stamp "$LEX" 7 "$HEAD" > "$t/comments"; REPO=$LEX run
+[ "$rc" = 0 ] && merged && grep -q "stamp gate: sen-stamp at abc1234d found for 1 sensitive path(s)" <<<"$out" \
+  && ok "lexicon: a validator change with a stamp at the head merges, counted as a sensitive path" || bad "lexicon stamped [$rc $out]"
 
 # Flow 343a0ea8 (a guard PR, 2026-12-25 03:24): the stamp's condition was the full suite at the head, and the merge went
 # through on --gated-sha before that line existed. --gated-sha needs --gate-rc 0 --suite <cmd> (the full-suite line);

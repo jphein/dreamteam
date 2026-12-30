@@ -216,6 +216,29 @@
 #   (friction 2026-12-25 04:26: a granted longer hold was lost over ssh). A --detach unit carries every HEAVY_RUN_*.
 #
 #   heavy-run.sh --queue [--json] [--small | --long]
+#   heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]
+#
+# THE LEAD'S NEXT MARK (Flow 3ae7fdd0, 2026-12-27; a small rewrite of the idea in dreamteam#526, closed unmerged): the
+# lead marks ONE live queued ticket of a lock (this host's, per class) to go next, with a reason (required, one line).
+# WHO IS THE LEAD: lead.session ($LEAD_WATCHDOG_STATE, default ~/.local/state/dreamteam/lead.session, written by
+# scripts/lead-session-write.sh), read by `lead-stamp --am-i-lead` beside this script: its pane= line is this process's
+# tmux pane. Anyone else: 77 (EX_NOPERM), nothing marked or logged. With --host the check is made HERE (the lead's host;
+# gate hosts hold no lead.session) and the mark is written by the far host's own copy over ssh, told the internal
+# --lead-checked HOST. Every one of these checks reads only the environment: lead-stamp trusts TMUX_PANE and
+# LEAD_WATCHDOG_STATE, and --lead-checked needs only SSH_CONNECTION to be set (a variable, not proof of an ssh login).
+# Every lane runs as the same user and can set them, so the mark is the lead's record plus a log line written first,
+# not an authorization boundary (a forged by= is possible; a mark with no log line is not). The ticket is named by its
+# waiter's pid or by its who (exactly one live waiting ticket of that who, else 22). One mark per lock at a time: a
+# second is refused (75, naming the first) while the marked ticket still waits; a mark whose ticket is gone counts as
+# none. The one-mark check, the log line and the mark are one step under LOCK.next.lock, so two --next calls cannot both
+# pass the check; the mark is cleared under the same lock, and only while it still names the ticket that left. A marked
+# waiter that is stopped (SIGSTOP) holds every other waiter until its own --wait deadline, as a stopped head of the line
+# does, but a mark can promote it from any place. The mark is LOCK.next (one line `ticket= who= reason= by= at=`); every mark is one line in LOCK.next.log
+# (`at= by= host= class= ticket= who= reason=`). The marked ticket counts no ticket ahead of it and every other
+# waiter counts it ahead, so it takes the next free slot; nothing else changes order. It never stops a running job and
+# takes one slot like any run; a waiter that wins a slot and then finds the marked ticket ahead of it gives the slot
+# back. The mark goes when its ticket leaves the line (started, or gave up). --queue lists the marked ticket first
+# with its reason ("next" in JSON, null on the others); a waiter's still-waiting line names it.
 #
 # --queue is a read for a gate-hosts card: who holds this host's lock (from the holder file, since when) and the live
 # runs waiting for it in arrival order, each with who queued it, its class and since when; never a working directory or
@@ -223,7 +246,7 @@
 # `who=W class=C since=T`; a ticket written by an older copy is empty, so its who is unknown (null in JSON); a dead
 # waiter's ticket is skipped, not removed. --json prints one object: {"host", "class", "free", "holder": null or
 # {"who", "since"}, "slots", "free_slots", "holders": [{"slot", "who", "since"}], "queue": [{"position", "who", "class",
-# "since", "memory"}], "disk": {"mount", "free_gb", "floor_gb"}, "last": null or {"who", "class", "exit", "end"}}. On
+# "since", "memory", "next"}], "disk": {"mount", "free_gb", "floor_gb"}, "last": null or {"who", "class", "exit", "end"}}. On
 # an N-slot host every held slot is read: "free" is any slot free, "holder" is the first held slot's, and the line reads
 # `F of N slots free; held by A since T, B since T`. --small and --long read their own locks. A waiter under the memory
 # floor ("mem who=W ...") is listed by W with memory true; its ticket says who=W again when memory returns (dc09d9ff,
@@ -292,9 +315,28 @@
 # its far host's own log). --probe and usage errors record nothing. One printf with O_APPEND (a line under 4 KiB):
 # lines from runs ending together never interleave. A log path that is a symlink or not a regular file, or a write
 # that fails, is said on stderr and never changes the run's exit status.
+#
+# SIDE PROCESSES (friction 2026-12-16 08:28: eight CPU hogs beside a load test ran as `timeout 900 sh -c 'busy loop'`
+# and were stopped with SIGKILL to the timeout pids; SIGKILL never reaches what timeout started, so the loops ran
+# orphaned for 100 min and skewed every job timed on that host):
+#   heavy-run.sh --side start FILE [--owner PID] [--max SECS] [--log FILE] -- CMD [ARG...]
+#   heavy-run.sh --side stop FILE [--grace SECS]   |   heavy-run.sh --side status FILE
+# start runs CMD (stdin /dev/null, stdout and stderr appended to --log, default /dev/null, fd 9 closed) as the leader
+# of a process group of its own (setsid), writes FILE (`pgid=P start=T owner=O max=M`; an existing FILE is never
+# overwritten: 22) and says the pgid. Everything CMD starts is in that group unless it leaves it itself (setsid,
+# systemd-run): that is outside the claim. A WATCHDOG in the group ends the whole group (TERM, 2 s, KILL) when the
+# owner is gone (default the caller, $PPID: run start as a plain command, not inside $( ), whose subshell may be the
+# parent; --owner 0 = none) or after --max seconds (default 3600; 0 = none), so a caller killed with SIGKILL leaves
+# nothing running for longer than about a second. stop sends TERM to the group (kill -- -P), waits up to --grace
+# seconds (default 5), then KILL, then counts the group's members that are not zombies: 0 survive is exit 0 and FILE
+# is removed; any survivor is exit 1, said with the count, FILE kept. A FILE whose leader pid is now another process
+# (its start time differs) is 3, nothing signalled. With the leader gone, a FILE can outlive its group (the watchdog never
+# removes it) and the number can be another group's by now, so every live member must have started after the recorded
+# leader and within --max of it, else 3. With --max 0 only the first half is checked. status says the live members. No lock, queue or class is touched; 22 usage or no FILE, 75 when
+# setsid is missing or the group does not form (CMD then killed, nothing recorded).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]  |  heavy-run.sh --side start|stop|status FILE ..." >&2; exit 22; }
 clean() { local LC_ALL=C c=${1-}; c=${c//[![:print:]]/?}; printf '%s' "${c:0:${2:-200}}"; }   # bytes: every unprintable one is ?, then at most $2; builtins only (the wait loop calls it)
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -312,10 +354,139 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
   done
 }
 
+# --side (see SIDE PROCESSES in the header): one process group per record, by setsid; never the lock, queue or classes
+side_stat() {   # $1 a pid: sets PS_ST PS_PG PS_T (state, pgid, start time) from /proc/PID/stat, the comm (which may
+  # hold spaces and parens) skipped; 1, all three empty, when it is gone
+  local s f; PS_ST=""; PS_PG=""; PS_T=""
+  { read -r s < "/proc/$1/stat"; } 2>/dev/null || return 1
+  read -r -a f <<< "${s##*) }"
+  PS_ST=${f[0]:-}; PS_PG=${f[2]:-}; PS_T=${f[19]:-}
+  [ -n "$PS_T" ]
+}
+side_count() {   # $1 a pgid: its members that are not zombies
+  local p n=0
+  for p in /proc/[0-9]*; do
+    side_stat "${p#/proc/}" || continue
+    [ "$PS_PG" = "$1" ] && [ "$PS_ST" != Z ] && n=$((n + 1))
+  done
+  echo "$n"
+}
+side_read() {   # $1 a record: sets SPG, SST; 22 when there is none or it does not read
+  [ -f "$1" ] && [ ! -L "$1" ] || { echo "heavy-run: --side: no record at $(clean "$1" 160)" >&2; exit 22; }
+  local l; read -r l < "$1" || l=""
+  [[ "$l" =~ ^pgid=([1-9][0-9]*)\ start=([0-9]+)\ owner=[0-9]+\ max=([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" != 1 ] \
+    || { echo "heavy-run: --side: the record $(clean "$1" 160) does not read (pgid=N start=T owner=O max=M)" >&2; exit 22; }
+  SPG=${BASH_REMATCH[1]}; SST=${BASH_REMATCH[2]}; SMAX=$((10#${BASH_REMATCH[3]}))
+}
+side_ours() {   # 0 when the group is still the record's: its leader is the same process (same start time, a zombie's too),
+  # or is gone and every live member started after it and, with a --max, within --max and a minute's margin of it
+  # (start times are clock ticks since boot, so a record from before a reboot fails here as well); 1 otherwise
+  local p hz
+  if side_stat "$SPG"; then [ "$PS_T" = "$SST" ]; return; fi
+  hz=$(getconf CLK_TCK 2>/dev/null); [[ "$hz" =~ ^[1-9][0-9]*$ ]] || hz=100
+  for p in /proc/[0-9]*; do
+    side_stat "${p#/proc/}" || continue
+    [ "$PS_PG" = "$SPG" ] && [ "$PS_ST" != Z ] || continue
+    [ "$PS_T" -ge "$SST" ] || return 1
+    [ "$SMAX" = 0 ] || [ "$PS_T" -le $((SST + (SMAX + 60) * hz)) ] || return 1
+  done
+  return 0
+}
+side_main() {
+  local verb=${2:-} rec=${3:-} owner=$PPID max=3600 grace=5 log=/dev/null
+  [ -n "$rec" ] || { echo "usage: heavy-run.sh --side start FILE [--owner PID] [--max SECS] [--log FILE] -- CMD [ARG...]  |  --side stop FILE [--grace SECS]  |  --side status FILE" >&2; exit 22; }
+  shift 3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --owner) [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]{1,9}$ ]] || side_main; owner=$((10#$2)); shift 2 ;;
+      --max)   [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]{1,7}$ ]] || side_main; max=$((10#$2)); shift 2 ;;
+      --grace) [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]{1,4}$ ]] || side_main; grace=$((10#$2)); shift 2 ;;
+      --log)   [ $# -ge 2 ] && [ -n "$2" ] || side_main; log=$2; shift 2 ;;
+      --) shift; break ;;
+      *) side_main ;;
+    esac
+  done
+  case $verb in
+    start)
+      [ $# -ge 1 ] || side_main
+      [ ! -e "$rec" ] && [ ! -L "$rec" ] || { echo "heavy-run: --side start: $(clean "$rec" 160) exists; a record is never overwritten (stop it, or name another)" >&2; exit 22; }
+      command -v setsid > /dev/null || { echo "heavy-run: --side start: no setsid on PATH; CMD not run" >&2; exit 75; }
+      local ost=0
+      if [ "$owner" != 0 ]; then
+        side_stat "$owner" && [ "$PS_ST" != Z ] || { echo "heavy-run: --side start: owner pid $owner is not running; CMD not run" >&2; exit 22; }
+        ost=$PS_T
+      fi
+      : >> "$log" 2>/dev/null || { echo "heavy-run: --side start: cannot write the log $(clean "$log" 160); CMD not run" >&2; exit 22; }
+      local dsig=(); env --default-signal=INT,QUIT true 2>/dev/null && dsig=(env --default-signal=INT,QUIT --)
+      # The leader: setsid makes it a session and group leader (this script runs without job control, so its child is
+      # never a group leader and setsid does not fork: the pid is the pgid). It starts the watchdog in the group, then
+      # becomes CMD. The watchdog ends the WHOLE group (itself included) when the owner is gone, or is another process
+      # (start time), or at --max seconds: TERM, 2 s, KILL. A TERM to the group (a stop) ends the watchdog at once.
+      setsid "${dsig[@]}" bash -c '
+        o=$1 ost=$2 max=$3; shift 3
+        (
+          trap "exit 0" TERM; exec < /dev/null; t0=$SECONDS
+          while sleep 1; do
+            [ "$max" = 0 ] || [ $((SECONDS - t0)) -lt "$max" ] || break
+            [ "$o" = 0 ] && continue
+            { read -r s < "/proc/$o/stat"; } 2>/dev/null || break
+            r=${s##*) }; read -r -a f <<< "$r"; [ "${f[19]}" = "$ost" ] && [ "${f[0]}" != Z ] || break
+          done
+          trap "" TERM; kill -TERM 0; sleep 2; kill -KILL 0
+        ) &
+        exec "$@"' heavy-run-side "$owner" "$ost" "$max" "$@" < /dev/null >> "$log" 2>&1 9>&- &
+      local lp=$! i pg="" t=""
+      for i in $(seq 1 50); do   # setsid has not run yet for a moment after the fork
+        side_stat "$lp" || { pg=""; break; }   # gone: a group seen before setsid ran is this script's own, never its
+        pg=$PS_PG; t=$PS_T
+        [ "$pg" = "$lp" ] && break
+        sleep 0.1
+      done
+      if [ "$pg" != "$lp" ] || [ -z "$t" ]; then
+        # the child while it still runs, then the group it made (its own pid as pgid; before setsid runs its pgid is this
+        # script's, never signalled). Both: setsid may have run since the last look, and a CMD that ended before a look
+        # leaves its watchdog in the group it led.
+        [ -z "$pg" ] || kill -KILL "$lp" 2>/dev/null
+        kill -KILL -- "-$lp" 2>/dev/null
+        if [ -z "$pg" ]; then
+          echo "heavy-run: --side start: CMD ended at once (pid $lp); nothing recorded" >&2; exit 75
+        fi
+        echo "heavy-run: --side start: the group did not form (pid $lp, pgid ${pg:-gone}); nothing recorded" >&2; exit 75
+      fi
+      printf 'pgid=%s start=%s owner=%s max=%s\n' "$lp" "$t" "$owner" "$max" > "$rec.$$" && mv -f -- "$rec.$$" "$rec" \
+        || { kill -KILL -- "-$lp" 2>/dev/null; rm -f -- "$rec.$$"; echo "heavy-run: --side start: cannot write the record $(clean "$rec" 160); the group was killed" >&2; exit 75; }
+      echo "heavy-run: side group pgid $lp started (owner ${owner/#0/none}, max ${max}s); stop: heavy-run.sh --side stop $(clean "$rec" 160)"
+      exit 0 ;;
+    stop)
+      [ $# = 0 ] || side_main
+      side_read "$rec"
+      side_ours || { echo "heavy-run: --side stop: pid $SPG is another process or group now (its start times differ); nothing signalled, the record stays" >&2; exit 3; }
+      kill -TERM -- "-$SPG" 2>/dev/null
+      local w=0 n
+      while [ "$w" -lt $((grace * 10)) ] && [ "$(side_count "$SPG")" != 0 ]; do sleep 0.1; w=$((w + 1)); done
+      n=$(side_count "$SPG")
+      if [ "$n" != 0 ]; then
+        kill -KILL -- "-$SPG" 2>/dev/null
+        w=0; while [ "$w" -lt 30 ] && [ "$(side_count "$SPG")" != 0 ]; do sleep 0.1; w=$((w + 1)); done
+        n=$(side_count "$SPG")
+      fi
+      if [ "$n" = 0 ]; then rm -f -- "$rec"; echo "heavy-run: side group pgid $SPG stopped: 0 survive"; exit 0; fi
+      echo "heavy-run: side group pgid $SPG: $n survive SIGKILL (the record stays)" >&2; exit 1 ;;
+    status)
+      [ $# = 0 ] || side_main
+      side_read "$rec"
+      side_ours || { echo "heavy-run: --side status: pid $SPG is another process or group now; the group is gone" >&2; exit 3; }
+      echo "heavy-run: side group pgid $SPG: $(side_count "$SPG") alive"; exit 0 ;;
+    *) side_main ;;
+  esac
+}
+[ "${1:-}" != --side ] || side_main "$@"
+
 ARGV0=("$@")   # as given: a --summary run runs this script again with these, less each --summary LOG the parser took
 WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
+NEXT=""; NEXTSET=0; REASON=""; REASONSET=0; LEADCHK=""   # --next (THE LEAD'S NEXT MARK)
 SHARD=""; SHARDSET=0; SHW=""; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -324,6 +495,9 @@ while [ $# -gt 0 ]; do
     --who)  [ $# -ge 2 ] || usage; WHO=$2; shift 2 ;;
     --probe) PROBE=1; shift ;;
     --queue) QUEUE=1; shift ;;
+    --next) [ $# -ge 2 ] || usage; NEXT=$2; NEXTSET=1; shift 2 ;;
+    --reason) [ $# -ge 2 ] || usage; REASON=$2; REASONSET=1; shift 2 ;;
+    --lead-checked) [ $# -ge 2 ] || usage; LEADCHK=$2; shift 2 ;;   # internal: a --next forwarded by the lead's host (see the header)
     --json) JSON=1; shift ;;
     --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
@@ -496,7 +670,20 @@ if [ -n "$SUMMARY" ]; then
   why=$(summary_log check "$SUMMARY" 2>&1) \
     || { echo "heavy-run: --summary: $(clean "$SUMMARY" 160): $(clean "$why" 120); refusing to write through it" >&2; exit 22; }
 fi
-if [ "${PROBE:-0}" = 1 ] || [ "$QUEUE" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
+if [ "${PROBE:-0}" = 1 ] || [ "$QUEUE" = 1 ] || [ "$NEXTSET" = 1 ]; then [ $# -eq 0 ] || usage; else [ $# -ge 1 ] || usage; fi
+if [ "$NEXTSET" = 1 ] || [ "$REASONSET" = 1 ] || [ -n "$LEADCHK" ]; then   # THE LEAD'S NEXT MARK: a mark, never a run
+  [ "$NEXTSET" = 1 ] || { echo "heavy-run: --reason and --lead-checked go with --next" >&2; exit 22; }
+  { [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$JSON" = 0 ] && [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ] && [ "$DIRSET" = 0 ] \
+    && [ -z "$SUMMARY" ] && [ -z "$FAILED" ] && [ ${#ARTS[@]} = 0 ] && [ "$HOST" != auto ]; } \
+    || { echo "heavy-run: --next marks a ticket; it takes no CMD, --probe, --queue, --json, --detach, --attached, --dir, --summary, --failed, --expect-artifact or --host auto" >&2; exit 22; }
+  [[ "$REASON" =~ [^[:space:]] ]] || { echo "heavy-run: --next needs --reason WHY (one line, not blank); nothing marked" >&2; exit 22; }
+  REASON=$(printf '%s' "$REASON" | tr '\t\r\n' '   ' | sed 's/^ *//; s/ *$//'); REASON=$(clean "$REASON" 200)
+  [[ "$NEXT" =~ ^[0-9]{1,9}$ ]] || [[ "$NEXT" =~ ^[A-Za-z0-9._@:-]{1,64}$ ]] || { echo "heavy-run: --next takes a waiter's pid or its who (letters, digits, . _ @ : -): $(clean "$NEXT" 64)" >&2; exit 22; }
+  if [ -n "$LEADCHK" ]; then
+    # SSH_CONNECTION is only a variable: this says "probably forwarded over ssh", not "only over ssh" (see the header)
+    { [ -z "$HOST" ] && [ -n "${SSH_CONNECTION:-}" ]; } || { echo "heavy-run: --lead-checked is the lead's host forwarding a --next over ssh (SSH_CONNECTION unset here); refused (77); nothing marked" >&2; exit 77; }
+  fi
+fi
 [ "$JSON" = 0 ] || [ "$QUEUE" = 1 ] || { echo "heavy-run: --json goes with --queue" >&2; exit 22; }
 [ "$QUEUE" = 0 ] || { [ "$PROBE" = 0 ] && [ -z "$HOST" ] && [ -z "$DETACH" ] && [ "$ATTACHED" = 0 ]; } \
   || { echo "heavy-run: --queue reads this host's queue; it takes no --probe, --host, --detach or --attached" >&2; exit 22; }
@@ -550,11 +737,11 @@ if [ "$PROBE" = 0 ] || [ "$CLASS" != heavy ]; then   # every run, and --probe --
   [ -n "$MYID" ] || { echo "heavy-run: cannot read this host's name (hostname -s, else hostname: failed, or not a host name), so cannot tell whether it is a gate host; CMD not run" >&2; exit 22; }
 fi
 if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-only host (see the header)
-  [ -z "$HOST" ] || { echo "heavy-run: --$CLASS runs on this host; it does not go with --host" >&2; exit 22; }
+  [ -z "$HOST" ] || [ "$NEXTSET" = 1 ] || { echo "heavy-run: --$CLASS runs on this host; it does not go with --host" >&2; exit 22; }   # a --next mark goes to HOST's queue
   SHORT=$MYID; onlane=0
   for l in "${LL[@]}"; do [ "$(ident "$l")" != "$SHORT" ] || onlane=1; done
   for g in "${GL[@]}"; do
-    [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
+    [ "$(ident "$g")" != "$SHORT" ] || [ "$onlane" = 1 ] || [ "$NEXTSET" = 1 ] || { echo "heavy-run: --$CLASS never runs on a gate host, and this host ($(clean "$SHORT" 64)) is in HEAVY_RUN_HOSTS and not in HEAVY_RUN_LANE_HOSTS; run it as a heavy job (without --$CLASS)" >&2; exit 22; }
   done
 fi
 jobscript() {   # the readable script CMD runs, printed; 1 when there is none
@@ -716,6 +903,23 @@ if [ -n "$SUMMARY" ]; then
   exit "$r"
 fi
 
+# THE LEAD'S NEXT MARK (see the header): who the lead is, asked HERE; with --host the far host's copy writes the mark
+if [ "$NEXTSET" = 1 ]; then
+  BY=$(clean "$(hostname -s 2>/dev/null || hostname)" 64)
+  if [ -n "$LEADCHK" ]; then BY="lead@$(clean "$LEADCHK" 64)"
+  else
+    python3 -I "$(dirname -- "$(readlink -f -- "$0")")/lead-stamp" --am-i-lead >/dev/null 2>&1 \
+      || { echo "heavy-run: --next: only the lead marks a ticket to go next (lead.session, by lead-stamp --am-i-lead: this is not the lead's pane); nothing marked" >&2; exit 77; }
+    BY="lead@$BY"
+  fi
+  if [ -n "$HOST" ] && ! islocal "$HOST"; then
+    SELF=${HEAVY_RUN_REMOTE_SCRIPT:-$(readlink -f -- "$0")}
+    fwd="bash $(printf '%q' "$SELF") --next $(printf '%q' "$NEXT") --reason $(printf '%q' "$REASON") --lead-checked $(printf '%q' "${BY#lead@}")"
+    [ "$CLASS" = heavy ] || fwd="$fwd --$CLASS"
+    exec "${HEAVY_RUN_SSH:-ssh}" -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "$fwd"
+  fi
+  HOST=""
+fi
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
 again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
   [ "$SHARDSET" = 0 ] || AGAIN+=(--shard "$SHARD")
@@ -737,7 +941,7 @@ if [ -n "$DETACH" ]; then
   echo "heavy-run: detached as $unit.service, class $CLASS${SHW}; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
   exit 0
 fi
-if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
+if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
   # (--probe and --queue are reads that end at once: never capped; friction 214a367: a capped --queue printed usage, no queue)
   MAX=${HEAVY_RUN_ATTACHED_MAX:-60}; [[ "$MAX" =~ ^[1-9][0-9]{0,5}$ ]] || MAX=60
   echo "heavy-run: attached inside a Claude Code session: limited to ${MAX}s (its reaper kills session background shells); a long job: --detach LOG" >&2
@@ -802,7 +1006,7 @@ QFKB=""; QMNT=""
 if [ "$QUEUE" = 1 ]; then   # a read (dc09d9ff): the card's free disk and floor, asked even at floor 0, never a refusal
   read -r QFKB QMNT < <(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- "$PWD" 2>/dev/null | awk 'NR == 2 { print $4, $6 }')
   [[ "${QFKB:-}" =~ ^[0-9]{1,15}$ ]] || QFKB=""   # the mount point names the filesystem; never the working directory
-elif [ "$MINFREE" -gt 0 ]; then
+elif [ "$NEXTSET" = 0 ] && [ "$MINFREE" -gt 0 ]; then   # a --next mark runs nothing: no floor
   fkb=$(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- "$PWD" 2>/dev/null | awk 'NR == 2 { print $4 }')
   if ! [[ "$fkb" =~ ^[0-9]{1,15}$ ]]; then
     if [ "$PROBE" = 1 ]; then echo "heavy-run: low on disk: free space on $(clean "$PWD" 160) unknown (df gave no number); the floor is $MINFREE GB"; exit 5; fi
@@ -855,7 +1059,7 @@ memavail() {   # MemAvailable in MB; unreadable counts as 0, so the floor holds 
   printf '%s' "$(( ${kb:-0} / 1024 ))"
 }
 if [ "$CLASS" != heavy ]; then
-  [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2   # --queue prints only its read
+  [ "$PROBE" = 1 ] || [ "$QUEUE" = 1 ] || [ "$NEXTSET" = 1 ] || echo "heavy-run: on this host ($(clean "$SHORT" 64)), class $CLASS" >&2   # --queue prints only its read
   if [ "$CLASS" = small ]; then LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}
   else LOCK=${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}; fi
 else LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}; fi
@@ -1029,6 +1233,26 @@ finally:
     os.close(fd)
 sys.stdout.write(b.split(b"\n", 1)[0].decode("utf-8", "replace"))' "$1" 2>/dev/null
 }
+# THE LEAD'S NEXT MARK (see the header): LOCK.next names one ticket; it counts only while that ticket is a live waiter.
+markname() {   # the marked ticket's name while it is a live waiting ticket, else nothing and 1
+  local l t
+  [ -e "$LOCK.next" ] || [ -L "$LOCK.next" ] || return 1
+  l=$(tickethead "$LOCK.next") || return 1
+  t=$(sed -n 's/^ticket=\([0-9]\{20\}\.[0-9]\{1,9\}\.[0-9]\{1,20\}\) .*/\1/p' <<<"$l")
+  [[ "$t" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || return 1
+  [ -e "$QDIR/$t" ] && alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || return 1
+  printf '%s' "$t"
+}
+markfield() {   # who | reason: that field of the mark (the reason is last on its line). The FIRST " by=" ends the who and
+  local l r      # the first " reason=" starts the reason, so a reason holding " by=x at=y reason=z" shifts neither
+  l=$(tickethead "$LOCK.next") || return 1
+  [[ "$l" == "ticket="*" who="*" by="*" reason="* ]] || return 1
+  case "$1" in
+    who) r=${l#* who=}; printf '%s' "${r%% by=*}" ;;
+    reason) printf '%s' "${l#* reason=}" ;;
+  esac
+}
+nextsays() { [ -e "$LOCK.next" ] && markname >/dev/null || return 0; printf '; next: %s (%s)' "$(markfield who)" "$(markfield reason)"; }
 # qread <nholders> <holder path>... <ticket path> <pid> <start>...: ONE python3 for a whole look (Flow ad0149a0 item nine,
 # Sen 05:43, 2026-12-25: one python3 per live ticket per look, every 2 s, from about 30 waiters, held a gate host's load
 # at 38). Every file is opened as tickethead opens a ticket (O_NONBLOCK, O_NOFOLLOW, O_NOCTTY, then fstat: a regular
@@ -1112,12 +1336,13 @@ frozen() {
 # floor ("mem ..." in its ticket; friction 0a8ffd0) and a waiter whose cgroup is frozen (Sen 05:44). Each keeps its
 # place: its ticket is not touched, so when memory returns or it is thawed it counts again where it was.
 scan() {
-  local f b p st i l c k=0 nt=0 hp=() tk=() older=() lines=()
+  local f b p st i l c k=0 nt=0 hp=() tk=() older=() lines=() mk
   # "before" is BYTE order whatever the caller's locale (Flow 4b609ff6, Oracle R2): a tie on the 20 digits falls to
   # .pid.start, and en_US.UTF-8 collation skips the dots, so two waiters in different locales could each count the other
   # ahead and leave a free slot idle until a deadline. The local LC_ALL is restored on return; CMD never sees it.
   local LC_ALL=C
   AHEAD=0; MEMW=""; HOLDL=()
+  mk=$(markname) || mk=""   # the lead's next mark (see the header): it counts none ahead of it, and every other waiter counts it
   for ((i = 1; i <= SLOTS; i++)); do f=$LOCK; [ "$i" = 1 ] || f="$LOCK.$i"; hp+=("$f.holder"); done
   for f in "$QDIR"/*; do
     b=${f##*/}
@@ -1125,7 +1350,7 @@ scan() {
     p=${BASH_REMATCH[1]}; st=${BASH_REMATCH[2]}
     [ "$b" != "${ME:-}" ] || continue
     if alive "$p" "$st"; then
-      tk+=("$f" "$p" "$st"); nt=$((nt + 1)); if [[ "$b" < "$ME" ]]; then older+=(1); else older+=(0); fi
+      tk+=("$f" "$p" "$st"); nt=$((nt + 1)); if [[ "$b" < "$ME" ]] || { [ -n "$mk" ] && [ "$b" = "$mk" ]; }; then older+=(1); else older+=(0); fi
     elif [[ "$b" < "$ME" ]]; then rm -f -- "$f"; fi
   done
   [ "$nt" -gt 0 ] || held || return 0
@@ -1137,6 +1362,7 @@ scan() {
     elif [ "${older[$i]}" = 1 ] && ! frozen "$c"; then AHEAD=$((AHEAD + 1)); fi
   done
   [ "$k" = 0 ] || MEMW="; $k waiting for memory: $MEMW"
+  [ -z "$mk" ] || [ "$mk" != "${ME:-}" ] || AHEAD=0
 }
 AHEAD=0; MEMW=""
 mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else printf '%s\n' "${TLINE:-}" > "$QDIR/$ME"; fi; }
@@ -1145,6 +1371,7 @@ says() {     # the holder, plus the queue ahead of us when there is one, plus an
   if [ "$n" -gt 0 ]; then
     if held; then printf '%s; %s queued ahead' "$(holder)" "$n"; else printf 'no holder; %s queued ahead' "$n"; fi
   else holder; fi
+  nextsays
   printf '%s' "$MEMW"   # from the last scan
 }
 
@@ -1156,6 +1383,39 @@ mkdir -p -m 700 -- "$QDIR" || { echo "heavy-run: cannot create $QDIR" >&2; exit 
 # checked once, here (item nine: the wait loop probes no path): this user's, and nobody else's to write (0700)
 [ -O "$QDIR" ] || { echo "heavy-run: $QDIR is not this user's; refusing to queue through it" >&2; exit 22; }
 chmod 700 -- "$QDIR" 2>/dev/null || { echo "heavy-run: cannot make $QDIR this user's alone (0700)" >&2; exit 22; }
+if [ "$NEXTSET" = 1 ]; then   # THE LEAD'S NEXT MARK, written here (the lead was asked above, on this host or on the lead's)
+  cand=(); cw=""; cp=""
+  for f in "$QDIR"/*; do
+    b=${f##*/}
+    [[ "$b" =~ ^[0-9]{20}\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
+    p=${BASH_REMATCH[1]}; alive "$p" "${BASH_REMATCH[2]}" || continue
+    t=$(tickethead "$f")
+    if [ "${t:0:4}" = "mem " ]; then w=$(sed -n 's/^mem who=\(.*\) floor=.*/\1/p' <<<"$t"); else w=$(sed -n 's/^who=\(.*\) class=.*/\1/p' <<<"$t"); fi
+    if [[ "$NEXT" =~ ^[0-9]+$ ]]; then [ "$p" = "$NEXT" ] || continue; else [ "$w" = "$NEXT" ] || continue; fi
+    cand+=("$b"); cw=$w; cp=$p
+  done
+  [ "${#cand[@]}" -ge 1 ] || { echo "heavy-run: --next: no live waiting ticket for $(clean "$NEXT" 64) in this host's $CLASS queue; nothing marked" >&2; exit 22; }
+  [ "${#cand[@]}" = 1 ] || { echo "heavy-run: --next: $(clean "$NEXT" 64) has ${#cand[@]} waiting tickets in this $CLASS queue; name one by its pid; nothing marked" >&2; exit 22; }
+  for x in "$LOCK.next" "$LOCK.next.log" "$LOCK.next.lock"; do
+    if [ -L "$x" ] || { [ -e "$x" ] && [ ! -f "$x" ]; }; then echo "heavy-run: $x is not a regular file; refusing to write through it; nothing marked" >&2; exit 22; fi
+  done
+  # the one-mark check, the log line and the mark: one step under LOCK.next.lock (Oracle R2 of #823; two calls used to both
+  # pass the check, and the first was told its mark took when the second's replaced it)
+  exec {nl}>>"$LOCK.next.lock" || { echo "heavy-run: cannot open $(clean "$LOCK.next.lock" 160); nothing marked" >&2; exit 74; }
+  flock -w 30 "$nl" || { echo "heavy-run: --next: another mark of this $CLASS queue held its lock for 30s; nothing marked" >&2; exit 75; }
+  if markname >/dev/null; then
+    echo "heavy-run: --next: $(markfield who) is already marked to go next in this $CLASS queue ($(markfield reason)); one mark at a time, until that ticket starts; nothing marked" >&2; exit 75
+  fi
+  at=$(date +%Y-%m-%dT%H:%M:%S%z); hn=$(clean "$(hostname -s 2>/dev/null || hostname)" 64); cw=$(clean "$cw" 64)
+  # the log first: a mark that cannot be logged is not made (74)
+  printf 'at=%s by=%s host=%s class=%s ticket=%s who=%s reason=%s\n' "$at" "$BY" "$hn" "$CLASS" "${cand[0]}" "$cw" "$REASON" >> "$LOCK.next.log" 2>/dev/null \
+    || { echo "heavy-run: cannot write $(clean "$LOCK.next.log" 160); nothing marked" >&2; exit 74; }
+  nt=""   # a new temporary name (mktemp: O_EXCL, so a file planted at a guessed name is never written through)
+  { nt=$(mktemp -- "$LOCK.next.XXXXXX") && printf 'ticket=%s who=%s by=%s at=%s reason=%s\n' "${cand[0]}" "$cw" "$BY" "$at" "$REASON" > "$nt" && mv -f -- "$nt" "$LOCK.next"; } 2>/dev/null \
+    || { [ -z "$nt" ] || rm -f -- "$nt"; echo "heavy-run: cannot write $(clean "$LOCK.next" 160); nothing marked (the log line stays)" >&2; exit 74; }
+  echo "heavy-run: next in $hn's $CLASS queue: $cw (pid $cp), by $BY: $REASON"
+  exit 0
+fi
 if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live waiters; no ticket, nothing removed or run
   iso() { date -d "@$1" +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || printf '?'; }
   js() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
@@ -1171,7 +1431,8 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     exec {fd}>&-
   done
   free=0; [ "$nf" = 0 ] || free=1
-  qw=(); qc=(); qs=(); qm=()
+  qw=(); qc=(); qs=(); qm=(); qn=()
+  mk=$(markname) || mk=""; mr=""; [ -z "$mk" ] || mr=$(markfield reason)   # the lead's next mark: listed first (see the header)
   qfiles() { local LC_ALL=C; QF=("$QDIR"/*); }   # arrival order is byte order, as in scan(), whatever the locale
   qfiles
   for f in "${QF[@]}"; do
@@ -1179,11 +1440,11 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     [[ "$b" =~ ^([0-9]{20})\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     alive "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || continue
     n=${BASH_REMATCH[1]}; t=$(tickethead "$f"); m=false
-    if [ "${t:0:4}" = "mem " ]; then m=true; qw+=("$(sed -n 's/^mem who=\(.*\) floor=.*/\1/p' <<<"$t")")   # waiting for memory
-    else qw+=("$(sed -n 's/^who=\(.*\) class=.*/\1/p' <<<"$t")"); fi
-    qm+=("$m")
-    c=$(sed -n 's/.* class=\([a-z]*\) .*/\1/p' <<<"$t"); qc+=("${c:-$CLASS}")
-    qs+=("$(iso "$((10#${n:0:11}))")")
+    if [ "${t:0:4}" = "mem " ]; then m=true; w=$(sed -n 's/^mem who=\(.*\) floor=.*/\1/p' <<<"$t")   # waiting for memory
+    else w=$(sed -n 's/^who=\(.*\) class=.*/\1/p' <<<"$t"); fi
+    c=$(sed -n 's/.* class=\([a-z]*\) .*/\1/p' <<<"$t"); c=${c:-$CLASS}; sn=$(iso "$((10#${n:0:11}))")
+    if [ -n "$mk" ] && [ "$b" = "$mk" ]; then qw=("$w" "${qw[@]}"); qm=("$m" "${qm[@]}"); qc=("$c" "${qc[@]}"); qs=("$sn" "${qs[@]}"); qn=("$mr" "${qn[@]}")
+    else qw+=("$w"); qm+=("$m"); qc+=("$c"); qs+=("$sn"); qn+=(""); fi
   done
   me=$(hostname -s 2>/dev/null || hostname)
   fgb=null; [ -z "$QFKB" ] || fgb=$(awk -v k="$QFKB" 'BEGIN { printf "%.1f", k / 1048576 }')
@@ -1202,7 +1463,7 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     printf ',"queue":['
     for i in "${!qw[@]}"; do
       [ "$i" = 0 ] || printf ','
-      printf '{"position":%d,"who":%s,"class":%s,"since":%s,"memory":%s}' "$((i + 1))" "$(jsn "${qw[$i]}")" "$(js "${qc[$i]}")" "$(js "${qs[$i]}")" "${qm[$i]}"
+      printf '{"position":%d,"who":%s,"class":%s,"since":%s,"memory":%s,"next":%s}' "$((i + 1))" "$(jsn "${qw[$i]}")" "$(js "${qc[$i]}")" "$(js "${qs[$i]}")" "${qm[$i]}" "$(jsn "${qn[$i]}")"
     done
     printf '],"disk":{"mount":%s,"free_gb":%s,"floor_gb":%d}' "$(jsn "$(clean "${QMNT:-}" 160)")" "$fgb" "$MINFREE"
     printf ',"last":'
@@ -1219,7 +1480,7 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     if [ "${#qw[@]}" = 0 ]; then line="$line; nothing queued"
     else
       line="$line; ${#qw[@]} queued:"
-      for i in "${!qw[@]}"; do [ "$i" = 0 ] || line="$line,"; line="$line $((i + 1)) ${qw[$i]:-unknown} since ${qs[$i]}"; done
+      for i in "${!qw[@]}"; do [ "$i" = 0 ] || line="$line,"; line="$line $((i + 1)) ${qw[$i]:-unknown} since ${qs[$i]}"; [ -z "${qn[$i]}" ] || line="$line (next: ${qn[$i]})"; done
     fi
     printf '%s\n' "$line"
   fi
@@ -1422,12 +1683,18 @@ while :; do
  done
  [ "$have" = 1 ] || break
  if underfloor; then why=mem   # memory fell between the look and the lock: let it go at once, wait again
+ elif mk=$(markname) && [ "$mk" != "$ME" ] && { scan; [ "$(nfree)" -lt "$AHEAD" ]; }; then why=next   # the lead's next mark came while we took the slot: it goes first
+   # (only a LIVE mark on ANOTHER ticket: ours is gone from the queue once we hold the slot, so "no live mark" here is never
+   # a reason to count the waiters ahead and give the slot back; gpu1 12-28, 23 and 23p)
+   echo "heavy-run: the lead's next mark came while this job took the slot: the slot is let go to it$(nextsays)" >&2
  elif lane_claim "$@"; then break   # the lane lock: still under the cap, and our holder file is written (see THE LANE LOCK)
  else why=lane; fi
  # our ticket back first, in its old place and marked (Oracle r1 of 761, F1: this run naps up to QPOLL now, and a plain
  # ticket would hold the queue behind a FREE lock); then the slot goes. Both under the queue lock, as the take was.
  flock -w 10 "$QFD"; mark 1; marked=1; flock -u 9; flock -u "$QFD"; have=0
- if [ "$why" = lane ]; then
+ if [ "$why" = next ]; then
+   before_dl || { echo "heavy-run: the slot went to the lead's next mark; not acquired in ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+ elif [ "$why" = lane ]; then
    [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) reached its cap of $capnow running units on this host while this job took a slot ($capwhy); the slot is let go, waiting for one to end" >&2; capsaid=$capnow; }
    before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) was at its cap of $capnow running units each time it took a slot, for ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  else
@@ -1444,6 +1711,14 @@ if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
   echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75
 fi
 rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
+if [ -e "$LOCK.next" ] && [ ! -L "$LOCK.next.lock" ]; then   # and so is the lead's mark on us: under the mark lock, and only
+  # while it still names us (Oracle R3 of #823: a --next landing between the read and the rm used to lose its new mark).
+  # A lock not had in 30 s leaves the mark: it is inert, its ticket is gone.
+  if exec {nl}>>"$LOCK.next.lock"; then
+    if flock -w 30 "$nl"; then ml=$(tickethead "$LOCK.next" 2>/dev/null) && [ "${ml%% *}" = "ticket=$ME" ] && rm -f -- "$LOCK.next"; fi
+    exec {nl}>&-
+  fi 2>/dev/null
+fi
 exec {QFD}>&-          # the queue lock's fd: never the job's
 [ "$have" = 1 ] || { scan; echo "heavy-run: not acquired in ${WAIT}s; held by: $(says "$AHEAD"); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 
@@ -1563,7 +1838,8 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
 CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice and nice)
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
-# The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONPYCACHEPREFIX,
+# The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONDONTWRITEBYTECODE=1
+# (no PYTHONPYCACHEPREFIX since Flow 2467f0f1: a per-run prefix let a kept work dir run a previous mutant's bytecode),
 # ~/.cache/hr/<id> (short: headroom for a unix socket under it), removed on every way out, never a tmpfs (78, CMD not run). On a --host
 # run this is the far host's own copy of both scripts, so the job is wrapped there. A --small job is wrapped too, outside
 # its ionice and nice, so CMD stays the job they run. A tree without it runs CMD as before.
