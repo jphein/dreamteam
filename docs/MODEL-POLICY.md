@@ -24,6 +24,7 @@ superseded "Opus at max effort by default" (2026-07-01 / 2026-11-12). Why: every
 | Haiku 5.5 | `claude-haiku-5-5` | 0.10 | 0.50 | 1/40 |
 | Sonnet 5.5 | `claude-sonnet-5-5` | 2 | 10 | 1/2 |
 | Opus 5.5 | `claude-opus-5-5` | 4 | 20 | 1 |
+| Opus 5.6 | `claude-opus-5-6` | not recorded here | not recorded here | not recorded here |
 | Fable 5.2 | `claude-fable-5-2` | 8 | 40 | 2 |
 | Fable 5.1 / Mythos 5.1 | `claude-fable-5-1` / `claude-mythos-5-1` | 10 | 50 | 2.5 |
 
@@ -69,11 +70,17 @@ enforced: the scripts know the host they run on, not whether an earlier one has 
 
 ## Fleet default
 
-`claude-opus-5-5` is the fleet default: the `.model` in `~/.claude/settings.json` on every fleet host (familiar,
-katana, serialhub, gpu0, gpu1), the model a session starts on when nothing names another. A lane's own model comes
-from the table above, through the registry. Watched by CHECK model-default (`scripts/model-default-check.sh`, hourly;
-friction row b64488d), whose constant `EXPECTED_DEFAULT` must change together with this line, and with `LANE_DEFAULT_MODEL` in
-`scripts/lib/lane-launch-lib.sh` (the id a lane that names no model is started with).
+The fleet default is the Opus family, `claude-opus-<n>-<n>`: the `.model` in `~/.claude/settings.json` on every fleet
+host (familiar, katana, serialhub, gpu0, gpu1), the model a session starts on when nothing names another, is an Opus id
+of exactly that shape. Every host says `claude-opus-5-6` since 2026-12-28 13:09, and the fleet runs Opus 5.5 and 5.6;
+JP's rule (2026-12-27 18:30) is family-level, so no single id is pinned. Not an Opus id: the bare alias `opus` (what it
+means changes with the CLI), a suffix (`claude-opus-5-6-evil`, `claude-opus-5-6[1m]`), any other family, or no `.model`.
+A lane's own model comes from the table above, through the registry. Watched by CHECK model-default
+(`scripts/model-default-check.sh`, hourly; friction row b64488d; family-level since Flow d8c68d1d's follow-up), whose
+constant `EXPECTED_FAMILY` must change together with this line: ok names each host with its id, fail is a host on
+another family or unset, warn a host it could not read. `LANE_DEFAULT_MODEL` in `scripts/lib/lane-launch-lib.sh` (the
+id a lane that names no model is started with, `claude-opus-5-5` today) stays one id, and the check's suite pins it to
+the same shape.
 
 ## Mechanism
 
