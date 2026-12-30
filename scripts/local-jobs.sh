@@ -19,7 +19,8 @@
 #   triage       source-line  it names nothing from the list
 #   commit-stub  format       line 1 is not a conventional-commit subject of at most 72 characters, or line 2 is not empty
 # No answer at all is not a failed one: 3 without the line. Served by a model not known to be local (the gateway's own
-# fallback): 3, and a line that says so instead. Nothing here makes a paid call: a caller that does carries the record
+# fallback): 3, and "check-failed:<check> (…)" instead. The callers show either line as "digest withheld: …", so a
+# withheld digest never reads as a lane that is down. Nothing here makes a paid call: a caller that does carries the record
 # on it with `local-model.sh --tag local-failed:<check>`.
 #
 # Exit: 0 output on stdout · 3 the lane is unavailable or answered nothing usable (the caller goes on without; NOTHING
@@ -57,7 +58,7 @@ report() {  # report <job>: the measured line, when --stats
 quality_failed() {  # quality_failed <check>: the answer is not used; the record only when a local model gave it
   report "$JOB"
   if jq -e '.backend == "ollama" or ((.served_by // "") | startswith("local/"))' "$T/stats" >/dev/null 2>&1; then echo "local-failed:$1" >&2
-  else echo "local-jobs.sh: $JOB failed its check ($1), served by $(served), not known to be a local model: no local-failed record" >&2; fi
+  else echo "check-failed:$1 (served by $(served), not known to be a local model: no local-failed record)" >&2; fi
   exit 3
 }
 flat() { tr -s '[:space:]' ' ' < "$1"; }

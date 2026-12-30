@@ -223,11 +223,15 @@ fi
 # this paragraph (SKILL.md, "Cron summaries"). The file is rewritten through write_brief, so it stays whole either way.
 JOBS="${DREAMTEAM_LOCAL_JOBS:-$ROOT/scripts/local-jobs.sh}"
 if [ "$BRIEF_OK" -eq 1 ] && [ -f "$JOBS" ]; then
-  if DIGEST=$(bash "$JOBS" digest-briefing "$BRIEF" 2>>"$STATE/local-jobs.log") && [ -n "$DIGEST" ]; then
+  JERR=$(mktemp "$STATE/.local-jobs.XXXXXX" 2>/dev/null) || JERR=/dev/null
+  if DIGEST=$(bash "$JOBS" digest-briefing "$BRIEF" 2>"$JERR") && [ -n "$DIGEST" ]; then
     { cat "$BRIEF"; echo ""; echo "## Digest (local lane, draft)"; printf '%s\n' "$DIGEST"; echo ""
       echo "_Drafted by the local lane, not reviewed (SKILL.md, verification law)._"
     } | write_brief; [ "${PIPESTATUS[1]}" -eq 0 ] && BRIEF_OK=1
+  elif WHY=$(grep -m1 -E '^(local|check)-failed:[a-z0-9]' "$JERR"); then   # it answered and the answer failed its check: a finding, not an outage
+    { cat "$BRIEF"; echo ""; echo "- **Local lane**: digest withheld: $WHY"; } | write_brief; [ "${PIPESTATUS[1]}" -eq 0 ] && BRIEF_OK=1
   fi
+  [ "$JERR" = /dev/null ] || { cat "$JERR" >> "$STATE/local-jobs.log"; rm -f "$JERR"; }
 fi
 
 # ── compose: spoken summary (≤4 sentences, davis) ────────────────────────────
