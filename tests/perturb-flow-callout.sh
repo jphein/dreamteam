@@ -17,6 +17,11 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # Nor the lane key file's own symlink test: stat reads the link itself (mode 777), so the mode test refuses it too.
 # name|sed expression (applied once, must change the copy)
 MUTATIONS=(
+  'ps4-from-environment|s/^PS4=.*$/:/'
+  'lane-keys-unlistable-means-none|s/^elif \[ -L "\$LKD" \] || .*; then$/elif false; then/'
+  'lane-keys-dangling-link-means-none|s/^elif \[ -L "\$LKD" \] || /elif /'
+  'lane-keys-dotfile-unseen|s/ ls -A -- "\$LKD\/"/ ls -- "$LKD\/"/'
+  'lane-key-sent-in-another-name|s/ WHO="\$n"; break; fi$/ break; fi/'
   'trace-prints-key-when-read|s/^XT=0; case "\$-" in .*$/XT=0/'
   'trace-prints-key-when-sent|s/^  { set +x; } 2>\/dev\/null$/  :/'
   'lane-key-host-uses-ask-key|s/^if \[ "\$haslk" = 1 \]; then$/if false; then/'

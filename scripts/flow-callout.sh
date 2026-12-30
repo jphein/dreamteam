@@ -44,6 +44,7 @@
 # Seams (tests/test-flow-callout.sh): ASK_URL · ASK_KEY or DREAMTEAM_ASK_KEY_FILE · DREAMTEAM_LANE_KEY_DIR · ASK_WHO · DREAMTEAM_AGENT_ID ·
 # DREAMTEAM_CONFIG · DREAMTEAM_FLOW_LOG · DREAMTEAM_FLOW_BUDGET · DREAMTEAM_FLOW_MAX_LOGS · DREAMTEAM_FLOW_PROC (the
 # process table the clean-up reads, /proc) · curl and tmux from PATH.
+PS4='+ '   # first of all: bash takes PS4 from the environment and expands it on every traced line, so one naming a key printed it
 set -uo pipefail
 T0=$(( $(date +%s%N) / 1000000 ))   # ms; the deadline clock starts before ANY external command (xreview #237 r2: the tmux fallback counts)
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -219,11 +220,19 @@ WHO="${names[0]}"
 #        one <lane>.key each): this lane's own, sent as X-Lane-Key. It reads Flow rows only. The ask key opens the whole
 #        plan, so it is never sent there in its place, not even from $ASK_KEY: the rule of the plan's own flow CLI.
 #        Elsewhere: $ASK_KEY, else the plan's key file. Without a key nothing can be read: say so once, let the stop go.
-#        A debug trace (bash -x) never prints a key: tracing is off from here to the end of (e), and inside get().
+#        A debug trace (bash -x) never prints a key: tracing is off from here to the end of (e) and inside get(), and
+#        PS4 is a literal from the first command on (that command's own trace line is the caller's PS4, before this runs).
 XT=0; case "$-" in *x*) XT=1; { set +x; } 2>/dev/null ;; esac
 KEY="${ASK_KEY:-}"; KEYHDR="X-Ask-Key"
 LKD="${DREAMTEAM_LANE_KEY_DIR:-$HOME/.config/plan-realm-watch/lane-keys}"; haslk=0
-for f in "$LKD"/*.key; do if [ -e "$f" ] || [ -L "$f" ]; then haslk=1; break; fi; done
+# The folder is LISTED, never globbed: a glob on a folder it cannot read matches nothing, which read as "no lane keys"
+# and sent the ask key. Only "there is no such folder" means none; any other failure sends nothing. A dotfile counts.
+if lkl="$(LC_ALL=C timeout -k 1 "$(readcap)" ls -A -- "$LKD/" 2>&1)"; then
+  while IFS= read -r f; do case "$f" in *.key) haslk=1; break ;; esac; done <<< "$lkl"
+elif [ -L "$LKD" ] || [[ "$lkl" != *": No such file or directory" ]]; then
+  note "cannot list the lane keys in $LKD, and the ask key is not sent where there may be some: open rows of ${names[*]} not checked"
+  exit 0
+fi
 if [ "$haslk" = 1 ]; then
   KEY=""; KEYHDR="X-Lane-Key"
   for n in "${names[@]}"; do
@@ -233,7 +242,8 @@ if [ "$haslk" = 1 ]; then
     if [ ! -f "$KF" ] || [ -L "$KF" ] || [ ! -O "$KF" ]; then continue; fi
     case "$(timeout -k 1 "$(readcap)" stat -c %a -- "$KF" 2>/dev/null)" in 600|400) ;; *) continue ;; esac
     KEY="$(timeout -k 1 "$(readcap)" head -c 200 -- "$KF" 2>/dev/null | tr -d '[:space:]')" || KEY=""
-    [ -z "$KEY" ] || break
+    # the request names the lane whose key this is, also when it is not this session's first name
+    if [ -n "$KEY" ]; then WHO="$n"; break; fi
   done
   if [ -z "$KEY" ]; then
     note "no lane key of ${names[*]} in $LKD (this user's own file, mode 0600), and the ask key is not sent on a host with lane keys: open rows not checked"

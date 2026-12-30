@@ -101,7 +101,7 @@ run() {
     | PATH="${ONLY_PATH:-${EXTRA_PATH:+$EXTRA_PATH:}$TMP/bin:$PATH}" FIX="$FIX" ASK_URL="${ASKURL-http://plan.test}" PLAN_URL_FILE="${PLANURLFILE-$TMP/no-plan-url}" ASK_KEY="${ASK_KEY-$FAKEKEY}" DREAMTEAM_ASK_KEY_FILE="${KEYFILE-$TMP/no-such-key}" DREAMTEAM_LANE_KEY_DIR="${LANEDIR-$TMP/no-lane-keys}" \
       ASK_WHO="${ASK_WHO-example-lane}" DREAMTEAM_AGENT_ID="${DREAMTEAM_AGENT_ID-}" DREAMTEAM_CONFIG="${CFG:-$TMP/on.json}" \
       TMUX="${TMUXV-/stub/tmux-socket,1,0}" DREAMTEAM_FLOW_BUDGET="${BUDGET-9}" DREAMTEAM_FLOW_MAX_LOGS="${MAXLOGS-8}" DREAMTEAM_FLOW_MAX_ROWS="${MAXROWS-200}" \
-      DREAMTEAM_FLOW_LOG="${LOGV-$TMP/callout.log}" DREAMTEAM_FLOW_PROC="${PROCV-/proc}" BASH_XTRACEFD="${TRACEFD-}" bash ${TRACE:+-x} "$HOOK" >"$TMP/out" 2>"$TMP/err" 7>"$TMP/trace" || RC=$?
+      DREAMTEAM_FLOW_LOG="${LOGV-$TMP/callout.log}" DREAMTEAM_FLOW_PROC="${PROCV-/proc}" BASH_XTRACEFD="${TRACEFD-}" PS4="${PS4X-+ }" bash ${TRACE:+-x} "$HOOK" >"$TMP/out" 2>"$TMP/err" 7>"$TMP/trace" || RC=$?
   ELAPSED=$(( $(date +%s) - t0 )); ELAPSED_MS=$(( ($(date +%s%N) - t0ns) / 1000000 ))
 }
 # LOAD SLACK (row 08e941f): the whole-second wall bounds below (`ELAPSED -le 3`, `-le 4`) pin "the hook is back inside its
@@ -481,6 +481,30 @@ done
 reset; list "$(row ffff0025 example-lane ordered $T0 null)"; LANEDIR="$TMP/lk-empty" run
 blocked && grep -q "X-Ask-Key: $FAKEKEY" "$FIX/curl.log" && pass "an empty lane key folder: the ask key, as before" || fail "empty lane key folder: rc=$RC calls=$(calls)"
 
+# 7f2) lane keys that cannot be listed, or only a dotfile: never "no lane keys", so the ask key stays home (review r1 of
+#      #863: each of these sent it). The control is 7c: the same folder, readable, sends the lane key.
+if [ "$(id -u)" = 0 ]; then echo "SKIP: the unreadable-folder cases need a user who is not root"; else
+for how in unreadable search-only not-a-folder parent-closed dangling-link dotfile; do
+  chmod -R u+rwx "$TMP/lk-c" 2>/dev/null; rm -rf "$TMP/lk-c"; mkdir -p "$TMP/lk-c/keys"; cp -p "$TMP/lk/example-lane.key" "$TMP/lk-c/keys/"
+  want="cannot list the lane keys"
+  case "$how" in
+    unreadable)    chmod 300 "$TMP/lk-c/keys" ;;
+    search-only)   chmod 100 "$TMP/lk-c/keys" ;;
+    not-a-folder)  rm -r "$TMP/lk-c/keys"; echo x > "$TMP/lk-c/keys" ;;
+    parent-closed) chmod 000 "$TMP/lk-c" ;;
+    dangling-link) rm -r "$TMP/lk-c/keys"; ln -s "$TMP/nowhere" "$TMP/lk-c/keys" ;;
+    dotfile)       mv "$TMP/lk-c/keys/example-lane.key" "$TMP/lk-c/keys/.example-lane.key"; want="no lane key of" ;;
+  esac
+  reset; list "$(row ffff0027 example-lane ordered $T0 null)"; KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk-c/keys" run
+  allowed && [ "$(calls)" -eq 0 ] && [ "$(loglines)" -eq 1 ] && grep -q "$want" "$TMP/callout.log" \
+    && pass "lane keys, $how: allowed, logged, nothing sent" || fail "lane keys, $how: rc=$RC calls=$(calls) log=[$(cat "$TMP/callout.log")]"
+done
+chmod -R u+rwx "$TMP/lk-c"; fi
+# 7f3) two names, only the second has a key: the request goes out in the name whose key it carries
+reset; list "$(row ffff0028 example-lane ordered $T0 null)"; ASK_WHO="first-name" LANEDIR="$TMP/lk" DREAMTEAM_AGENT_ID="example-lane@team" run
+grep -q "X-Lane-Key: $LK" "$FIX/curl.log" && grep -q "X-Ask-Who: example-lane" "$FIX/curl.log" "$FIX/argv.log" && ! grep -q "X-Ask-Who: first-name" "$FIX/curl.log" "$FIX/argv.log" \
+  && pass "two names, one key: X-Ask-Who is the name whose key was sent" || fail "two names: rc=$RC calls=$(calls)"
+
 # 7g) a debug trace (bash -x) never prints a key, whichever key it is: traces land in shared temp folders. The control:
 #     the trace is there (a line of it before the key is read, one after), and the key did reach curl.
 #     "fd": the trace goes to its own file (BASH_XTRACEFD), where the requests' own 2>/dev/null does not hide it.
@@ -495,6 +519,16 @@ for how in lane env file fd; do
   cat "$TMP/err" "$TMP/trace" > "$TMP/both"; grep -q '^+* WHO=example-lane' "$TMP/both" && grep -q '^+* MINE=' "$TMP/both" \
     && grep -qF "$k" "$FIX/curl.log" && ! grep -qF "$k" "$TMP/both" "$TMP/out" "$TMP/callout.log" \
     && pass "bash -x prints no key ($how)" || fail "bash -x and the key ($how): rc=$RC calls=$(calls) lines with the key: $(grep -cF "$k" "$TMP/both")"
+done
+# 7g2) PS4 from the environment naming the key: at most the trace line of the hook's first command, before it can act
+for how in key ask; do
+  reset; list "$(row ffff0029 example-lane ordered $T0 null)"
+  case "$how" in
+    key) k="$LK"; PS4X='+[$KEY] ' TRACE=1 LANEDIR="$TMP/lk" run; most=0 ;;
+    ask) k="$FAKEKEY"; PS4X='+[$ASK_KEY] ' TRACE=1 run; most=1 ;;
+  esac
+  n="$(grep -cF "$k" "$TMP/err")"; grep -q '^+* MINE=' "$TMP/err" && grep -q "+\[" "$TMP/err" && [ "$n" -le "$most" ] && [ "$n" = "$(head -n 1 "$TMP/err" | grep -cF "$k")" ] \
+    && pass "bash -x with a PS4 that names the $how: $n line(s) with it" || fail "PS4 names the $how: $n lines with it, at most $most wanted"
 done
 
 # 8) stop_hook_active → allowed without a request (the harness already continued once; never loop)
