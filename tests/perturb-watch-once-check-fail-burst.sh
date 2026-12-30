@@ -27,11 +27,14 @@ mutant the-watch-is-not-ended  $WO '; kill -TERM "$wpid" 2>/dev/null; }
 done' '; }
 done'
 mutant the-drain-has-no-end    $WO '[ "$left" -gt 0 ] && IFS= read -r -t "$left" line' 'IFS= read -r line'
-mutant every-line-is-drained   $WO '  [ "$said" = 0 ] || [[ $line == "[check-fail] "* ]] || continue
+mutant every-line-is-drained   $WO '  [ "$said" = 0 ] || case "$line" in "[check-fail] "*|"[sent] "*|"[squire] "*|"[plan-chat] "*) ;; *) continue ;; esac
 ' ''
-mutant only-a-fail-is-followed $WO '  [ "$said" = 0 ] || [[ $line == "[check-fail] "* ]] || continue
-' '  [ "$said" = 0 ] || [[ $line == "[check-fail] "* && $first == "[check-fail] "* ]] || continue; first=${first:-$line}
+mutant only-a-fail-is-followed $WO '  [ "$said" = 0 ] || case "$line" in "[check-fail] "*|"[sent] "*|"[squire] "*|"[plan-chat] "*) ;; *) continue ;; esac
+' '  [ "$said" = 0 ] || { [[ $first == "[check-fail] "* ]] && case "$line" in "[check-fail] "*|"[sent] "*|"[squire] "*|"[plan-chat] "*) ;; *) continue ;; esac; } || continue; first=${first:-$line}
 '
+mutant sent-is-dropped $WO '|"[sent] "*' ''
+mutant squire-is-dropped $WO '|"[squire] "*' ''
+mutant plan-chat-is-dropped $WO '|"[plan-chat] "*' ''
 mutant the-last-writer-dies    $SW '{ trap "" TERM; lineout ""; }' 'lineout ""'
 wait; cat "$r"/r[0-9]*; echo "$k mutants"
 [ "$(cat "$r"/r[0-9]* | grep -c '^RED: ')" = "$k" ] && echo "ALL RED" || { echo "PERTURB FAIL"; exit 1; }

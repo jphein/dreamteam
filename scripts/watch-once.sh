@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # watch-once.sh <sen|serialhub> — run the lead's watch until its FIRST event line,
 # print that line and end the watch at once, so a background Bash job
-# completes on the event itself. CHECK fails already on their way are printed too (FAILS THAT ARRIVE TOGETHER, below).
+# completes on the event itself. What a source has marked as said is printed too (FAILS THAT ARRIVE TOGETHER, below).
 # Replaces the 5-min-expiring Monitor re-arm loop
 # (friction row 49ea53f, 12-14). The plain `| head -1` form only completed on the
 # SECOND event (the watcher kept running until its next write hit SIGPIPE).
@@ -369,9 +369,11 @@ agents_summary() {
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
 # FAILS THAT ARRIVE TOGETHER (Flow bb4023d7): this loop stopped at its first line and closed the pipe, while the check-fail
 # followers had recorded the fails behind it as announced: of 6 that came together 1 to 3 were printed, and the rest only
-# when their detail changed. Now the first event, whatever it is, ends the watch (TERM), and the CHECK fails its followers had
-# sent by then are read to the end of the pipe, through the same rules, for DRAIN_SECS at most (a writer that ignores TERM
-# cannot hold it). Any other line behind the first event is dropped, as before: its source says it again or keeps a cursor.
+# when their detail changed. Now the first event, whatever it is, ends the watch (TERM), and what had been sent by then is
+# read to the end of the pipe, through the same rules, for DRAIN_SECS at most (a writer that ignores TERM cannot hold it).
+# Printed from it: the sources that mark a line as said once its write succeeded, since here every write does (check-fail,
+# sent, squire, plan-chat). Any other line is dropped, as before: agent-mail replays its last 10 minutes, the sweep and the
+# dispatch line come again, and a line with no prefix is a shell's "Terminated". A new source that marks belongs in the list.
 DRAIN_SECS=5; drain_end=0
 next_line() {
   [ "$said" = 1 ] || { IFS= read -r line <&3; return; }
@@ -379,7 +381,7 @@ next_line() {
 }
 while next_line; do
   [ -z "$line" ] && continue
-  [ "$said" = 0 ] || [[ $line == "[check-fail] "* ]] || continue
+  [ "$said" = 0 ] || case "$line" in "[check-fail] "*|"[sent] "*|"[squire] "*|"[plan-chat] "*) ;; *) continue ;; esac
   muted_line "$line" && continue
   host_muted_line "$line" && continue
   helper_note "$line" && continue
