@@ -47,8 +47,11 @@ that comment's model or verdict declarations: every line that DECLARES one ("mod
 Markdown is taken off) counts, and there must be exactly one of each, the model a plain name and the verdict exactly
 "VERDICT: MERGE" (Sen 12:03: even the lead cannot sign a head whose last verdict is not MERGE). Head, count and
 comments are read twice, before signing and again just before posting; any difference refuses. For a ruling: a
-verdict comment that is not a trusted canonical verdict line on this PR, or a text whose first line is not
-"Lead ruling (Sen" or that does not cite that comment id.
+verdict comment that is not a trusted comment on this PR with one canonical verdict line, or, when it has no such line,
+with a round header and exactly one model and one verdict declaration (the raw block, read as for a stamp, any outcome;
+Flow a10cc09a); or a text whose first line is not "Lead ruling (Sen" or that does not cite that comment id. The gate
+reads only the canonical line: after a ruling on a raw block, add the line this prints to the cited comment. It holds
+the same fields, so the ruling's signature stays valid.
 
 Before posting, the key's public half must parse and be the private key's own, and the fresh signature must verify.
 After posting it reads the comment back, rebuilds the signed message FROM THAT COMMENT (its one canonical stamp line, or
@@ -119,6 +122,8 @@ OUTCOME = r"(DO-NOT-MERGE|MERGE-AFTER-FIXES|MERGE|NO-GO|GO|BLOCK|APPROVED?|CLEAN
 CANONICAL = re.compile(r"^\s*(?i:x-?review):\s*" + OUTCOME + r"\s*[·|]\s*"
                        r"(" + MODEL_NAME + r")\s*[·|]\s*"
                        r"(?i:rounds?)\s*(\d+)\s*[·|]\s*([0-9a-fA-F]{7,40})\s*$")
+# a line that tries to be canonical (the gate's _CANONICAL_CANDIDATE): beside a raw block, one the strict form rejects refuses
+CANDIDATE = re.compile(r"(?i:x-?review)\s*:\s*(?i:" + OUTCOME[1:-1] + r")(?![A-Za-z-])")
 # the Markdown a declaration or a stamp can hide behind: block quotes, headings and list markers at the start, HTML
 # tags, *, `, ~ anywhere, and _ at a word's edge (a model name keeps its inner underscores). stamp-guard.py uses this
 # same function, so the guard and the signer read a line the same way.
@@ -341,6 +346,20 @@ def _plain(line: str) -> str:
     return MD_LEAD.sub("", s).strip()
 
 
+def declared(body: str, what: str) -> tuple[str, list[str]]:
+    """(the model, every verdict declaration) of a round's comment; anything but one readable model line refuses."""
+    decl = {"model": [], "verdict": []}
+    for x in (_plain(y) for y in body.splitlines()):
+        if (d := DECL.match(x)):
+            decl[d.group(1).lower()].append(x)
+    if len(decl["model"]) != 1:
+        raise Refused(f"{what} declares a model {len(decl['model'])} times, not once")
+    m = MODEL.match(decl["model"][0])
+    if not m:
+        raise Refused(f"{what}: its model line {decl['model'][0][:60]!r} is not 'model: <a non-Claude model the gate reads>'")
+    return m.group(1), decl["verdict"]
+
+
 def last_round(cs: list[dict], n_rounds: int, head: str) -> tuple[int, str]:
     """(comment id, model) of the trusted comment that records round N_ROUNDS at HEAD with exactly VERDICT: MERGE."""
     hits, later = [], []
@@ -362,19 +381,11 @@ def last_round(cs: list[dict], n_rounds: int, head: str) -> tuple[int, str]:
     if len(hits) > 1:
         raise Refused(f"{len(hits)} comments record round {n_rounds} at this head: ambiguous, nothing signed")
     c = hits[0]
-    decl = {"model": [], "verdict": []}
-    for x in (_plain(y) for y in (c.get("body") or "").splitlines()):
-        if (d := DECL.match(x)):
-            decl[d.group(1).lower()].append(x)
-    if len(decl["model"]) != 1:
-        raise Refused(f"round {n_rounds}'s comment {c.get('id')} declares a model {len(decl['model'])} times, not once")
-    m = MODEL.match(decl["model"][0])
-    if not m:
-        raise Refused(f"round {n_rounds}'s model line {decl['model'][0][:60]!r} is not 'model: <a non-Claude model the gate reads>'")
-    if decl["verdict"] != ["VERDICT: MERGE"]:
+    model, verdicts = declared(c.get("body") or "", f"round {n_rounds}'s comment {c.get('id')}")
+    if verdicts != ["VERDICT: MERGE"]:
         raise Refused(f"round {n_rounds}'s comment {c.get('id')} does not declare exactly one 'VERDICT: MERGE' "
-                      f"({'; '.join(decl['verdict'])[:80] or 'no VERDICT line'}): nothing signed")
-    return int(c["id"]), m.group(1)
+                      f"({'; '.join(verdicts)[:80] or 'no VERDICT line'}): nothing signed")
+    return int(c["id"]), model
 
 
 def sign(message: str, namespace: str, key: str) -> str:
@@ -467,16 +478,36 @@ def posted_stamp_message(back: str, repo: str, n: int) -> tuple[str, str] | None
     return stamp_message(repo, n, f.group(2), int(f.group(3)), f.group(4)), tok
 
 
-def verdict_fields(cs: list[dict], verdict_id: str, target: str) -> tuple[str, str, int, str]:
+def raw_fields(body: str, what: str) -> tuple[str, str, int, str]:
+    """(outcome, model, round, sha) of xreview's raw block: the round header, one model: line, one VERDICT: line."""
+    lines = body.splitlines()
+    h = ROUND_HDR.match(lines[0]) if lines else None
+    if not h:
+        raise Refused(f"{what} has no canonical 'xreview: <OUTCOME> · <model> · rounds N · <sha>' line, and its first "
+                      "line is no round header ('xreview log (lane <name>) round N (head <sha>)')")
+    model, verdicts = declared(body, what)
+    if len(verdicts) != 1:
+        raise Refused(f"{what} declares a verdict {len(verdicts)} times, not once")
+    v = re.fullmatch(r"VERDICT: " + OUTCOME, verdicts[0])
+    if not v:
+        raise Refused(f"{what}: its verdict line {verdicts[0][:60]!r} is not 'VERDICT: <OUTCOME>' and nothing more")
+    return v.group(1), model, int(h.group(1)), h.group(2)
+
+
+def verdict_fields(cs: list[dict], verdict_id: str, target: str) -> tuple[str, str, int, str, bool]:
+    """(outcome, model, round, sha, read from the raw block) of the cited verdict comment."""
     v = next((c for c in cs if str(c.get("id")) == verdict_id), None)
     if not v or str(v.get("author_association") or "").upper() not in TRUSTED:
         raise Refused(f"comment {verdict_id} is not a trusted comment on {target}")
-    found = [m for x in (v.get("body") or "").splitlines() if (m := CANONICAL.match(_plain(x)))]
+    plain = [_plain(x) for x in (v.get("body") or "").splitlines()]
+    found = [m for x in plain if (m := CANONICAL.match(x))]
+    if not found and not any(CANDIDATE.search(x) for x in plain):
+        return (*raw_fields(v.get("body") or "", f"comment {verdict_id}"), True)
     if len(found) != 1:
         # exactly one: the gate rebuilds the message from that line, so two would leave which one was ruled on open
         raise Refused(f"comment {verdict_id} carries {len(found)} canonical 'xreview: <OUTCOME> · <model> · rounds N · "
                       "<sha>' lines, not one")
-    return found[0].group(1), found[0].group(2), int(found[0].group(3)), found[0].group(4)
+    return found[0].group(1), found[0].group(2), int(found[0].group(3)), found[0].group(4), False
 
 
 def checked_after_post(what: str, cid, verify) -> int:
@@ -657,11 +688,14 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
     if not re.search(rf"(?:#issuecomment-|\bcomments?\s*(?:#|id\s+)?){verdict_id}(?!\d)", text):
         raise Refused(f"the ruling text must cite the verdict as 'comment {verdict_id}'")
     public_half(key)
-    outcome, model, rounds, sha = verdict_fields(comments(owner, repo, n), verdict_id, target)
+    outcome, model, rounds, sha, raw = verdict_fields(comments(owner, repo, n), verdict_id, target)
     msg = ruling_message(f"{owner}/{repo}", n, int(verdict_id), outcome, model, rounds, sha)
     tok = sign(msg, "lead-ruling", key)
     if not verify_own(msg, tok, "lead-ruling", key):
         raise ToolFailed("the fresh signature does not verify with the key's public half: nothing posted")
+    if raw:
+        print(f"lead-stamp: comment {verdict_id} holds only the raw block. The gate counts this ruling once that comment "
+              f"also has this line:\nxreview: {outcome} · {model} · rounds {rounds} · {sha}", file=sys.stderr)
     if dry:
         post(owner, repo, n, f"{text}\nlead-ruling: v1 {tok}", dry)
         return 0
@@ -678,7 +712,7 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
             return False
         if not re.search(rf"(?:#issuecomment-|\bcomments?\s*(?:#|id\s+)?){verdict_id}(?!\d)", "\n".join(lines)):
             return False
-        o, mo, r, sh = verdict_fields(comments(owner, repo, n), verdict_id, target)
+        o, mo, r, sh, _ = verdict_fields(comments(owner, repo, n), verdict_id, target)
         again = ruling_message(f"{owner}/{repo}", n, int(verdict_id), o, mo, r, sh)
         return again == msg and rtok == tok and verify_own(again, rtok, "lead-ruling", key)
     if checked_after_post("ruling", cid, verify):
