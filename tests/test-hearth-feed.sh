@@ -26,7 +26,8 @@ case "$GLWHY" in
 esac
 # The timed cases (the whole tick: the local host's collector gets 4 s; the hung raven: under 3 s) test the feed's tick and
 # raven's timeout, not redaction, so they run GL_FAST: an instant stand-in that reports the fixture token wherever it
-# appears, in gitleaks' report shape. The real gitleaks start is slow on a loaded host (4.2 s a call at load 22,
+# appears (any ghp_ token of
+# gitleaks' github-pat length, so also the collector's own canary), in gitleaks' report shape. The real gitleaks start is slow on a loaded host (4.2 s a call at load 22,
 # 1.4-7.7 s at load 45) and would be timed with them. The redaction cases keep the REAL gitleaks (GL).
 GL_FAST="$T/bin/gitleaks-fast"
 E=$'\033'
@@ -61,7 +62,7 @@ echo '{"code":22,"error":"unknown command \"flights\" (raven help)","ok":false}'
 EOF
 cat > "$T/bin/gitleaks-fast" <<EOF
 #!/bin/bash
-exec awk -v t="$TOKEN" 'BEGIN { printf "[" } index(\$0, t) { printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR, NR } END { print "]" }'
+exec awk 'BEGIN { printf "[" } { s = \$0; while (match(s, /ghp_[0-9A-Za-z]+/)) { t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); if (length(t) == 40) printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR, NR } } END { print "]" }'
 EOF
 chmod +x "$T/bin/"*
 export HEARTH_TMUX="$T/bin/tmux" HEARTH_SYSTEMCTL="$T/bin/systemctl" HEARTH_MAILDIR="$T/mail" \
@@ -133,12 +134,44 @@ OUT=$(HEARTH_GITLEAKS=true collect)
 case "$OUT" in *"$TOKEN"*) bad "an empty report let the token through" ;; *) ok ;; esac
 is "empty report: no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
 is "empty report: named in errors" "$(q '"empty report" in (d["errors"] or [""])[0]')" "True"
+# A pass counts as clean only when it is seen to work on this input (Flow 19258d70): the collector adds a canary secret
+# line, made fresh each run, and a report without it is a pass that did not look. A stand-in that prints "[]" (gitleaks'
+# own "no findings") without reading its input, or after reading it, would otherwise pass every line through unredacted.
+printf '#!/bin/bash\necho "[]"\n' > "$T/bin/gitleaks-deaf"; printf '#!/bin/bash\ncat > /dev/null; echo "[]"\n' > "$T/bin/gitleaks-blind"
+chmod +x "$T/bin/gitleaks-deaf" "$T/bin/gitleaks-blind"
+for stub in "$T/bin/gitleaks-deaf" "$T/bin/gitleaks-blind"; do
+  OUT=$(HEARTH_GITLEAKS="$stub" collect)
+  case "$OUT" in *"$TOKEN"*) bad "a report of no findings that did not look (${stub##*/}) let the token through" ;; *) ok ;; esac
+  is "a blind pass (${stub##*/}): no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+  is "a blind pass (${stub##*/}): the canary is named in errors" "$(q '"canary" in (d["errors"] or [""])[0]')" "True"
+done
+# A finding on the canary's line that is not the canary (another secret) is not the canary seen.
+cat > "$T/bin/gitleaks-other" <<'EOF'
+#!/bin/bash
+exec awk 'END { printf "[{\"Secret\": \"other\", \"Match\": \"other\", \"StartLine\": %d, \"EndLine\": %d}]\n", NR, NR }'
+EOF
+chmod +x "$T/bin/gitleaks-other"
+OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-other" collect)
+is "a finding on the canary's line with another secret: no lines, the canary named" \
+  "$(q '(sum(len(l["lines"]) for l in d["lanes"]), "canary" in (d["errors"] or [""])[0])')" "(0, True)"
+# The canary never leaves the host: not in the lines, the errors, or anywhere in the output (the stand-in sees it).
+printf '#!/bin/bash\ntee "%s/canary.in" | "%s"\n' "$T" "$GL_FAST" > "$T/bin/gitleaks-spy"; chmod +x "$T/bin/gitleaks-spy"
+OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-spy" collect)
+CAN=$(grep -o 'ghp_[0-9A-Za-z]*' "$T/canary.in" 2>/dev/null | grep -v -x -F "$TOKEN" | head -n 1)
+is "the canary is one fresh ghp_ token, on the last line the pass reads" "$(tail -n 1 "$T/canary.in" | grep -c -F "${CAN:-NO-CANARY-SEEN}")/${#CAN}" "1/40"
+case "$OUT" in *"${CAN:-NO-CANARY-SEEN}"*) bad "the canary left the host in the collector's output" ;; *) ok ;; esac
+mv "$T/canary.in" "$T/canary.in1"; OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-spy" collect)
+CAN2=$(grep -o 'ghp_[0-9A-Za-z]*' "$T/canary.in" 2>/dev/null | grep -v -x -F "$TOKEN" | head -n 1)
+[ -n "$CAN" ] && [ -n "$CAN2" ] && [ "$CAN" != "$CAN2" ] && ok || bad "the canary is made fresh each pass: got '${CAN:0:8}..' then '${CAN2:0:8}..'"
+is "with the canary seen: no error, and the pane line keeps its words around [redacted]" \
+  "$(q '(d["errors"], [l for l in d["lanes"][0]["lines"] if "GH_TOKEN" in l][0], d["lanes"][0]["redactions"])')" \
+  "([], '  ran: export GH_TOKEN=[redacted]', 1)"
 # A finding whose secret is not on its stated StartLine..EndLine (gitleaks numbers stdin lines from 1, as the
 # collector joins them) cannot be redacted where it says: fail closed, never skip it. The stand-in reports the token one
 # line below where it is (past the last line, too).
 cat > "$T/bin/gitleaks-offline" <<EOF
 #!/bin/bash
-exec awk -v t="$TOKEN" 'BEGIN { printf "[" } index(\$0, t) { printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR + 1, NR + 1 } END { print "]" }'
+exec awk 'BEGIN { printf "[" } { s = \$0; while (match(s, /ghp_[0-9A-Za-z]+/)) { t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); if (length(t) == 40) printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR + 1, NR + 1 } } END { print "]" }'
 EOF
 chmod +x "$T/bin/gitleaks-offline"
 OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-offline" collect)
@@ -149,7 +182,7 @@ is "finding off its line: named in errors" "$(q '"not on its stated line" in (d[
 # it, so a working pass is not taken for an off-line one.
 cat > "$T/bin/gitleaks-twice" <<EOF
 #!/bin/bash
-exec awk -v t="$TOKEN" 'BEGIN { printf "[" } index(\$0, t) { for (k = 0; k < 2; k++) printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR, NR } END { print "]" }'
+exec awk 'BEGIN { printf "[" } { s = \$0; while (match(s, /ghp_[0-9A-Za-z]+/)) { t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); if (length(t) == 40) for (k = 0; k < 2; k++) printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR, NR } } END { print "]" }'
 EOF
 chmod +x "$T/bin/gitleaks-twice"
 OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-twice" collect)
@@ -376,7 +409,8 @@ is "the script the unit names exists in this repo" "$([ -f "$ROOT/scripts/hearth
 # else mise on PATH, else <home>/.local/bin/mise (each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on
 # PATH whose `version` prints 8.30.1; else none, with the reason. Stubs only, on a PATH and a home made here.
 G="$T/gl"; mkdir -p "$G/pm" "$G/pg" "$G/pbad" "$G/empty" "$G/home/.local/bin" "$G/nohome"
-printf '#!/bin/bash\nwhile read -r _; do :; done\nprintf "%%s\\n" "$*" >> "%s/mise.calls"\necho "[]"\n' "$G" > "$G/pm/mise"
+# (the stub mise reports what it reads as the fast stand-in does: a "[]" that did not look is a failed pass, Flow 19258d70)
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/mise.calls"\nexec "%s"\n' "$G" "$GL_FAST" > "$G/pm/mise"
 cp "$G/pm/mise" "$G/home/.local/bin/mise"
 printf '#!/bin/bash\n[ "$1" = version ] && { echo v8.30.1; exit 0; }\nexit 9\n' > "$G/pg/gitleaks"
 printf '#!/bin/bash\n[ "$1" = version ] && { echo "version is set by build process"; exit 0; }\nexit 9\n' > "$G/pbad/gitleaks"
