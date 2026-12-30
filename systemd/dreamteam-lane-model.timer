@@ -1,0 +1,10 @@
+[Unit]
+Description=dreamteam: CHECK lane-model every night
+
+[Timer]
+OnCalendar=*-*-* 06:35:00
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -16,7 +16,14 @@ ms() { local u=${EPOCHREALTIME/[.,]/}; echo $((u / 1000)); }   # wall clock in m
 T=$(mktemp -d -p "${TMPDIR:-/tmp}" hearth.XXXXXX) || { echo "FAIL: no temp dir"; exit 1; }
 trap 'rm -rf -- "$T"' EXIT
 REALHOME=${DREAMTEAM_REAL_HOME:-$HOME}
-GL="$REALHOME/.local/bin/mise exec gitleaks@8.30.1 -- gitleaks"
+# the pinned gitleaks through the collector's own resolver (hearth_collect.gitleaks_cmd), from the REAL home: run.sh points
+# HOME at a private dir. None here is a FAIL with its reason; the redaction rows below then fail with it (lines dropped).
+GLWHY=$(env -u HEARTH_GITLEAKS python3 -I -c 'import shlex, sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+c, why = h.gitleaks_cmd(home=sys.argv[2]); print(shlex.join(c) if c else "NONE: " + why)' "$ROOT/scripts/hearth" "$REALHOME" 2>&1 | tail -n 1)
+case "$GLWHY" in
+  NONE:*|'') GL=false; bad "no gitleaks 8.30.1 on $(hostname -s): ${GLWHY#NONE: } (install mise, or gitleaks 8.30.1 on PATH)" ;;
+  *) GL=$GLWHY ;;
+esac
 # The timed cases (the whole tick: the local host's collector gets 4 s; the hung raven: under 3 s) test the feed's tick and
 # raven's timeout, not redaction, so they run GL_FAST: an instant stand-in that reports the fixture token wherever it
 # appears, in gitleaks' report shape. The real gitleaks start is slow on a loaded host (4.2 s a call at load 22,
@@ -120,6 +127,34 @@ is "failed pass: still no raven words" "$(q '[sorted(l["raven_last"] or []) for 
 is "failed pass: named in errors" "$(q 'd["errors"][0].startswith("redaction pass failed")')" "True"
 OUT=$(HEARTH_GITLEAKS="echo not-json" collect)
 is "an unreadable report drops the lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+# The pass writes its report to stdout and prints "[]" when it finds nothing, so an exit 0 with NO output (a wrong
+# binary, a wrapper that swallowed it) is a pass that did not report: fail closed, never "no findings".
+OUT=$(HEARTH_GITLEAKS=true collect)
+case "$OUT" in *"$TOKEN"*) bad "an empty report let the token through" ;; *) ok ;; esac
+is "empty report: no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+is "empty report: named in errors" "$(q '"empty report" in (d["errors"] or [""])[0]')" "True"
+# A finding whose secret is not on its stated StartLine..EndLine (gitleaks numbers stdin lines from 1, as the
+# collector joins them) cannot be redacted where it says: fail closed, never skip it. The stand-in reports the token one
+# line below where it is (past the last line, too).
+cat > "$T/bin/gitleaks-offline" <<EOF
+#!/bin/bash
+exec awk -v t="$TOKEN" 'BEGIN { printf "[" } index(\$0, t) { printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR + 1, NR + 1 } END { print "]" }'
+EOF
+chmod +x "$T/bin/gitleaks-offline"
+OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-offline" collect)
+case "$OUT" in *"$TOKEN"*) bad "a finding off its stated line let the token through" ;; *) ok ;; esac
+is "finding off its line: no lines" "$(q 'sum(len(l["lines"]) for l in d["lanes"])')" "0"
+is "finding off its line: named in errors" "$(q '"not on its stated line" in (d["errors"] or [""])[0]')" "True"
+# Two findings on one secret (two rules): the second is judged against the line as read, not after the first redacted
+# it, so a working pass is not taken for an off-line one.
+cat > "$T/bin/gitleaks-twice" <<EOF
+#!/bin/bash
+exec awk -v t="$TOKEN" 'BEGIN { printf "[" } index(\$0, t) { for (k = 0; k < 2; k++) printf "%s{\"Secret\": \"%s\", \"Match\": \"%s\", \"StartLine\": %d, \"EndLine\": %d}", (n++ ? ", " : ""), t, t, NR, NR } END { print "]" }'
+EOF
+chmod +x "$T/bin/gitleaks-twice"
+OUT=$(HEARTH_GITLEAKS="$T/bin/gitleaks-twice" collect)
+is "two findings on one secret: no error" "$(q 'd["errors"]')" "[]"
+is "two findings on one secret: the line keeps its words around [redacted]" "$(q '[l for l in d["lanes"][0]["lines"] if "GH_TOKEN" in l][0]')" "  ran: export GH_TOKEN=[redacted]"
 
 # --- gate: unit names, class from ExecStart, holding = the holder's pid is in that unit's cgroup
 U1=heavy-run-lane-a-1797973459-1187009.service; U2=heavy-run-lane-a-1797973500-1190000.service
@@ -334,6 +369,33 @@ is "the unit has one ExecStart" "$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=
 EX=$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$U" | cut -d= -f2-)
 is "the unit runs python3 -I on the feed" "$EX" "/usr/bin/python3 -I %h/Projects/dreamteam/scripts/hearth/hearth_feed.py"
 is "the script the unit names exists in this repo" "$([ -f "$ROOT/scripts/hearth/hearth_feed.py" ] && echo yes)" "yes"
+
+# --- which gitleaks 8.30.1 (Flow 4e34f033: on exchange, no mise and a source-built gitleaks that prints no version, the
+# redaction rows failed as an IndexError, a 0 count and a FileNotFoundError, and a dropped-lines cascade 30 rows later).
+# ONE resolver, hearth_collect.gitleaks_cmd(home, path), serves the collector and this test: HEARTH_GITLEAKS (a seam),
+# else mise on PATH, else <home>/.local/bin/mise (each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on
+# PATH whose `version` prints 8.30.1; else none, with the reason. Stubs only, on a PATH and a home made here.
+G="$T/gl"; mkdir -p "$G/pm" "$G/pg" "$G/pbad" "$G/empty" "$G/home/.local/bin" "$G/nohome"
+printf '#!/bin/bash\nwhile read -r _; do :; done\nprintf "%%s\\n" "$*" >> "%s/mise.calls"\necho "[]"\n' "$G" > "$G/pm/mise"
+cp "$G/pm/mise" "$G/home/.local/bin/mise"
+printf '#!/bin/bash\n[ "$1" = version ] && { echo v8.30.1; exit 0; }\nexit 9\n' > "$G/pg/gitleaks"
+printf '#!/bin/bash\n[ "$1" = version ] && { echo "version is set by build process"; exit 0; }\nexit 9\n' > "$G/pbad/gitleaks"
+chmod +x "$G/pm/mise" "$G/home/.local/bin/mise" "$G/pg/gitleaks" "$G/pbad/gitleaks"
+gc() { env -u HEARTH_GITLEAKS python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+c, why = h.gitleaks_cmd(home=sys.argv[2], path=sys.argv[3]); print(" ".join(c) if c else "NONE: " + why)' "$H" "$1" "$2" 2>&1 | tail -n 1; }
+is "gitleaks: mise on PATH first" "$(gc "$G/home" "$G/pm:$G/pg")" "$G/pm/mise exec gitleaks@8.30.1 -- gitleaks"
+is "gitleaks: else <home>/.local/bin/mise" "$(gc "$G/home" "$G/empty:$G/pg")" "$G/home/.local/bin/mise exec gitleaks@8.30.1 -- gitleaks"
+is "gitleaks: else a gitleaks on PATH that prints 8.30.1" "$(gc "$G/nohome" "$G/empty:$G/pg")" "$G/pg/gitleaks"
+is "gitleaks: a gitleaks without that version is no gitleaks 8.30.1, and the reason says so" \
+  "$(gc "$G/nohome" "$G/pbad" | grep -c "NONE: .*$G/pbad/gitleaks.*version is set by build process")" "1"
+is "gitleaks: nothing at all is none, with a reason" "$(gc "$G/nohome" "$G/empty" | grep -c '^NONE: .*no mise')" "1"
+is "gitleaks: HEARTH_GITLEAKS wins (the test seam)" \
+  "$(HEARTH_GITLEAKS="/x/gl --flag" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import hearth_collect as h
+print(" ".join(h.gitleaks_cmd(home="/nowhere", path="")[0]))' "$H" 2>&1 | tail -n 1)" "/x/gl --flag"
+# the collector itself goes through the resolver: no seam, a home without mise, mise on PATH -> that mise runs the pass
+OUTG=$(env -u HEARTH_GITLEAKS HOME="$G/nohome" PATH="$G/pm:/usr/bin:/bin" python3 -I "$H/hearth_collect.py" --host testhost 2>&1)
+is "the collector with mise only on PATH: no redaction error" "$(printf '%s' "$OUTG" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["errors"])' 2>&1 | tail -n 1)" "[]"
+is "the collector ran the pinned pass through the PATH mise" "$(grep -c '^exec gitleaks@8.30.1 -- gitleaks stdin' "$G/mise.calls" 2>/dev/null)" "1"
 
 echo "test-hearth-feed: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

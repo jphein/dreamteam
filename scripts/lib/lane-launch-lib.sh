@@ -37,6 +37,32 @@ ready() {   # the input box is on the screen: only a box state the parser recogn
   case "$st" in typed|queued|ghost|empty) return 0;; *) return 1;; esac
 }
 
+# The fleet default: what launch() passes as --model for a lane that names no model. Never left out (review r1 on PR 827):
+# without --model, ANTHROPIC_MODEL from the env file or from the settings sidecar's env, or the sidecar's own model, decides,
+# and `cc sonnet` on a host would start its lanes on Sonnet. --model outranks all three (measured on Claude Code 2.1.358
+# against a local stub API). The same id as EXPECTED_DEFAULT in model-default-check.sh; that one's suite pins the two.
+LANE_DEFAULT_MODEL="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"
+# lane_model_ok <model>: may a LANE run on it? 0 for none (launch() then passes LANE_DEFAULT_MODEL) and for a
+# claude-opus-* id, with a [1m]-style suffix or without; 1 for anything else, the CLI's short names (opus, sonnet)
+# included: what they mean changes with the CLI. JP 2026-12-27 18:30, a hard rule (Flow b6616c9d): "lanes themselves have
+# to be opus". The one test; lane-launch.sh, lane-relaunch.sh and lane-model-check.sh all ask it.
+lane_model_ok() { [ -z "$1" ] || [[ "$1" =~ ^claude-opus-[A-Za-z0-9._-]+(\[[A-Za-z0-9]+\])?$ ]]; }
+LANE_MODEL_RULE="every lane runs on Opus (docs/MODEL-POLICY.md): Sonnet and Haiku are for a lane's subagents"
+
+# lane_host_ok <host> <reason>: may a lane start on this host? Every host but ubox0, the production VM host (JP 2026-12-27
+# 18:36; docs/MODEL-POLICY.md "Lane hosts"). ubox0 (its full name too) needs a dated reason, "YYYY-MM-DD: why": a real date,
+# not in the future and at most 7 days old, so a reason kept in a script or a shell history runs out, and a word in the why.
+# A boot relaunch gives none, so it starts nothing there. A host given as an address is not recognised.
+lane_host_is_ubox0() { [ "${1%%.*}" = ubox0 ]; }
+lane_host_ok() {
+  lane_host_is_ubox0 "$1" || return 0
+  [[ "$2" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}):\ *(.*)$ ]] && [[ "$2" != *[[:cntrl:]]* ]] || return 1
+  local d=${BASH_REMATCH[1]} why=${BASH_REMATCH[2]}
+  [[ "$why" =~ [[:alpha:]]{3} ]] || return 1
+  [ "$(date -d "$d" +%F 2>/dev/null)" = "$d" ] && [[ ! "$d" > "$(date +%F)" ]] && [[ ! "$d" < "$(date -d "$(date +%F) -7 days" +%F)" ]]
+}
+LANE_HOST_RULE='ubox0 carries no lane (docs/MODEL-POLICY.md "Lane hosts") without --host-reason "YYYY-MM-DD: why" (a date of the last 7 days, and a word or more)'
+
 # resumable <cwd> <sid>: may this session id be resumed in this directory?
 #   0 yes: its transcript is a plain file under the project dir Claude Code derives from <cwd> (every character
 #     that is not a letter or a digit becomes -), AND the transcript's own first recorded cwd equals <cwd> byte for
@@ -198,10 +224,58 @@ _lane_session_key() {   # the body; only lane_session_key calls it, with xtrace 
   return 1
 }
 
-# launch <name> <cwd> <sid or ""> <model or "">: a detached tmux session of that name in that directory running
+# launch <name> <cwd> <sid or ""> <model or "" for LANE_DEFAULT_MODEL>: a detached tmux session of that name in that directory running
 # Claude Code (resuming <sid> when one is given, with --settings <its sidecar> when lane_settings names one), and
 # the env file's placeholder key in the session env (lane_session_key); prints the new pane's id (%N).
 # Exit: tmux's, or 3 when the sidecar is refused (nothing is started).
+# lane_diff_panel_closed (Flow a842ef11, friction ed3aff4 and 9e5802c, Sen 2026-12-27 10:1x): the host's store of Claude
+# Code's builtin diff plugin says {"open": false} before a lane starts. The plugin opens its side panel by itself on a
+# session's first edit when that stored preference is not false, the session is fullscreen and the pane is 144+ columns
+# (openOnFirstEdit in its register.ts, 2.1.358); while it was open a lane pane read every key and dropped it (gpu0, gpu1,
+# exchange, 12-27: orders sat 1-5 h at the prompt). One file per host, never synced, shared by every session there.
+# A missing store is created (0600); other keys are kept; open false is left untouched; a symlink, a file that is not
+# a regular file of ours or a malformed one is never written (one stderr note). Always 0: never the launch's result.
+lane_diff_panel_closed() {
+  local f="${DREAMTEAM_DIFF_STORE:-$HOME/.claude/plugins/store/cc-plugin-diff_builtin-3903e77c01b1.json}"
+  timeout --kill-after=1 "${LANE_DIFF_STORE_SECS:-5}" python3 -I - "$f" <<'PY' \
+    || echo "lane-launch-lib: diff panel store $f: not set to open false (the helper failed or timed out)" >&2
+import json, os, stat, sys, tempfile
+f = sys.argv[1]
+def note(why):
+    print("lane-launch-lib: diff panel store %s: %s: left as it is" % (f, why), file=sys.stderr)
+    sys.exit(0)
+d = os.path.dirname(f)
+os.makedirs(d, mode=0o700, exist_ok=True)
+data = {}
+try:
+    st = os.lstat(f)
+except FileNotFoundError:
+    st = None
+if st is not None:
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():   # lstat: a symlink is never regular, never followed
+        note("not a regular file of ours")
+    try:
+        with open(f, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        note("not readable as JSON")
+    if not isinstance(data, dict):
+        note("not a JSON object")
+    if data.get("open") is False:
+        sys.exit(0)
+data["open"] = False
+fd, tmp = tempfile.mkstemp(dir=d, prefix=".diff-store.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, f)
+except BaseException:
+    os.unlink(tmp)
+    raise
+PY
+  return 0
+}
+
 launch() {
   local s; s=$(lane_settings "$1") || return 3
   # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
@@ -223,7 +297,8 @@ launch() {
   elif [ "$wrc" = 22 ] || [ "$wrc" = 78 ]; then
     echo "lane-launch-lib: raven where $1 failed (exit $wrc: $(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)): AGENT_MAIL_FROM=$1 kept" >&2
   fi
-  local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions${4:+ --model \"$4\"}${s:+ --settings \"$s\"}'"
+  lane_diff_panel_closed 9>&- || :   # the diff panel never opens by itself in this lane (a842ef11); never the result
+  local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions --model \"${4:-$LANE_DEFAULT_MODEL}\"${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
@@ -247,6 +322,8 @@ launch() {
     timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$1" > /dev/null 2>&1 9>&- \
       || echo "lane-launch-lib: lane $1 is not named yet (lane-slice.sh name did not finish); it runs in tmux's own scope" >&2
   fi
+  # lexicon's validate pre-commit hook in this host's lexicon clones (Flow 6ea8e0bf): never the launch's result
+  if [ "$rc" = 0 ]; then lane_lexicon_hooks "$2" 3>&2 > /dev/null 2>&1 9>&- || true; fi
   return "$rc"
 }
 
@@ -275,4 +352,75 @@ brief() {
   left=$(typed "$1") || return 2
   [ -z "$left" ]  && return 0
   return 2
+}
+
+# lane_lexicon_hooks <start dir>: install lexicon's own `lexicon validate` pre-commit hook in the lane's own lexicon
+# clone (Flow 6ea8e0bf, Sen 2026-12-19; scoped to the lane's own clone, Sen 2026-12-27). The candidate is the start dir,
+# and nothing else unless the launcher is given roots: only when LANE_LEXICON_ROOTS is set and not empty are the git
+# work trees one or two levels under each listed root candidates too. The list is split on blanks into literal paths:
+# a glob character is not expanded, ~ is not expanded, and a path holding a space cannot be named. There is no default
+# root: a launch never reaches clones in HOME it was not pointed at. Each candidate is taken at its work-tree top,
+# which must hold hooks/lexicon-validate-precommit.sh and catalog/projects.yaml.
+# The install is lexicon's hooks/README.md "Install: git pre-commit": <git dir>/hooks/pre-commit ->
+# ../../hooks/lexicon-validate-precommit.sh. A worktree shares its main clone's COMMON git dir (git runs hooks from
+# there, for the main clone and every worktree of it), so the link goes there, but only when the main clone's work
+# tree is the start dir, under it, or under a listed root: a worktree whose main clone lies anywhere else is left out
+# and reported, since that link would land in another clone (Oracle row 1 on #547, 2026-12-27; a per-worktree
+# core.hooksPath is no way round it: it needs extensions.worktreeConfig in the SHARED config). The link also needs
+# that dir to be <a checkout>/.git with the script beside it (a bare or
+# separate git dir: left out, reported). Never overwritten: an existing pre-commit (anything but that exact link) is
+# kept and reported; a set core.hooksPath (local or global) means git never reads .git/hooks: nothing written,
+# reported. Idempotent: the link already there is silent. Notes go to fd 3 (launch points it at its stderr); nothing
+# reaches stdout. Always 0: launch() never takes its status (none of its callers sets errexit).
+_llh_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git "$@"; }
+lane_lexicon_hooks() {
+  local want=../../hooks/lexicon-validate-precommit.sh d top common gd wt in hk hp r f s seen=" "
+  local -a cands=("$1") roots=() scopes=()
+  # no default root: unset or empty is the start dir alone. read splits on blanks and never expands a glob or ~
+  read -ra roots <<< "${LANE_LEXICON_ROOTS-}"
+  s=$(cd -- "$1" 2>/dev/null && pwd -P) && scopes+=("$s")
+  for r in "${roots[@]}"; do
+    s=$(cd -- "$r" 2>/dev/null && pwd -P) && scopes+=("$s")
+    for f in "$r"/*/hooks/lexicon-validate-precommit.sh "$r"/*/*/hooks/lexicon-validate-precommit.sh; do
+      [ -f "$f" ] && cands+=("${f%/hooks/lexicon-validate-precommit.sh}")
+    done
+  done
+  for d in "${cands[@]}"; do
+    [ -d "$d" ] || continue
+    top=$(_llh_git -C "$d" rev-parse --show-toplevel 2>/dev/null) || continue
+    [ -f "$top/hooks/lexicon-validate-precommit.sh" ] && [ -f "$top/catalog/projects.yaml" ] || continue
+    common=$(_llh_git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    case "$seen" in *" $common "*) continue ;; esac
+    seen="$seen$common "
+    gd=$(_llh_git -C "$top" rev-parse --path-format=absolute --git-dir 2>/dev/null) || continue
+    if [ "$gd" != "$common" ]; then   # a linked worktree: its hooks are the main clone's
+      wt=$(cd -- "${common%/.git}" 2>/dev/null && pwd -P) || wt=""; in=""
+      [ -n "$wt" ] && for s in "${scopes[@]}"; do case "$wt/" in "$s/"*) in=1; break ;; esac; done
+      if [ -z "$in" ]; then
+        echo "lane-launch-lib: the worktree $top has its main clone's git dir ($common) outside the start dir and every root; a link there would reach another clone, so the lexicon validate hook was left out" >&3
+        continue
+      fi
+    fi
+    hp=$(_llh_git -C "$top" config --get core.hooksPath 2>/dev/null)
+    if [ -n "$hp" ]; then
+      echo "lane-launch-lib: core.hooksPath is set in $top ($hp): git reads no .git/hooks there; the lexicon validate hook was left out" >&3
+      continue
+    fi
+    if [ "${common##*/}" != .git ] || [ ! -f "${common%/.git}/hooks/lexicon-validate-precommit.sh" ]; then
+      echo "lane-launch-lib: the git dir of $top ($common) is not a checkout's .git with the hook script; the lexicon validate hook was left out" >&3
+      continue
+    fi
+    hk=$common/hooks/pre-commit
+    if [ -L "$hk" ] && [ "$(readlink -- "$hk")" = "$want" ]; then continue; fi
+    if [ -e "$hk" ] || [ -L "$hk" ]; then
+      echo "lane-launch-lib: kept the existing pre-commit of $top ($hk); the lexicon validate hook was left out" >&3
+      continue
+    fi
+    if mkdir -p -- "$common/hooks" && ln -sT -- "$want" "$hk"; then
+      echo "lane-launch-lib: lexicon validate pre-commit installed for $top ($hk -> $want)" >&3
+    else
+      echo "lane-launch-lib: could not install the lexicon validate pre-commit for $top ($hk)" >&3
+    fi
+  done
+  return 0
 }
