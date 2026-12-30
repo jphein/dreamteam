@@ -134,10 +134,12 @@ A104='.agents[] | select(.pid==104)'
 [ "$(run --json --stale | jq -r '.agents[0].pid')" = "102" ] && ok "--stale isolates the candidate" || bad "--stale"
 
 # ── human table ───────────────────────────────────────────────────────────────
+# Here-strings below, never `echo | grep -q`: grep -q exits at its first match, and under pipefail
+# the broken pipe then reads as a missing line.
 T="$(run)"
-echo "$T" | grep -q "NOT-YOURS" && ok "table labels foreign agents NOT-YOURS" || bad "NOT-YOURS missing"
-echo "$T" | grep -qi "NEVER" && ok "table carries the never-auto-reap warning" || bad "reap warning missing"
-echo "$T" | grep -q "stale candidate" && ok "stale footer prompts human inspection" || bad "stale footer"
+grep -q "NOT-YOURS" <<<"$T" && ok "table labels foreign agents NOT-YOURS" || bad "NOT-YOURS missing"
+grep -qi "NEVER" <<<"$T" && ok "table carries the never-auto-reap warning" || bad "reap warning missing"
+grep -q "stale candidate" <<<"$T" && ok "stale footer prompts human inspection" || bad "stale footer"
 
 echo "────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

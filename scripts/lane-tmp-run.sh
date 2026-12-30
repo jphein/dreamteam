@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# lane-tmp-run.sh <command...>: run a command (a test suite, a mutant run, a gate) with a PRIVATE TMPDIR and
-# PYTHONPYCACHEPREFIX on disk, ~/.cache/hr/<6-char id>, and remove that directory on every way out (success, failure,
+# lane-tmp-run.sh <command...>: run a command (a test suite, a mutant run, a gate) with a PRIVATE TMPDIR on disk,
+# ~/.cache/hr/<6-char id>, and PYTHONDONTWRITEBYTECODE=1, and remove that directory on every way out (success, failure,
 # SIGTERM, SIGINT, SIGHUP). Never a tmpfs: on the lead host /tmp is 512 MB of RAM, where mutant and gate runs left
 # directories of 10-25 MB each and test runs about 1,600 more, until it failed a backup (2026-12-20); XDG_RUNTIME_DIR
 # is a tmpfs too (1-3 GB of RAM on the lane hosts), so it is not used either.
@@ -21,8 +21,8 @@
 # heavy-run.sh runs every job through this script.
 #
 # Env: LANE_TMP_BASE (default ~/.cache/hr); LANE_TMP_ALLOW_TMPFS=1 to allow a tmpfs base. LANE and HEAVY_RUN_WHO are
-# not read: the path does not name the lane. The command gets TMPDIR, PYTHONPYCACHEPREFIX (inside it) and LANE_TMP
-# (the same directory).
+# not read: the path does not name the lane. The command gets TMPDIR, LANE_TMP (the same directory) and
+# PYTHONDONTWRITEBYTECODE=1; PYTHONPYCACHEPREFIX is not set (a caller's is left as it was; Flow 2467f0f1).
 # Exit: the command's status (128+n when a signal n ended it); 64 usage; 70 cannot make the directory; 78 the base is
 # on a tmpfs (the command never ran); 143 / 130 when this wrapper got TERM / INT or HUP (the command gets TERM, then
 # KILL after about 5 s of polling, sent before the wrapper exits; a df still running in a check is waited for first).
@@ -73,7 +73,10 @@ if ram "$d"; then
   echo "lane-tmp-run: $d is on a tmpfs (RAM), or df cannot tell, found once made (removed); not run" >&2
   exit 78
 fi
-export TMPDIR="$d" PYTHONPYCACHEPREFIX="$d/pyc" LANE_TMP="$d"
+# No bytecode in the job, and no PYTHONPYCACHEPREFIX of ours (Flow 2467f0f1): with a writable per-run prefix, a mutant
+# runner that keeps one work dir ran the PREVIOUS mutant's .pyc (Python trusts it by whole-second mtime and size), a
+# false SURVIVED or a false red. A prefix the caller set is left as it was. `python3 -I` ignores both (-I implies -E).
+export TMPDIR="$d" LANE_TMP="$d" PYTHONDONTWRITEBYTECODE=1
 if env --default-signal=INT,QUIT true 2>/dev/null; then
   env --default-signal=INT,QUIT -- "$@" &
 else

@@ -57,13 +57,9 @@ mutant "summary: log not checked regular" 'if not stat.S_ISREG(os.fstat(fd).st_m
         print("not a regular file"'
 mutant "summary: half block left"        '            os.ftruncate(fd, start)' '            pass'
 mutant "summary: lines not counted"      'put(chunk); n += chunk.count(b"\n")' 'put(chunk); n += 0'
-mutant "summary: exit 0 always"          '  exit "$r"
-fi
-
-# the same run again' '  exit 0
-fi
-
-# the same run again'
+mutant "summary: exit 0 always"          'then exit 74; fi
+  exit "$r"' 'then exit 74; fi
+  exit 0'
 mutant "summary: log failure is a pass"  'if [ "$r" = 0 ] && { [ "$lw" != 0 ] || [ "$capok" != 0 ]; }; then exit 74; fi' ':'
 mutant "summary: --summary passed on"    'case $drop in *" $i "*|*" $((i - 1)) "*) ;;' 'case $drop in *" nope "*) ;;'
 mutant "summary: value dropped"          'SIDX+=($((${#ARGV0[@]} - $#)))' 'SIDX+=($((${#ARGV0[@]} - $# - 1)))'
@@ -71,7 +67,8 @@ mutant "summary: no start line"          '"heavy-run: --summary run who=$(clean 
 mutant "summary: tests not summed"       'tp += f[n - 3]; tf += f[n - 1]; tb = 1' 'tp = f[n - 3]; tf = f[n - 1]; tb = 1'
 mutant "summary: run.sh pass unread"     'su = "suites " m " pass" }' 'su = "" }'
 mutant "summary: failed suites unnamed"  'su = "suites FAILED " k (nm != "" ? ": " nm : "") }' 'su = "suites FAILED " k }'
-mutant "summary: suite names raw"        'nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)' 'nm = substr(nm, 1, 120)'
+mutant "summary: suite names raw"        'suites[^a-zA-Z0-9]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)' 'suites[^a-zA-Z0-9]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120)'
+mutant "summary: shard names raw"        'suites[^a-zA-Z0-9(]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120); gsub(/[^ -~]/, "?", nm)' 'suites[^a-zA-Z0-9(]*/, "", nm) == 0) nm = ""; nm = substr(nm, 1, 120)'
 mutant "summary: pytest unread"          'py = "pytest " m }' 'py = "" }'
 mutant "summary: FAIL lines not counted" '[ "$nf" = 0 ] || {' 'true || {'
 mutant "summary: no last line"           'counts="no counts; last: $(clean "${lastl:-(no output)}" 120)"' 'counts="no counts"'

@@ -7,21 +7,32 @@ holder files. It types nothing and writes nothing.
 
   lanes  one per tmux session that runs Claude Code (its first pane whose command is `claude` or a version number):
          name (the raven id: --map SESSION=ID:MAILBOX from the registry, else ALIASES, else the session), pane, model, ctx_pct, state, the last 8
-         plain lines (scripts/lib/pane_plain.py), raven_last (the mailbox's newest line), redactions
+         plain lines (scripts/lib/pane_plain.py), raven_last (the mailbox's newest line: its sender and time only), redactions
   gate   every heavy-run unit on this host: lane, unit, since, class, holding
+  messages  the raven mail this host's agents received in the last 60 s, from `raven flights --json --since 60s`
+         (lane hosts only): id, at, from, to and nothing else; messages_error when it could not be read (a bridge with
+         no flights verb is an empty list and no error)
 
-Redaction (contract "Redaction"): every pane line and every mailbox text goes through gitleaks 8.30.1's rules
-(`gitleaks stdin`), each finding's secret replaced by [redacted]. When the pass cannot run or its report cannot be
-read, no line is judged: every line is dropped and `redaction_error` says why.
+Mail words never leave the host (Sen 12-26 18:3x: "sender and time only, no raven text on a page without a login;
+redaction is not a login"): raven_last is {at, from}; the mailbox line's text is not read into the output.
+
+Redaction (contract "Redaction"): every pane line goes through gitleaks 8.30.1's rules
+(`gitleaks stdin`), each finding's secret replaced by [redacted]. When the pass cannot run, its report is empty or cannot
+be read, or a finding's secret is not on its stated lines, no line is judged: every line is dropped and `redaction_error`
+says why.
 
 Usage: hearth_collect.py [--host NAME] [--no-lanes] [--map SESSION=ID:MAILBOX ...]
+Which gitleaks (Flow 4e34f033): gitleaks_cmd(), shared with tests/test-hearth-feed.sh. mise on PATH, else ~/.local/bin/mise
+(each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on PATH whose `version` prints 8.30.1; else no pass
+runs and `redaction_error` names why (a source build that prints no version is not taken for 8.30.1).
 Seams for the tests (never set in production): HEARTH_TMUX, HEARTH_SYSTEMCTL, HEARTH_GITLEAKS (a command line),
-HEARTH_MAILDIR, HEARTH_CACHE (heavy-run lock dir), HEARTH_PROC.
+HEARTH_MAILDIR, HEARTH_CACHE (heavy-run lock dir), HEARTH_PROC, HEARTH_RAVEN (a command line).
 """
 import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -34,10 +45,13 @@ import pane_plain  # noqa: E402  (the one reader of a capture: a faint suggestio
 ALIASES = {"spire": "sen"}               # session name -> raven agent name, beside the builder's --map
 MAX_LINES = 8
 MAX_LINE = 240
-MAX_RAVEN = 160
 REDACTED = "[redacted]"
 WALL = re.compile(r"usage limit|limit reached|Continuing automatically|429|temporarily limiting|Resend your message",
                   re.I)
+# A wall under the input frame (Claude Code's "⚠ Usage limit reached … Continuing automatically"). With an agent team the
+# teammate list sits below it, so it is never in the last 3 lines (e059705e). Phrases only: the status line's numbers
+# ("8429MiB free") can hold WALL's "429".
+FOOT_WALL = pane_plain.FOOT_WALL   # one definition: the sweep and Hearth read a wall the same way (oracle dt766 r2 #3)
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 CTX = re.compile(r"\bctx (\d{1,3})%")
 MODEL = re.compile(r"\b(Opus|Sonnet|Haiku|Fable|Mythos) (\d+(?:\.\d+)?)\b")
@@ -52,6 +66,37 @@ def run(cmd, timeout=4, data=None):
 
 def tool(env, default):
     return shlex.split(os.environ.get(env, default))
+
+
+GITLEAKS_VERSION = "8.30.1"
+
+
+def gitleaks_cmd(home=None, path=None):
+    """-> (argv, None) for gitleaks 8.30.1, or (None, why). The ONE resolver: the collector and its test both use it.
+    HEARTH_GITLEAKS (a seam), else mise on `path`, else <home>/.local/bin/mise, each as `mise exec gitleaks@8.30.1 --
+    gitleaks`; else a gitleaks on `path` whose `version` prints 8.30.1 (a leading v allowed)."""
+    if os.environ.get("HEARTH_GITLEAKS"):
+        return shlex.split(os.environ["HEARTH_GITLEAKS"]), None
+    home = os.path.expanduser("~") if home is None else home
+    path = os.environ.get("PATH", "") if path is None else path
+    pin = ["exec", f"gitleaks@{GITLEAKS_VERSION}", "--", "gitleaks"]
+    mise = shutil.which("mise", path=path)
+    if mise:
+        return [mise] + pin, None
+    local = os.path.join(home, ".local/bin/mise")
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return [local] + pin, None
+    gl = shutil.which("gitleaks", path=path)
+    if not gl:
+        return None, f"no mise on PATH or at {local}, and no gitleaks on PATH"
+    try:
+        rc, out, _ = run([gl, "version"], timeout=4)
+        said = out.strip().splitlines()[0].strip() if out.strip() else ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"no mise on PATH or at {local}; {gl} version failed ({type(e).__name__})"
+    if rc == 0 and said.lstrip("v") == GITLEAKS_VERSION:
+        return [gl], None
+    return None, f"no mise on PATH or at {local}; {gl} version says '{said[:60]}', not {GITLEAKS_VERSION}"
 
 
 def iso(ts: str):
@@ -89,11 +134,26 @@ def classify(capture: str, plain_lines):
         b = "unknown"
     if b == "busy":
         return "busy"
-    if any(WALL.search(ln) for ln in nonempty[-3:]):
+    if any(WALL.search(ln) for ln in nonempty[-3:]) or wall_under_frame(capture):
         return "walled"
     if b == "idle":
         return "idle"
     return "unknown"
+
+
+def wall_under_frame(capture: str) -> bool:
+    try:
+        raws = capture.split("\n")
+        wholes = [pane_plain.split_line_plain(r) for r in raws]
+        box = pane_plain.box_index(wholes, raws)   # raws too: a sent echo is never the box (dreamteam#502)
+        if box is None:
+            box = pane_plain.hint_box(raws, wholes)
+        if box is None:
+            return False
+        bottom = min((i for i, w in enumerate(wholes) if i > box and pane_plain.RULE.match(w)), default=box)
+        return any(FOOT_WALL.search(w) for w in wholes[bottom + 1:])
+    except Exception:
+        return False
 
 
 def status_bits(plain_lines):
@@ -128,24 +188,33 @@ def redact(texts):
     if not texts:
         return [], 0, None
     clean = [t.replace("\n", " ") for t in texts]
-    cmd = tool("HEARTH_GITLEAKS", os.path.expanduser("~/.local/bin/mise") + " exec gitleaks@8.30.1 -- gitleaks") + [
+    gl, why = gitleaks_cmd()
+    if gl is None:
+        return [None] * len(texts), 0, f"redaction pass failed (no gitleaks {GITLEAKS_VERSION}: {why}); lines dropped"
+    cmd = gl + [
         "stdin", "--no-banner", "--log-level", "error", "--report-format", "json", "--report-path", "/dev/stdout",
         "--exit-code", "0"]
     try:
         rc, out, err = run(cmd, timeout=20, data=("\n".join(clean) + "\n").encode("utf-8", "surrogateescape"))
         if rc != 0:
             raise RuntimeError(f"gitleaks exit {rc}")
-        findings = json.loads(out) if out.strip() else []
+        if not out.strip():     # gitleaks prints "[]" for no findings: no output is a pass that did not report
+            raise ValueError("empty report")
+        findings = json.loads(out)
         if not isinstance(findings, list):
             raise ValueError("report is not a list")
     except Exception as e:
         return [None] * len(texts), 0, f"redaction pass failed ({type(e).__name__}: {str(e)[:120]}); lines dropped"
     n = 0
+    read = list(clean)     # each finding is judged against the lines as read, not as an earlier finding redacted them
     for f in findings:
         secrets = {s for s in (f.get("Secret"), f.get("Match")) if isinstance(s, str) and s}
         start, end = int(f.get("StartLine", 0)), int(f.get("EndLine", f.get("StartLine", 0)))
         if not secrets or start < 1:
             return [None] * len(texts), 0, "redaction report without a line or secret; lines dropped"
+        # gitleaks numbers stdin lines from 1 as joined above; a secret not there cannot be redacted where it is
+        if not any(s in read[i] for i in range(start - 1, min(end, len(read))) for s in secrets):
+            return [None] * len(texts), 0, "redaction finding not on its stated line; lines dropped"
         for i in range(start - 1, min(end, len(clean))):
             for s in sorted(secrets, key=len, reverse=True):
                 if s in clean[i]:
@@ -217,6 +286,62 @@ def pid_in(pid: str, unit: str, cg: str) -> bool:
                for ln in text.splitlines())
 
 
+# Whole-string, ASCII-only shapes (fullmatch: `$` would pass a trailing newline; [0-9]: `\d` is any Unicode digit;
+# 787 r1 L1). A shape is what keeps anything but the four values off a page without a login.
+FLIGHT_ID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")                     # a raven envelope id (a ULID)
+FLIGHT_WHO = re.compile(r"[A-Za-z0-9._-]{1,64}@[A-Za-z0-9._-]{1,64}")   # name@host, as raven flights prints it
+FLIGHT_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})")
+FLIGHT_TIMEOUT_S = 1      # raven flights answers in 0.02-0.05 s (787 r1, serialhub); the feed bounds familiar at 4 s
+
+
+def flight(m):
+    """One raven flights item -> {id, at, from, to}, or None when any of the four is missing or not its shape.
+    Only these four keys ever leave the host: no body, nothing raven may add later."""
+    if not isinstance(m, dict):
+        return None
+    out = {k: m.get(k) for k in ("id", "at", "from", "to")}
+    if not all(isinstance(v, str) for v in out.values()):
+        return None
+    if FLIGHT_ID.fullmatch(out["id"]) and FLIGHT_AT.fullmatch(out["at"]) and FLIGHT_WHO.fullmatch(out["from"]) \
+            and FLIGHT_WHO.fullmatch(out["to"]):
+        return out
+    return None
+
+
+def flights():
+    """The raven mail this host's agents received in the last 60 s (`raven flights --json --since 60s`; raven Flow
+    6bfed096, hearth/1 "messages"): ([{id, at, from, to}], error or None). A raven that answers its own "unknown
+    command" (a bridge older than the verb) is ([], None) (Sen 2026-12-27 03:1x: fail-soft); any other failure is
+    ([], why); a partial answer keeps its messages and says how many mailboxes it could not read. Nothing raven prints
+    raises out of here (787 r1 M1): an odd answer is this host's messages_error, never its whole doc."""
+    default = os.path.expanduser("~/.local/bin/raven")       # ssh's non-login shell may not have ~/.local/bin on PATH
+    cmd = tool("HEARTH_RAVEN", default if os.path.exists(default) else "raven") + ["flights", "--json", "--since", "60s"]
+    try:
+        rc, out, _ = run(cmd, timeout=FLIGHT_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [], f"flights: {type(e).__name__}"
+    try:
+        try:
+            d = json.loads(out)
+        except ValueError:
+            d = None
+        if rc != 0:
+            if isinstance(d, dict) and str(d.get("error", "")).startswith("unknown command"):
+                return [], None
+            return [], f"flights: exit {rc}"
+        if not isinstance(d, dict) or d.get("ok") is not True or not isinstance(d.get("messages"), list):
+            return [], "flights: unreadable answer"
+        msgs = [f for f in (flight(m) for m in d["messages"]) if f]
+        if d.get("partial"):
+            u = d.get("unreadable")
+            if not isinstance(u, list):
+                return msgs, "flights: partial (some mailboxes unreadable)"
+            return msgs, f"flights: partial ({len(u)} mailbox{'' if len(u) == 1 else 'es'} unreadable)"
+        return msgs, None
+    except Exception as e:     # RecursionError from a parse past its depth, and anything else odd output can raise
+        return [], f"flights: {type(e).__name__}"
+
+
 def collect(host: str, want_lanes: bool, names=None) -> dict:
     names = names or {}
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -241,9 +366,7 @@ def collect(host: str, want_lanes: bool, names=None) -> dict:
                     texts.append(ln)
             mail = last_mail(mailbox)
             if mail:
-                lane["raven_last"] = {"at": mail["at"], "from": mail["from"], "text": None}
-                where.append((len(lanes), "raven"))
-                texts.append(mail["text"])
+                lane["raven_last"] = {"at": mail["at"], "from": mail["from"]}     # never its words (Sen 12-26)
             lanes.append(lane)
     judged, n, rerr = redact(texts)
     counts = [0] * len(lanes)
@@ -252,17 +375,16 @@ def collect(host: str, want_lanes: bool, names=None) -> dict:
             continue
         hits = out.count(REDACTED) - orig.count(REDACTED)
         counts[i] += max(0, hits)
-        if kind == "line":
-            lanes[i]["lines"].append(out)
-        else:
-            lanes[i]["raven_last"]["text"] = out[:MAX_RAVEN]
+        lanes[i]["lines"].append(out)
     for i, lane in enumerate(lanes):
         lane["redactions"] = counts[i]
-        if lane["raven_last"] and lane["raven_last"]["text"] is None:
-            lane["raven_last"] = None
     units, gerr = gate_units()
-    return {"host": host, "sampled_at": now, "lanes": lanes, "gate": units,
-            "errors": [e for e in (rerr, gerr) if e], "redactions": n}
+    msgs, merr = flights() if want_lanes else ([], None)     # a gate-only host runs no lanes and no user bridge
+    doc = {"host": host, "sampled_at": now, "lanes": lanes, "gate": units,
+           "errors": [e for e in (rerr, gerr) if e], "redactions": n, "messages": msgs}
+    if merr:
+        doc["messages_error"] = merr     # its own key: "errors" is copied onto every lane, and this is no lane's fault
+    return doc
 
 
 def main(argv) -> int:
