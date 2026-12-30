@@ -716,6 +716,23 @@ def parse(target: str) -> tuple[str, str, int]:
     return m.group(1), m.group(2), int(m.group(3))
 
 
+def require_github_name(target: str) -> None:
+    """Refuse any spelling of the repository other than GitHub's own (Flow 724b3feb, friction 3de554d).
+
+    GitHub answers a transferred or renamed repository's old name, and a name in another case, with a redirect, so a
+    post lands on the right PR; but the signed text carries the name as typed, and scripts/pr-merge.sh verifies the
+    name GitHub gives. A stamp for jphein/palace-daemon#493 posted to techempower-org/palace-daemon#493 and did not
+    verify there. Read before anything is signed: an unreadable name is a tool failure, and nothing is posted."""
+    owner, repo, n = parse(target)
+    got = gh(f"repos/{owner}/{repo}")
+    full = got.get("full_name") if isinstance(got, dict) else None
+    if not isinstance(full, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}", full):
+        raise ToolFailed(f"repos/{owner}/{repo}: no full_name in GitHub's answer; nothing signed")
+    if full != f"{owner}/{repo}":
+        raise Refused(f"{owner}/{repo} is not GitHub's name for that repository: use {full}#{n} "
+                      f"(the signature covers the name, and pr-merge.sh verifies GitHub's)")
+
+
 def main(argv: list[str]) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="lead-stamp", description=__doc__.split("\n\n")[0])
@@ -743,6 +760,7 @@ def main(argv: list[str]) -> int:
             print("lead-stamp: usage: lead-stamp <owner/repo#N> [--sen-stamp] --mail <lane@host> | "
                   "--ruling <id> --text-file <f>  [--dry-run]", file=sys.stderr)
             return 22
+        require_github_name(a.target)
         if a.ruling or a.text_file:
             if not (a.ruling and a.text_file) or a.sen_stamp or a.mail:
                 print("lead-stamp: --ruling and --text-file go together, without --sen-stamp or --mail "
