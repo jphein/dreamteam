@@ -7,7 +7,7 @@ a caller sees who runs the gate alone, did not.
 **What changed.** On a head with no check runs `pr-gate.sh` now asks whether that head's tree holds `.github/workflows`:
 - none: the line ends with the command for this very PR, ready to paste: the sibling `pr-merge.sh` (its path quoted, and
   written from `~` when it is under the home directory: the line may be pasted into a public PR),
-  `--gated-sha <full head sha>`, the `--gate-rc 0 --suite` flags a PR on sensitive paths needs, then the repo and the PR;
+  `--gated-sha <full head sha>`, the `--gate-rc 0 --suite` flags `pr-merge.sh` always asks for (since #815), then the repo and the PR;
 - there are workflows: it says so and names no way through, because the checks may still be on their way;
 - it cannot tell: it says that, and names no way through.
 

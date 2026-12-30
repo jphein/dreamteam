@@ -50,7 +50,7 @@ line=$(grep '^NO CHECKS on abc1234d ' <<<"$out")
 [ "$(grep -c . <<<"$out")" = 1 ] && [ -n "$line" ] && ok "the verdict is one line and still starts with NO CHECKS and the short sha" || bad "line [$out]"
 grep -qE -- "pr-merge\.sh --gated-sha $HEAD .*o/r 7( |$)" <<<"$line" && ok "it names pr-merge.sh --gated-sha with the full head sha, the repo and the PR" || bad "no way through named [$line]"
 grep -qF "after a local gate" <<<"$line" && ok "it says the command comes after a local gate" || bad "no local gate named [$line]"
-grep -qE -- '--gate-rc 0 --suite "[^"]+" o/r 7( |$)' <<<"$line" && ok "the flags a PR on sensitive paths needs stand before the repo and the PR" || bad "no suite flags [$line]"
+grep -qE -- '--gate-rc 0 --suite "[^"]+" o/r 7( |$)' <<<"$line" && ok "the flags pr-merge.sh always asks for stand before the repo and the PR" || bad "no suite flags [$line]"
 [ -n "$out" ] && [ "$err" = "$out" ] && ok "stderr carries the same line, so a piped run shows it" || bad "stderr [$err]"
 
 # the printed command is one pr-merge.sh accepts, word for word: the shell runs the text itself, with --dry-run put in and
