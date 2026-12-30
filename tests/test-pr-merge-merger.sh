@@ -10,6 +10,8 @@ M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 CONF="$(cd "$(dirname "$0")/.." && pwd)/scripts/mergers.conf"
 t=$(mktemp -d "${TMPDIR:-/tmp}/prmm.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+LIM=${PR_MERGE_TEST_LIMIT:-60}   # a call that never returns is ended, and the suite with it (tests/test-pr-merge-bounded.sh)
+spun(){ case $rc in 124|137) echo "FAIL: pr-merge.sh was still running after ${LIM}s: ended, the suite stops here"; exit 1 ;; esac; }
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 cat > "$t/gh" <<'FAKE'
 #!/usr/bin/env bash
@@ -32,9 +34,9 @@ export T="$t" DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_G
 # FULL (when set) the base repo's full name the fake PR read answers (FULL_SET=1 marks it set, empty included)
 run(){ : > "$t/calls"; local who=$1; shift; local fs=0; [ -n "${FULL+x}" ] && fs=1
   if [ "$who" = - ]; then
-    out=$(env -u AGENT_MAIL_FROM DREAMTEAM_MERGERS="${MAPF-$t/map}" DREAMTEAM_MERGERS_TEST=1 FULL_SET=$fs FULL="${FULL-}" bash "$M" "$@" 2>&1); rc=$?
+    out=$(env -u AGENT_MAIL_FROM DREAMTEAM_MERGERS="${MAPF-$t/map}" DREAMTEAM_MERGERS_TEST=1 FULL_SET=$fs FULL="${FULL-}" timeout -k 5 "$LIM" bash "$M" "$@" 2>&1); rc=$?; spun
   else
-    out=$(env AGENT_MAIL_FROM="$who" DREAMTEAM_MERGERS="${MAPF-$t/map}" DREAMTEAM_MERGERS_TEST=1 FULL_SET=$fs FULL="${FULL-}" bash "$M" "$@" 2>&1); rc=$?
+    out=$(env AGENT_MAIL_FROM="$who" DREAMTEAM_MERGERS="${MAPF-$t/map}" DREAMTEAM_MERGERS_TEST=1 FULL_SET=$fs FULL="${FULL-}" timeout -k 5 "$LIM" bash "$M" "$@" 2>&1); rc=$?; spun
   fi; }
 called(){ [ -s "$t/calls" ]; }
 
@@ -80,7 +82,7 @@ MAPF="$t/map4" run teamclaude o/r 7
 { [ "$rc" = 3 ] && ! called; } && ok "a map of comments and blank lines only: exit 3" || bad "comment-only map [$rc $out]"
 # DREAMTEAM_MERGERS outside a test (no DREAMTEAM_MERGERS_TEST=1): refused, never followed and never silently ignored
 printf 'o/r other-lane\n' > "$t/map5"
-: > "$t/calls"; out=$(env -u DREAMTEAM_MERGERS_TEST AGENT_MAIL_FROM=other-lane DREAMTEAM_MERGERS="$t/map5" bash "$M" o/r 7 2>&1); rc=$?
+: > "$t/calls"; out=$(env -u DREAMTEAM_MERGERS_TEST AGENT_MAIL_FROM=other-lane DREAMTEAM_MERGERS="$t/map5" timeout -k 5 "$LIM" bash "$M" o/r 7 2>&1); rc=$?; spun
 { [ "$rc" = 3 ] && ! called && grep -q 'DREAMTEAM_MERGERS' <<<"$out"; } \
   && ok "DREAMTEAM_MERGERS without the test switch: exit 3, no API call" || bad "override outside a test [$rc $out]"
 
@@ -120,7 +122,7 @@ done
 
 # a call through a symlink still finds the map beside the real file (Oracle N3)
 mkdir "$t/link"; ln -s "$M" "$t/link/pr-merge.sh"
-: > "$t/calls"; out=$(env -u DREAMTEAM_MERGERS -u DREAMTEAM_MERGERS_TEST AGENT_MAIL_FROM=other-lane bash "$t/link/pr-merge.sh" jphein/dreamteam 7 2>&1); rc=$?
+: > "$t/calls"; out=$(env -u DREAMTEAM_MERGERS -u DREAMTEAM_MERGERS_TEST AGENT_MAIL_FROM=other-lane timeout -k 5 "$LIM" bash "$t/link/pr-merge.sh" jphein/dreamteam 7 2>&1); rc=$?; spun
 { [ "$rc" = 7 ] && ! called; } && ok "through a symlink: the shipped map beside the real file is read (exit 7, not 3)" || bad "symlink [$rc $out]"
 
 # the shipped map: the canonical names, the old names that redirect, and the lead's 2026-12-30 placements
@@ -136,7 +138,7 @@ n=$(grep -cvE '^[[:space:]]*(#|$)' "$CONF"); [ "$n" -ge 40 ] && ok "scripts/merg
 bad_lines=$(grep -vE '^[[:space:]]*(#|$)' "$CONF" | grep -vE '^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+[[:space:]]+[a-z0-9][a-z0-9-]*[[:space:]]*$')
 [ -z "$bad_lines" ] && ok "every line of scripts/mergers.conf is '<owner/repo> <lane>'" || bad "malformed map lines: $bad_lines"
 # without DREAMTEAM_MERGERS the script reads the shipped map beside it
-: > "$t/calls"; out=$(env -u DREAMTEAM_MERGERS -u DREAMTEAM_MERGERS_TEST AGENT_MAIL_FROM=other-lane bash "$M" jphein/dreamteam 7 2>&1); rc=$?
+: > "$t/calls"; out=$(env -u DREAMTEAM_MERGERS -u DREAMTEAM_MERGERS_TEST AGENT_MAIL_FROM=other-lane timeout -k 5 "$LIM" bash "$M" jphein/dreamteam 7 2>&1); rc=$?; spun
 { [ "$rc" = 7 ] && ! called; } && ok "the default map is scripts/mergers.conf" || bad "default map [$rc $out]"
 
 echo "pr-merge-merger: $fails failed"
