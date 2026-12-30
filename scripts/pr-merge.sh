@@ -200,18 +200,36 @@ fi
 # are outside it.
 SENSITIVE_RE='(^|/)systemd/|\.(service|timer|socket|mount|path)$|(^|/)(hooks?)/|(^|/)scripts/vault|(^|/)vault[^/]*\.(sh|py)$|(^|/)\.github/(workflows|actions)/|(^|/)\.env($|\.)|(^|/)Caddyfile|(^|/)docker-compose[^/]*\.ya?ml$|\.tf$|(^|/)sudoers|(^|/)settings(\.local)?\.json$|(^|/)scripts/host/|(^|/)(secret|credential)[^/]*$'
 SENSITIVE_RE="$SENSITIVE_RE|(^|/)scripts/(pr-merge|pr-gate|cascade)\.sh\$|(^|/)tests/test-pr-merge-stamp\.sh\$|(^|/)scripts/lead-stamp\.allowed_signers\$"   # the enforcement scripts protect themselves (xreview #457 r2)
+# Repo-scoped paths (Flow 6ea8e0bf, Sen 2026-12-19 20:2x option B, 20:3x go/ only). In jphein/lexicon.realm.watch every
+# change under go/ is a schema/validator path: the validator and the schema, and the catalog loaders the validator
+# depends on (a file-name filter would miss those and any renamed file). Every merge through this script needs a stamp
+# anyway (Flow 696adf23, above); what this entry adds is that such a PR is named for what it is: its go/ paths are listed
+# in the refusal and counted on the stamp line, so the stamp is asked for a schema change, not for a plain one. No
+# catalog/ path is one: catalog data stays on its own gate by Sen's ruling (a stack or owner change, which is catalog
+# data, is the lane's own ask to Sen). Scoped to that repo only, its name compared case-folded (GitHub names are
+# case-insensitive): a bare go/ here would hit every repo.
+LEXICON_RE='^go/'
+if [ "${repo,,}" = jphein/lexicon.realm.watch ]; then SENSITIVE_RE="$SENSITIVE_RE|$LEXICON_RE"; fi
 # the file list: up to 300 changed files it is the diff of THAT head against the base (compare by sha: a push-and-restore between the
 # metadata read and this read cannot show another revision; the compare endpoint lists at most 300 files). Above 300 the PR files endpoint
 # is the only complete list (3000 cap), and the head is re-read afterwards and must not have moved. Over 3000, or any unreadable answer,
 # refuses (xreview #457 r1-r3).
+read_nchanged() {
 nchanged=$("$GH" api "repos/$repo/pulls/$pr" --jq '.changed_files' 2>/dev/null) \
   || { echo "NOT MERGED: cannot read changed_files of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is not a number (fails closed)" >&2; exit 3 ;; esac
 [ "$nchanged" -le 3000 ] || { echo "NOT MERGED: $repo#$pr changes $nchanged files, over the 3000 the API lists: the stamp gate cannot see them all" >&2; exit 3; }
+}
 # why gh refused, for the refusal line: its first stderr line, control characters turned to spaces, at most 200 chars (friction
 # L844, Flow c55f3ece: a rate limit, a 404 and a bad token all read "cannot read the file list"). Still fail closed.
 lerr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the file list read (fails closed)" >&2; exit 3; }
+# every exit from here to its removal below removes it too: the refresh added exits in this window and each one left a
+# pr-merge.XXXXXX behind (cb11, 2026-12-29). The trap ends where the file does.
+trap 'rm -f -- "$lerr_f"' EXIT
 lerr() { local w; w=$(head -n 1 "$lerr_f" 2>/dev/null | tr -c '[:print:]' ' ' | cut -c1-200 | sed 's/ *$//'); rm -f "$lerr_f"; [ -n "${w// /}" ] && printf ': %s' "$w"; return 0; }
+# read_files: sets $files, or returns 1 when the compare (up to 300 files) is not a file array of exactly $nchanged
+# named files; the caller decides. Over 300 it refuses by itself, as before.
+read_files() {
 if [ "$nchanged" -le 300 ]; then
   # ONE request, validated and read by one jq program (xreview #585 r1+r2). The compare endpoint lists the whole
   # diff (at most 300 files) on its first page; --paginate pages the COMMITS, and a later page carries no .files
@@ -220,14 +238,47 @@ if [ "$nchanged" -le 300 ]; then
   # non-empty string filename (and previous_filename, when present, a non-empty string); any other shape is a jq
   # error and refuses. A probe and a second read would be two answers: the one validated must be the one used.
   files=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq "if (.files|type) == \"array\" and (.files|length) == $nchanged and all(.files[]; type == \"object\" and (.filename|type) == \"string\" and (.filename|length) > 0 and ((has(\"previous_filename\") | not) or ((.previous_filename|type) == \"string\" and (.previous_filename|length) > 0))) then (.files[] | .filename, (.previous_filename // empty)) else error(\"the compare is not a file array of $nchanged named files\") end" 2>"$lerr_f") \
-    || { echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)$(lerr)" >&2; exit 3; }
+    || return 1
 else
   files=$("$GH" api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>"$lerr_f") \
     || { echo "NOT MERGED: cannot read the file list of $repo#$pr (the stamp gate fails closed)$(lerr)" >&2; exit 3; }
   head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
   [ "$head2" = "$headsha" ] || { rm -f "$lerr_f"; echo "NOT MERGED: the head of $repo#$pr moved while its file list was read (fails closed)" >&2; exit 3; }
 fi
-rm -f "$lerr_f"; unset -f lerr
+}
+# A STALE COUNT (friction line 1288, car-coop#28 2026-12-26): a PR stacked on another keeps the changed_files of its old
+# base after that one merges (68 there, while the compare by sha listed 29), so a stamped PR was refused. When the
+# validated read fails, the compare's own count is asked for; only a readable count that differs from changed_files
+# leads to ONE refresh: a PATCH of the PR's base to the base it already has, which makes GitHub count again (measured on
+# #28). Then the head must not have moved, changed_files is read again and the same validated read runs once more; any
+# failure there refuses as before. The count probe only decides whether to refresh: the list judged is still the one
+# the validating read returned. A dry run writes nothing: it refuses and names the refresh command.
+# The PATCH is a write made BEFORE the stamp check below (Oracle N2, dreamteam#810): an unstamped stale PR is refreshed
+# and then refused. It is a pull_request "edited" event: it can start workflows on edited, notify, or dismiss approvals
+# where a repo dismisses on edit; the stamp gate reads no reviews, so it is not weakened. The base is read again just
+# before it and a PR retargeted since the first read is refused, never PATCHed back (Oracle N1).
+read_nchanged
+if ! read_files; then
+  cmp_n=$("$GH" api "repos/$repo/compare/$base...$headsha" --jq '.files | if type == "array" then length else error("no file array") end' 2>/dev/null) || cmp_n=""
+  if ! [[ "$cmp_n" =~ ^[0-9]+$ ]] || [ "$cmp_n" = "$nchanged" ]; then
+    echo "NOT MERGED: cannot read a complete file list of $repo#$pr at ${headsha:0:8} (expected $nchanged named files; the stamp gate fails closed)$(lerr)" >&2; exit 3
+  fi
+  refresh="gh api -X PATCH repos/$repo/pulls/$pr -f base=$base"
+  if [ "$DRY" -eq 1 ]; then
+    echo "NOT MERGED: $repo#$pr says $nchanged changed files, the compare of ${headsha:0:8} lists $cmp_n: GitHub's count looks stale (a stacked PR whose base merged). A real run refreshes it once; by hand: $refresh" >&2; exit 3
+  fi
+  # Oracle N1 (dreamteam#810): $base was read at the top; a PR retargeted since then must not be PATCHed back to it.
+  base2=$("$GH" api "repos/$repo/pulls/$pr" --jq .base.ref 2>/dev/null) || base2=""
+  [ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted ($base -> ${base2:-unreadable}) since it was read; not refreshing it back (fails closed)" >&2; exit 3; }
+  echo "file count: $repo#$pr says $nchanged changed files, the compare of ${headsha:0:8} lists $cmp_n; refreshing the PR (PATCH base=$base, the base it has) and reading again"
+  now=$("$GH" api -X PATCH "repos/$repo/pulls/$pr" -f "base=$base" --jq '.base.ref' 2>/dev/null) || now=""
+  [ "$now" = "$base" ] || { echo "NOT MERGED: could not refresh $repo#$pr ($refresh); the stamp gate fails closed" >&2; exit 3; }
+  head2=$("$GH" api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || head2=""
+  [ "$head2" = "$headsha" ] || { echo "NOT MERGED: the head of $repo#$pr moved across the refresh (fails closed)" >&2; exit 3; }
+  read_nchanged
+  read_files || { echo "NOT MERGED: still not a complete file list of $repo#$pr at ${headsha:0:8} after a refresh (changed_files now $nchanged; the stamp gate fails closed)$(lerr)" >&2; exit 3; }
+fi
+rm -f "$lerr_f"; unset -f lerr; trap - EXIT
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 # --suite none (Flow fb20a266): only a docs-only PR with no executable file has no suite to run. By name: Markdown,
 # reStructuredText or AsciiDoc anywhere, plain text and pictures under docs/. Not .txt elsewhere (requirements.txt), not
@@ -318,7 +369,7 @@ stamp_at_head \
   || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 if [ "$stamped" != 1 ]; then
   if [ -n "$hits" ]; then
-    echo "NOT MERGED: $repo#$pr touches infra, security, vault or CI paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
+    echo "NOT MERGED: $repo#$pr touches infra, security, vault, CI or schema/validator paths and has no Sen stamp at its head ${headsha:0:8}:" >&2
     printf '%s\n' "$hits" | head -8 | sed 's/^/  /' >&2
   else
     echo "NOT MERGED: $repo#$pr has no Sen stamp at its head ${headsha:0:8}: every merge through this script needs one, --gated-sha included (Flow 696adf23)" >&2

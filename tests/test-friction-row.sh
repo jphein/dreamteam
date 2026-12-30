@@ -1035,5 +1035,37 @@ base; rm -f "$T/fx/message"; run --lane-names-ok "the ledger names lanes by desi
 LONGO="$(printf 'a%.0s' {1..190})/quillhost"
 sbase; run --shipped "it blocked a read" "$LONGO@deadbeef1"; rc=$?
 { [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ! grep -qi quillhost "$T/err"; } && ok "19 a --shipped fix naming a deny-listed name past column 200: refused (22)" || bad "19 shipped long: rc=$rc puts=$(puts)"
+# 20. --dated --reason: a re-date carries its reason on the row, '; due: <date> <owner> (<reason>)' (friction row 2026-12-25 09:48)
+RDONE='| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-31 lane-a (waits on a host that sleeps) |'
+sbase; run --dated "it blocked a read" 2026-12-31 lane-a --reason 'waits on a host that sleeps'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = "$RDONE" ] && [ "$(puts)" = 1 ] && ok "--dated --reason: the due mark carries '(<reason>)'" || bad "dated reason: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+sbase; run --reason 'trimmed reason  ' --dated "it blocked a read" 2026-12-31 lane-a; rc=$?
+[ "$rc" = 0 ] && grep -qF 'open; due: 2026-12-31 lane-a (trimmed reason) |' "$T/fx/file" && ok "--reason before --dated works too, and is trimmed" || bad "reason first: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --dated "it blocked a read" 2026-12-31 lane-b --reason 'moved: the fix waits on review'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-31 lane-b (moved: the fix waits on review) |' ] && ok "a re-date with a reason REPLACES the plain mark (one due mark)" || bad "redate reason: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'first'; run --dated "it blocked a read" 2027-01-04 lane-a --reason 'second'; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2027-01-04 lane-a (second) |' ] && ok "a reasoned mark re-dated with a new reason: replaced, the old reason gone" || bad "redate reasoned: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'why'; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'why'; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 1 ] && [ "$(grep -c 'due: 2026-12-20 lane-a (why)' "$T/fx/file")" = 1 ] && ok "the same date, owner and reason twice: refused (4)" || bad "double reason: rc=$rc puts=$(puts)"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'why'; run --shipped "it blocked a read" abc1234; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; due: 2026-12-20 lane-a (why); fixed: abc1234 2026-12-01 |' ] && ok "a reasoned due mark, then shipped: both kept" || bad "reason then ship: rc=$rc row=[$(sed -n 6p "$T/fx/file")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'why'; run --closed "other tool" 'gone'; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=3 dated=1 closed=1" ] && ok "--count counts a reasoned due mark as dated" || bad "count reason: out=[$(cat "$T/out")]"
+sbase; run --dated "it blocked a read" 2026-12-20 lane-x --reason 'a reason'; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c .lanes "$T/out" 2>/dev/null)" = '{"fleet":1,"lane-x":1}' ] && ok "--by-lane reads the owner of a reasoned due mark" || bad "by-lane reason: rc=$rc out=[$(cat "$T/out")]"
+for rs in '' '   ' 'a | b' $'two\nlines' 'x; fixed: abc1234 2026-12-01' 'has (paren' 'has) paren' "$(printf 'r%.0s' $(seq 201))" 'on 10.1.2.3' 'mail a@b.example'; do
+  sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason "$rs"; rc=$?
+  [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] || { bad "dated reason [${rs:0:30}]: rc=$rc err=[$(cat "$T/err")]"; continue; }
+done; ok "a --reason that is empty, blank, holds '|', a line break, a ';', a '(' or ')', is over 200 characters, or holds a private address or an e-mail: 22, no call"
+# the reason is free text in a public ledger: it goes through scrub-check (main's Flow 96f3a497 rule for a --closed reason);
+# the owner stays unscanned (a lane name by design), so only the reason is scanned
+sbase; run --dated "it blocked a read" 2026-12-20 lane-a --reason 'waits on the quillhost box'; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && grep -q 'deny-list#4' "$T/err" && ! grep -qi quillhost "$T/err"; } \
+  && ok "20 a --reason naming a deny-listed name: refused (22), nothing written, the value never echoed" || bad "20 reason deny: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+sbase; run --dated "it blocked a read" 2026-12-20 quillhost --reason 'waits on review'; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -qF 'due: 2026-12-20 quillhost (waits on review) |' "$T/fx/file"; } \
+  && ok "20 control: a lane-named owner with a clean reason is written (only the reason is scanned)" || bad "20 owner+reason: rc=$rc err=[$(cat "$T/err")]"
+sbase; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --dated "it blocked a read" 2026-12-20 lane-a --reason 'waits on review'; rc=$?
+{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ]; } && ok "20 a --dated --reason with a failing scanner: 3, nothing written (the commit-message scan also fails here, so the deny row above is what proves the reason itself is scanned)" || bad "20 reason scanner fail: rc=$rc puts=$(puts)"
+sbase; run --closed "it blocked a read" 'x' --reason 'y'; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--reason without --dated: 22, no call" || bad "reason closed: rc=$rc"
 
 echo "friction-row: $pass passed, $fail failed"; [ "$fail" = 0 ]

@@ -10,6 +10,7 @@
 # tmux is a stub on PATH that logs argv; one section runs a real tmux server on a private socket when tmux exists.
 # Every value here is an obviously fake string.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB=${LANE_LAUNCH_LIB:-$ROOT/scripts/lib/lane-launch-lib.sh}
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-lsk.XXXXXX") || exit 1

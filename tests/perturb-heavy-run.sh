@@ -76,7 +76,7 @@ mutant "no-holder note vague"      'an older heavy-run, or a raw flock on the lo
 mutant "usage accepts no command"  '[ $# -ge 1 ] || usage'                        ':'
 mutant "default path elsewhere"    'LOCK=${HEAVY_RUN_LOCK:-$HOME/.cache/heavy-job.lock}' 'LOCK=${HEAVY_RUN_LOCK:-$HOME/heavy-job.lock}'
 mutant "no queue: any run tries"   'if [ "$n" = 0 ]; then   # first in line'      'if true; then   # first in line'
-mutant "newest first"              'if [[ "$b" < "$ME" ]]; then older+=(1)'        'if [[ "$b" > "$ME" ]]; then older+=(1)'
+mutant "newest first"              'if [[ "$b" < "$ME" ]] || {'        'if [[ "$b" > "$ME" ]] || {'
 mutant "pid alone (reuse)"         '[ "$2" = 0 ] || [ "$s" = "$2" ]; }'            'true; }'
 mutant "dead tickets block"        'if alive "$p" "$st"; then
       tk+=' 'if true; then
@@ -114,9 +114,11 @@ mutant "stop is not 124"           'run it again with --detach LOG" >&2; exit 12
 mutant "status lost under cap"     '-- "$@"; r=$?
   case $r in'                                                                       '-- "$@"; r=0
   case $r in'
-mutant "probe capped"              'if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n'
+mutant "probe capped"              'if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n'
+mutant "queue capped"              'if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$PROBE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n'   # friction 214a367
+mutant "next capped"               'if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n' 'if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n'
 mutant "this host recapped"        'att=""; ! islocal "$pick" || att=" --attached"' 'att=""'
-mutant "detach status line lost"   'bash "$@"; echo "heavy-run: exit $? at'       'bash "$@"; echo "heavy-run: ran at'
+mutant "detach status line lost"   'echo "heavy-run: exit $r at'                  'echo "heavy-run: ran at'
 mutant "detach env leaks"          'envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do' 'envs=(); for v in $(compgen -e); do'
 mutant "detach keeps ~/.claude"    'case $e in "$HOME/.claude"|"$HOME/.claude/"*) ;; *)' 'case $e in *)'
 mutant "detach keeps ~/.claude itself" 'case $e in "$HOME/.claude"|"$HOME/.claude/"*) ;;' 'case $e in "$HOME/.claude/"*) ;;'
@@ -139,10 +141,10 @@ mutant "small: default heavy path" 'then LOCK=${HEAVY_RUN_SMALL_LOCK:-$HOME/.cac
 mutant "small: gate refusal gone"  '[ "$(ident "$g")" != "$SHORT" ] ||'           'true ||'
 mutant "small: gate name not short" '[ "$(ident "$g")" != "$SHORT" ]'             '[ "$g" != "$SHORT" ]'
 mutant "small: no name, no refusal" '[ -n "$MYID" ] || { echo'                     'true || { echo'
-mutant "small: --host allowed"     '[ -z "$HOST" ] || { echo "heavy-run: --$CLASS runs on this host' 'true || { echo "heavy-run: --$CLASS runs on this host'
+mutant "small: --host allowed"     '[ -z "$HOST" ] || [ "$NEXTSET" = 1 ] || { echo "heavy-run: --$CLASS runs on this host' 'true || { echo "heavy-run: --$CLASS runs on this host'
 mutant "small: unit or cap drops it" '[ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")' ':'
 mutant "small: probe line"         'echo "heavy-run: free (class $CLASS)$MEMW"' 'echo "heavy-run: free$MEMW"'
-mutant "class: holder word wrong"  'class=$CLASS $tok submitted='                  'class=heavy $tok submitted='
+mutant "class: holder word wrong"  'class=$CLASS${SHW} $tok submitted='           'class=heavy${SHW} $tok submitted='
 mutant "class: pick word wrong"    '"$SHORT" 64)), class $CLASS" >&2'             '"$SHORT" 64)), class heavy" >&2'
 mutant "class: unit word wrong"    'heavy-run "$unit.service" "$CLASS"'            'heavy-run "$unit.service" heavy'
 mutant "class: host pick unnamed"  '($said), class $CLASS"'                        '($said)"'
@@ -202,7 +204,7 @@ mutant "record: holder unnamed"     'h_in=$(holder_who); }' 'h_in=-; }'
 mutant "record: wait not counted"   't_run=$SECONDS; w_in=$((t_run - t_in))' 't_run=$SECONDS; w_in=0'
 mutant "record: follows a symlink"  'if [ -L "$JOBLOG" ] || { [ -e "$JOBLOG" ]' 'if false || { [ -e "$JOBLOG" ]'
 mutant "record: cmd after ionice"   'jobrec "$r" "$w_in" $((SECONDS - t_run)) "${CMD_IN[@]}"' 'jobrec "$r" "$w_in" $((SECONDS - t_run)) "$@"'
-mutant "record: raw who"            'who=$(clean "$WHO" 64) class=$CLASS queue=' 'who=$WHO class=$CLASS queue='
+mutant "record: raw who"            'who=$(clean "$WHO" 64) class=$CLASS${SHW} queue=' 'who=$WHO class=$CLASS${SHW} queue='
 mutant "record: write failure kills" '2>/dev/null || echo "heavy-run: cannot write $(clean "$JOBLOG" 160); job not recorded" >&2' '2>/dev/null || exit 70'
 mutant "record: none on a memory give-up" '(now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' '(now $(memavail) MB); CMD not run" >&2; exit 75; }'
 mutant "record: slot 1 holder only" '  local k h p w' '  local k h p w SLOTS=1'   # the loop line has 6 sites: shadow SLOTS inside holder_who

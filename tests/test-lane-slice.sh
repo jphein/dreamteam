@@ -11,6 +11,7 @@
 # DID. Nothing here touches a real unit, cgroup or session. The one real thing is the probe: it reads and
 # writes a 1 MiB file in the test's temp dir.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LS="$ROOT/scripts/lane-slice.sh"; HC="$ROOT/scripts/host-io-check.sh"
 PASS=0; FAIL=0
