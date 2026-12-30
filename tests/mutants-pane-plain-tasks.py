@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation table for pane_plain.py --tasks (perturb-pane-plain-tasks.sh, by hand).
+"""Mutation table for pane_plain.py: --tasks (T) and when a box is empty (E) (perturb-pane-plain-tasks.sh, by hand).
 usage: mutants-pane-plain-tasks.py list | apply IDX SRC DST   (exit 3 when the old text is not found exactly once)"""
 import sys
 
@@ -12,6 +12,15 @@ M = [
     ("T6-mode-not-wired", '        elif mode == "--tasks":\n            state = tasks(data)', '        elif mode == "--tasks":\n            pass'),
     ("T7-typed-box-text-counts", "    for w in wholes[bottom + 1:]:", "    for w in wholes[box:]:"),
     ("T8-mode-rejected", '"--busy", "--tasks"):\n        print(', '"--busy"):\n        print('),
+    ("E1-only-the-prompt-line-read", "        if not typed and not ghost:\n            typed, ghost, written = rest_of_box", "        if False:\n            typed, ghost, written = rest_of_box"),
+    ("E2-another-prompt-below-ignored", '"none" if foreign_below(wholes, box) else "empty"', '"empty"'),
+    ("E3-lines-above-the-prompt-line-skipped", "    for i in range(top + 1, bottom):\n        if i == box:", "    for i in range(box, bottom):\n        if i == box:"),
+    ("E4-prompt-looking-line-not-written", "        written = written or bool(normal)\n", "        written = written or bool(normal and not is_prompt(wholes[i]))\n"),
+    ("E5-faint-rest-lost", "        if faint:\n            dim.append(faint)\n", ""),
+    ("E6-one-space-is-a-footer", 'not w.startswith("  ")', 'not w.startswith(" ")'),
+    ("E7-blank-line-is-foreign", 'any(w.strip() and not w.startswith("  ")', 'any(not w.startswith("  ")'),
+    ("E8-foreign-hides-typed-text", '"typed" if written else "ghost" if ghost else "none" if foreign_below(wholes, box) else', '"none" if foreign_below(wholes, box) else "typed" if written else "ghost" if ghost else'),
+    ("E9-nbsp-is-text", "(part.strip(PAD) for part in split_line(raws[i]))", '(part.strip(" ") for part in split_line(raws[i]))'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":
