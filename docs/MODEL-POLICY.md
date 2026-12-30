@@ -57,16 +57,17 @@ subagent needs `MODEL-REASON:` as the prompt's first line (hook `~/.claude/hooks
 A lane gives a task in this table to our own GPUs first, through its forge alias. It uses a paid model (a Claude seat,
 Haiku included, or a paid API) only when the local answer fails that task's check, and says so where it reports the
 work: `local failed: <check>`. A paid call through the gateway carries the same record as a request tag,
-`local-failed:<check>` (`metadata.tags` in the body). "It is quicker" is not a reason. The tables above still decide
-which paid model does the rest.
+`local-failed:<check>` (`metadata.tags` in the body). `<check>` is the short name in the table's last column. No caller
+sends the tag yet (2026-12-29); the first is expected to be `scripts/local-jobs.sh`, through `scripts/local-model.sh`.
+"It is quicker" is not a reason. The tables above still decide which paid model does the rest.
 
 | task | forge alias | local model | the check that allows paid |
 |---|---|---|---|
-| mail sorting, star routing | `mail-sort`, `star-route` | katana-qwen35-9b, then B60 | the label is not in the allowed set |
-| brief and digest summaries; log and transcript digests | `brief-summary` | katana-qwen35-9b, then B60 | a line it cites is not in the source |
-| dream judging | `dream-judge` | B60 | the verdict does not parse to the rubric's fields |
-| ask and card wording; commit-message and changelog drafts | `ask-wording` | B60 | the ask gateway refuses it, or the caller's format check fails |
-| first-pass code-review lens | `code-review-lens` | B60 | the answer is neither a finding with a file:line in the diff nor an explicit "no findings" |
+| mail sorting, star routing | `mail-sort`, `star-route` | katana-qwen35-9b, then B60 | `label`: the label is not in the allowed set |
+| brief and digest summaries; log and transcript digests | `brief-summary` | katana-qwen35-9b, then B60 | `source-line`: a line it cites is not in the source |
+| dream judging | `dream-judge` | B60 | `rubric`: the verdict does not parse to the rubric's fields |
+| ask and card wording; commit-message and changelog drafts | `ask-wording` | B60 | `format`: the ask gateway refuses it, or the caller's format check fails |
+| first-pass code-review lens | `code-review-lens` | B60 | `finding`: the answer is neither a finding with a file:line in the diff nor an explicit "no findings" |
 | embeddings | `embed` | familiar-nomic-embed | none: local only, fails closed (one vector space) |
 | household text (Home Assistant) | `ember` | B60 | none: local only, never a cloud provider |
 
@@ -85,9 +86,10 @@ B60 is Ember's model, `b60-qwen36-coder`, on familiar's Arc Pro B60.
 Mechanism: the forge's routing rule `local-first` refuses an alias marked `mechanical: true` whose chain does not start
 on a local model. CHECK local-model-share (teamclaude, Mondays 05:20, Flow 50167443) reads a week of the gateway's
 spend log: calls and tokens served local and paid, per key alias, on those aliases (`mail-sort`, `star-route`,
-`brief-summary`, `dream-judge`, `embed`). It fails on a paid call without that tag, naming the key, and on a call
-served by a provider it does not know; a week in which no local model served a call, and a week with no calls, are each
-a warn, never an ok. The tag is the caller's claim: nothing checks that it is true. Not covered, no mechanism yet
+`brief-summary`, `dream-judge`, `embed`). It fails on a call served by a provider it does not know. A paid call without
+the tag is named by key: a warn that says no caller sends the tag yet, and a fail once a caller that sends it is listed
+in the check. Until then no week reads ok; a week in which no local model served a call, and a week with no calls, are
+each a warn, never an ok. The tag is the caller's claim: nothing checks that it is true. Not covered, no mechanism yet
 (2026-12-29): the other aliases, and table work a lane gives straight to a Claude seat or a Haiku subagent, which never
 reaches the gateway.
 
