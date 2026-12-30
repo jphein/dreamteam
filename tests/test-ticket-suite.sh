@@ -71,21 +71,43 @@ w tests/test_loadtests_fail.py "${OKC}class Bad(unittest.TestCase):\n    def tes
 w tests/test_gplaincls_fail.py "${P}${OKC}from cases_imp import PlainBase\nclass TestP(PlainBase):\n    pass\n${G}    unittest.main()\n"
 # a guarded runTest-only TestCase: unittest runs runTest, so it is red as the trusted shape too (control)
 w tests/test_runtestguard_fail.py "${UT}class T(unittest.TestCase):\n    def runTest(self):\n        self.fail()\n${G}    unittest.main()\n"
+# --- test-*.py (friction row dreamteam@1da3655, 12-29): three claude-config hook tests have a dash in the name and were
+# never run. The same rules as test_*.py, plus the shape those three have: a script that shows no test and whose last
+# statement is a module-level sys.exit(...). pytest cannot import such a file (the exit is raised while it collects, rc 3
+# even when the script passes), so its own run is the verdict, on a host with no pytest too.
+w hooks/tests/test-dashfn_fail.py 'def test_a():\n    assert False\n'
+w tests/test-dashfn_pass.py 'def test_a():\n    assert True\n'
+w tests/test-dashut_fail.py "${UT}class T(unittest.TestCase):\n    def test_a(self):\n        self.fail()\n${G}    unittest.main()\n"
+w hooks/tests/test-dashexit_fail.py 'import sys\nf = 1\nprint("FAIL: x")\nsys.exit(1 if f else 0)\n'
+w hooks/tests/test-dashexit_pass.py 'import sys\nf = 0\nprint("ok: x")\nsys.exit(1 if f else 0)\n'
+w tests/test_exit_pass.py 'import sys\nprint("ok")\nsys.exit(0)\n'
+# an exit at the end is no proof that nothing was left out: each of these holds a failing test its own run never calls
+w tests/test-exitfn_fail.py 'import sys\ndef test_a():\n    assert False\nsys.exit(0)\n'
+w tests/test-exitut_fail.py "import sys\n${UT}class T(unittest.TestCase):\n    def runTest(self):\n        self.fail()\nsys.exit(0)\n"
+w tests/test-exitimp_fail.py "${P}from cases_imp import T\nsys.exit(0)\n"
+w tests/test-exitstar_fail.py "${P}from cases_imp import *\nsys.exit(0)\n"
+w tests/test-exitlambda_fail.py 'import sys\ntest_a = lambda: 1/0\nsys.exit(0)\n'
+w tests/test-exitnotlast_fail.py 'import sys\nif 0:\n    sys.exit(0)\ndef check():\n    raise SystemExit(4)\ncheck()\n'
+# an exit at the top level that is NOT the last statement: its own run stops there and reads 0, and what follows never runs
+# (nebula's round 1 on #852: trusting the first top-level exit instead of the last left every row green)
+w tests/test-exitearly_fail.py 'import sys\nsys.exit(0)\nassert False\n'
+DASH_PYTEST_RED="hooks/tests/test-dashfn_fail.py tests/test-exitfn_fail.py tests/test-exitut_fail.py tests/test-exitimp_fail.py
+  tests/test-exitstar_fail.py tests/test-exitlambda_fail.py tests/test-exitnotlast_fail.py tests/test-exitearly_fail.py"
 R2_PROBES="tests/test_impfunc_fail.py tests/test_impcase_fail.py tests/test_impsub_fail.py tests/test_typecase_fail.py
   tests/test_setattr_fail.py tests/test_assignmade_fail.py tests/test_lambda_fail.py tests/test_runtest_fail.py
   tests/test_afterguard_fail.py tests/test_gimpfunc_fail.py tests/test_gassign_fail.py tests/test_gfactory_fail.py
   tests/test_loadtests_fail.py tests/test_gplaincls_fail.py"
 
-RED_ANY="tests/test-sh-fail.sh tests/test_ut_fail.py tests/test_utfactory_fail.py tests/test_runtestguard_fail.py"
-ZERO_ANY="hooks/tests/test-sh-pass.sh tests/test_ut_pass.py tests/test_utinherit_pass.py"
+RED_ANY="hooks/tests/test-dashexit_fail.py tests/test_plain_fail.py tests/test-dashut_fail.py tests/test-sh-fail.sh tests/test_ut_fail.py tests/test_utfactory_fail.py tests/test_runtestguard_fail.py"
+ZERO_ANY="hooks/tests/test-dashexit_pass.py tests/test_exit_pass.py hooks/tests/test-sh-pass.sh tests/test_ut_pass.py tests/test_utinherit_pass.py"
 NEEDS_PYTEST_RED="tests/test_pytest_fail.py hooks/tests/test_pytest_async_fail.py tests/test_camel_fail.py tests/test_spaces_fail.py
   tests/test_tab_fail.py tests/test_star_fail.py tests/test_docguard_fail.py tests/test_guard_fail.py tests/test_passguard_fail.py
   tests/test_onecall_fail.py tests/test_pytestmain_fail.py tests/test_utexitfalse_fail.py tests/test_utplusfunc_fail.py
-  tests/test_utnoguard_fail.py $R2_PROBES
-  tests/test_plain_fail.py"
-# r2 review cost, taken on the safe side: a plain script with no tests is not trusted either; pytest says rc 5 (no
+  tests/test_utnoguard_fail.py $R2_PROBES $DASH_PYTEST_RED"
+# r2 review cost, taken on the safe side: a plain script with no tests is not trusted either
+# (unless it is the exit shape above); pytest says rc 5 (no
 # tests collected) and only then does its run as a script decide, so with no pytest it reads REFUSED.
-NEEDS_PYTEST_ZERO="tests/test_pytest_pass.py tests/test_guard_pass.py tests/test_plain_pass.py"
+NEEDS_PYTEST_ZERO="tests/test-dashfn_pass.py tests/test_pytest_pass.py tests/test_guard_pass.py tests/test_plain_pass.py"
 
 check_mode(){ # $1 label, $2 "pytest" or "none"
   local out err rc f g

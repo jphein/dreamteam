@@ -623,6 +623,8 @@ def seat_wall(pid, cmd, name, raw, v):
     st = pane_state(raw)[3]
     if st == "none":
         if DRY: print(f"skip {pid}: seat notice with no input box on screen")
+        # named, never silent (TOOLING-FRICTION 2026-12-18 19:14: a walled lane sat unseen; from closed #534)
+        walled.append((name, why + "no input box read on screen: not typed into"))
         return
     if st == "queued":
         walled.append((name, why + "input is queued behind a turn: not typed into"))

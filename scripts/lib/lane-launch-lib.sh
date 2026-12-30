@@ -40,7 +40,8 @@ ready() {   # the input box is on the screen: only a box state the parser recogn
 # The fleet default: what launch() passes as --model for a lane that names no model. Never left out (review r1 on PR 827):
 # without --model, ANTHROPIC_MODEL from the env file or from the settings sidecar's env, or the sidecar's own model, decides,
 # and `cc sonnet` on a host would start its lanes on Sonnet. --model outranks all three (measured on Claude Code 2.1.358
-# against a local stub API). The same id as EXPECTED_DEFAULT in model-default-check.sh; that one's suite pins the two.
+# against a local stub API). docs/MODEL-POLICY.md "Fleet default" names this id; CHECK model-default accepts any Opus
+# id in settings.json (lane_model_ok below), so this one need not follow JP's pick there.
 LANE_DEFAULT_MODEL="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"
 # lane_model_ok <model>: may a LANE run on it? 0 for none (launch() then passes LANE_DEFAULT_MODEL) and for a
 # claude-opus-* id, with a [1m]-style suffix or without; 1 for anything else, the CLI's short names (opus, sonnet)
@@ -276,8 +277,11 @@ PY
   return 0
 }
 
+# launch <name> <cwd> [sid] [model] [session]: the lane <name> started in tmux session <session> (default: its name;
+# Flow deeae0d0, lane squire runs in session ember). The lane's NAME stays its identity (settings sidecar, AGENT_MAIL_FROM,
+# the systemd unit); the SESSION is what tmux, the session key and the scope name are given.
 launch() {
-  local s; s=$(lane_settings "$1") || return 3
+  local s ts=${5:-$1}; s=$(lane_settings "$1") || return 3
   # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
   # 2273 of sen.md's mails read from=agent, and a lane's reply could not be told from any other's). The lane name is the
   # tmux session name and already matches RX_NAME (letters, digits . _ -), so it is safe inside the single quotes.
@@ -303,7 +307,7 @@ launch() {
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
   fi
-  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -P -F '#{pane_id}' -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
+  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -P -F '#{pane_id}' -s "$ts" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
   local rc=$?
   # 9>&-: a tmux SERVER started here lives on after this run and would otherwise keep the run's lock descriptor
   # open for ever; every later run would then be refused as "another run holds the lock" (found on a real tmux)
@@ -317,9 +321,9 @@ launch() {
   # that could not be named still runs, in tmux's scope, until the next `lane-slice.sh name`.
   # the placeholder key for pane teammates (friction 5a263cd): after the session exists, never the launch's result
   # 9>&- for the whole helper (xreview r2 on dt#545, finding 2): every command it starts runs without the lock
-  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi   # || : so a caller with set -e is never stopped by it
+  if [ "$rc" = 0 ]; then lane_session_key "$ts" 9>&- || :; fi   # || : so a caller with set -e is never stopped by it
   if [ "$rc" = 0 ] && [ "${#run[@]}" -gt 0 ]; then
-    timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$1" > /dev/null 2>&1 9>&- \
+    timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$ts" > /dev/null 2>&1 9>&- \
       || echo "lane-launch-lib: lane $1 is not named yet (lane-slice.sh name did not finish); it runs in tmux's own scope" >&2
   fi
   # lexicon's validate pre-commit hook in this host's lexicon clones (Flow 6ea8e0bf): never the launch's result

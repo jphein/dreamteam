@@ -52,6 +52,47 @@ A lane that is not in the table runs on Opus too. Fable is never a default. Any 
 subagent needs `MODEL-REASON:` as the prompt's first line (hook `~/.claude/hooks/agent-model-guard.sh`, test
 `~/.claude/tests/test-agent-model-guard.sh`).
 
+## Local first (JP #5489, 2026-12-20: "always utilize our local GPU models when we can")
+
+A lane gives a task in this table to our own GPUs first, through its forge alias. It uses a paid model (a Claude seat,
+Haiku included, or a paid API) only when the local answer fails that task's check, and says so where it reports the
+work: `local failed: <check>`. A paid call through the gateway carries the same record as a request tag,
+`local-failed:<check>` (`metadata.tags` in the body). `<check>` is the short name in the table's last column. No caller
+sends the tag yet (2026-12-29); the first is expected to be `scripts/local-jobs.sh`, through `scripts/local-model.sh`.
+"It is quicker" is not a reason. The tables above still decide which paid model does the rest.
+
+| task | forge alias | local model | the check that allows paid |
+|---|---|---|---|
+| mail sorting, star routing | `mail-sort`, `star-route` | katana-qwen35-9b, then B60 | `label`: the label is not in the allowed set |
+| brief and digest summaries; log and transcript digests | `brief-summary` | katana-qwen35-9b, then B60 | `source-line`: a line it cites is not in the source |
+| dream judging | `dream-judge` | B60 | `rubric`: the verdict does not parse to the rubric's fields |
+| ask and card wording; commit-message and changelog drafts | `ask-wording` | B60 | `format`: the ask gateway refuses it, or the caller's format check fails |
+| first-pass code-review lens | `code-review-lens` | B60 | `finding`: the answer is neither a finding with a file:line in the diff nor an explicit "no findings" |
+| embeddings | `embed` | familiar-nomic-embed | none: local only, fails closed (one vector space) |
+| household text (Home Assistant) | `ember` | B60 | none: local only, never a cloud provider |
+
+B60 is Ember's model, `b60-qwen36-coder`, on familiar's Arc Pro B60.
+
+- **Counts, format and lint reads** are a script's job first. Where a model is needed, use the alias that fits the shape.
+- **`donkey` is not in the table.** `donkey-4b` serves one request at a time, for the emberburrito donkey only. The forge
+  keeps it out of every other chain so that fleet load never starves it.
+- **Not local-grade:** deployed infrastructure, security and guard code, legal, money, anything sent as JP, code changes
+  across several files, and the cross-model review (`xreview`). These stay on the paid tables.
+- **When a local model does not answer,** the gateway moves on along the alias's chain. The four sorting, summary and
+  judging aliases end on credit-funded cloud models (Nebius, then Bedrock), and `ask-wording` on Nebius. That fallback is
+  allowed and is not a paid use under this rule; the CHECK counts it as neither local nor paid. The gateway cannot see a
+  bad answer: the caller runs the check in the table.
+
+Mechanism: the forge's routing rule `local-first` refuses an alias marked `mechanical: true` whose chain does not start
+on a local model. CHECK local-model-share (teamclaude, Mondays 05:20, Flow 50167443) reads a week of the gateway's
+spend log: calls and tokens served local and paid, per key alias, on those aliases (`mail-sort`, `star-route`,
+`brief-summary`, `dream-judge`, `embed`). It fails on a call served by a provider it does not know. A paid call without
+the tag is named by key: a warn that says no caller sends the tag yet, and a fail once a caller that sends it is listed
+in the check. Until then no week reads ok; a week in which no local model served a call, and a week with no calls, are
+each a warn, never an ok. The tag is the caller's claim: nothing checks that it is true. Not covered, no mechanism yet
+(2026-12-29): the other aliases, and table work a lane gives straight to a Claude seat or a Haiku subagent, which never
+reaches the gateway.
+
 ## Lane hosts
 
 JP, Sun 2026-12-27 18:36: "we should be using familiar and serialhub and katana before using ubox as a lane right?" A new
@@ -69,11 +110,14 @@ enforced: the scripts know the host they run on, not whether an earlier one has 
 
 ## Fleet default
 
-`claude-opus-5-5` is the fleet default: the `.model` in `~/.claude/settings.json` on every fleet host (familiar,
-katana, serialhub, gpu0, gpu1), the model a session starts on when nothing names another. A lane's own model comes
-from the table above, through the registry. Watched by CHECK model-default (`scripts/model-default-check.sh`, hourly;
-friction row b64488d), whose constant `EXPECTED_DEFAULT` must change together with this line, and with `LANE_DEFAULT_MODEL` in
-`scripts/lib/lane-launch-lib.sh` (the id a lane that names no model is started with).
+The fleet default is **an Opus model**: the `.model` in `~/.claude/settings.json` on every fleet host (familiar,
+katana, serialhub, gpu0, gpu1), the model a session starts on when nothing names another, is any `claude-opus-*` id.
+Which Opus is JP's pick in his synced settings file: `claude-opus-5-6` since 2026-12-28 13:09 (it was `claude-opus-5-5`).
+Watched by CHECK model-default (`scripts/model-default-check.sh`, hourly; friction row b64488d), which judges with
+`lane_model_ok`, the one Opus test of the lane launch, so no pinned id there has to follow his pick (a pinned id failed
+every host on 2026-12-30 06:38 when he moved to 5.6; Sen 06:43). A lane's own model comes from the table above, through
+the registry; a lane that names none starts on `LANE_DEFAULT_MODEL` in `scripts/lib/lane-launch-lib.sh`,
+`claude-opus-5-5` today, whatever settings.json says.
 
 ## Mechanism
 

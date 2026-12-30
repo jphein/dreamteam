@@ -18,6 +18,8 @@
 #     3. palace reachability — probe the daemon health endpoint (report-only).
 #     4. log hygiene — prune events.log + dreamteam.log to the last 2000 lines
 #        in place (atomic same-dir temp+mv). The ONLY mutation this script makes.
+#     5. the fleet host's overlay (config.familiar.json): its accepted floors and
+#        maxPerSession 1 to 4, read only; a bad one fails the line (Sen 2026-12-27).
 #
 #   Summary line → stdout (the SUITE's exit code is embedded in it) + a palace
 #   index card. Always exits 0: a health check that fails the session is worse
@@ -122,6 +124,46 @@ prune "$STATE/events.log" 2000
 prune "$STATE/dreamteam.log" 2000
 [ -n "$PRUNED" ] || PRUNED="none-needed"
 
+# ── 5. the fleet host's overlay (read-only; Sen 12-27 04:2x) ────────────────────────────────────────────────────
+# config.familiar.json beside the root holds the fleet host's accepted floors. A suite must not read the host it runs
+# on (it was a test-gates.sh case until 12-27), so the audit reports it as a host fact: the floors exactly (memory
+# 3000/2048/800/2048 and no other .memory key but maxPerSession; lane 6800/4096; overnight 5500/4096, other .overnight
+# keys allowed), and .memory.maxPerSession absent or a whole number 1 to 4 (the lead raised it 1 → 2 → 4 on 12-24).
+# Absent: said, nothing else. Anything else: the audit fails and the fact names the first problem and counts the rest.
+OVL_FILE="$ROOT/config.familiar.json"; OVL_BAD=""
+# shellcheck disable=SC2016  # a jq program
+OVL_JQ='def fl($p; $v; $n): if $p == $v then empty else "\($n) is \($p | tojson | .[:40]), want \($v | tojson)" end;
+if length != 1 or (.[0] | type) != "object" then "not one JSON object" else .[0] |
+  (if (.memory | type) != "object" then "memory is \(.memory | tojson | .[:40]), want an object" else
+     fl(.memory.minAvailableMB; 3000; "memory.minAvailableMB"), fl(.memory.minSwapFreeMB; 2048; "memory.minSwapFreeMB"),
+     fl(.memory.perAgentMB; 800; "memory.perAgentMB"), fl(.memory.hostReserveMB; 2048; "memory.hostReserveMB"),
+     (.memory | keys_unsorted[] | select(IN("minAvailableMB", "minSwapFreeMB", "perAgentMB", "hostReserveMB", "maxPerSession") | not)
+        | "memory.\(tojson | .[:40]) is not an accepted key"),
+     (if .memory | has("maxPerSession") then .memory.maxPerSession as $c
+        | if ($c | type) == "number" and $c == ($c | floor) and $c >= 1 and $c <= 4 then empty
+          else "memory.maxPerSession is \($c | tojson | .[:40]), want 1 to 4" end else empty end) end),
+  (if (.lane | type) != "object" then "lane is \(.lane | tojson | .[:40]), want an object" else
+     fl(.lane.minAvailableMB; 6800; "lane.minAvailableMB"), fl(.lane.minSwapFreeMB; 4096; "lane.minSwapFreeMB"),
+     (.lane | keys_unsorted[] | select(IN("minAvailableMB", "minSwapFreeMB") | not) | "lane.\(tojson | .[:40]) is not an accepted key") end),
+  (if (.overnight | type) != "object" then "overnight is \(.overnight | tojson | .[:40]), want an object" else
+     fl(.overnight.min_available_mb; 5500; "overnight.min_available_mb"), fl(.overnight.min_swap_free_mb; 4096; "overnight.min_swap_free_mb") end)
+end'
+if [ ! -e "$OVL_FILE" ] && [ ! -L "$OVL_FILE" ]; then OVERLAY="familiar overlay absent"
+elif [ ! -f "$OVL_FILE" ] || [ ! -r "$OVL_FILE" ]; then
+  # a directory, a named pipe (jq would block on it), a dangling link or no read permission (Oracle row on #788)
+  OVL_BAD="unreadable (not a readable regular file)"
+elif ! OVL_OUT=$(jq -rs "$OVL_JQ" "$OVL_FILE" 2>/dev/null); then
+  # jq refuses what is not JSON at all; that is the same finding as two values or a non-object
+  jq -s . "$OVL_FILE" >/dev/null 2>&1 && OVL_BAD="unreadable (jq could not judge it)" || OVL_BAD="not one JSON object"
+elif [ -n "$OVL_OUT" ]; then
+  OVL_N=$(printf '%s\n' "$OVL_OUT" | wc -l); OVL_BAD=$(printf '%s\n' "$OVL_OUT" | head -n 1)
+  [ "$OVL_N" -gt 1 ] && OVL_BAD="$OVL_BAD, and $(( OVL_N - 1 )) more"
+else
+  OVERLAY="familiar overlay ok (maxPerSession $(jq -r 'if .memory | has("maxPerSession") then .memory.maxPerSession else "absent" end' "$OVL_FILE" 2>/dev/null))"
+fi
+OVL_BAD=${OVL_BAD//·/.}; OVL_BAD=$(printf '%s' "$OVL_BAD" | tr -d '\000-\037\177')   # never a segment separator or a control character in the line
+[ -n "$OVL_BAD" ] && OVERLAY="familiar overlay off ($OVL_BAD)"
+
 # ── summary → stdout + palace card ───────────────────────────────────────────
 SUMMARY="self-audit $(date +%F): tests=${TESTS} · statusline=${STATUSLINE} · palace=${PALACE} · pruned=${PRUNED}"
 echo "$SUMMARY"
@@ -157,13 +199,21 @@ MIXED=""; [ "$TREE_N" -gt 0 ] && { MIXED="$TREE, "; HEALTH="${HEALTH}tree "; }
 [ "$STATUS" = ok ] && [ -n "$HEALTH" ] && STATUS=warn
 # named suites failing on a tree that is not at its upstream: the tree is the cause until it is aligned, so warn
 MIXED_RED=0; [ "$STATUS" = fail ] && [ -n "$FAILING" ] && [ "$TREE_N" -gt 0 ] && { STATUS=warn; MIXED_RED=1; }
+SUITE_STATUS=$STATUS
+[ -n "$OVL_BAD" ] && STATUS=fail   # a bad overlay is not the tree's doing: never lowered to warn
+FIXOVL="config.familiar.json ($OVL_BAD)"
 case "$STATUS" in
   ok)   NEXT="next Sun 03:07, owner Sen" ;;
   warn) NEXT="check $(echo $HEALTH | tr ' ' '+'), owner Sen"
         [ "$MIXED_RED" = 1 ] && NEXT="align the tree first, then run again (failing now: ${FAILING}), owner Sen" ;;
-  *)    NEXT="fix ${FAILING:-the suite run}, owner Sen"; [ "$TREE_N" -gt 0 ] && NEXT="align the tree first, then ${NEXT}" ;;
+  *)    if [ -n "$OVL_BAD" ] && [ "$SUITE_STATUS" != fail ]; then NEXT="fix $FIXOVL"
+          [ "$MIXED_RED" = 1 ] && NEXT="$NEXT, then align the tree and run again (failing now: ${FAILING})"
+          NEXT="$NEXT, owner Sen"
+        elif [ -n "$OVL_BAD" ]; then NEXT="fix ${FAILING:-the suite run} and $FIXOVL, owner Sen"
+        else NEXT="fix ${FAILING:-the suite run}, owner Sen"; fi
+        [ "$TREE_N" -gt 0 ] && [ "$SUITE_STATUS" = fail ] && NEXT="align the tree first, then ${NEXT}" ;;
 esac
-check_line "$CHECK_NAME" "$STATUS" "${MIXED}${SUITES}, statusline ${STATUSLINE}, palace ${PALACE} (run $(date '+%m-%d %H:%M'))" "$NEXT" \
+check_line "$CHECK_NAME" "$STATUS" "${MIXED}${SUITES}, statusline ${STATUSLINE}, palace ${PALACE}, ${OVERLAY} (run $(date '+%m-%d %H:%M'))" "$NEXT" \
   || echo "self-audit: the CHECK line was not published (the line above is the record)" >&2
 
 # On failure, surface the suite output so the weekly cron can file a useful issue: each failing suite's own

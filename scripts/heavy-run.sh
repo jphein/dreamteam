@@ -315,9 +315,28 @@
 # its far host's own log). --probe and usage errors record nothing. One printf with O_APPEND (a line under 4 KiB):
 # lines from runs ending together never interleave. A log path that is a symlink or not a regular file, or a write
 # that fails, is said on stderr and never changes the run's exit status.
+#
+# SIDE PROCESSES (friction 2026-12-16 08:28: eight CPU hogs beside a load test ran as `timeout 900 sh -c 'busy loop'`
+# and were stopped with SIGKILL to the timeout pids; SIGKILL never reaches what timeout started, so the loops ran
+# orphaned for 100 min and skewed every job timed on that host):
+#   heavy-run.sh --side start FILE [--owner PID] [--max SECS] [--log FILE] -- CMD [ARG...]
+#   heavy-run.sh --side stop FILE [--grace SECS]   |   heavy-run.sh --side status FILE
+# start runs CMD (stdin /dev/null, stdout and stderr appended to --log, default /dev/null, fd 9 closed) as the leader
+# of a process group of its own (setsid), writes FILE (`pgid=P start=T owner=O max=M`; an existing FILE is never
+# overwritten: 22) and says the pgid. Everything CMD starts is in that group unless it leaves it itself (setsid,
+# systemd-run): that is outside the claim. A WATCHDOG in the group ends the whole group (TERM, 2 s, KILL) when the
+# owner is gone (default the caller, $PPID: run start as a plain command, not inside $( ), whose subshell may be the
+# parent; --owner 0 = none) or after --max seconds (default 3600; 0 = none), so a caller killed with SIGKILL leaves
+# nothing running for longer than about a second. stop sends TERM to the group (kill -- -P), waits up to --grace
+# seconds (default 5), then KILL, then counts the group's members that are not zombies: 0 survive is exit 0 and FILE
+# is removed; any survivor is exit 1, said with the count, FILE kept. A FILE whose leader pid is now another process
+# (its start time differs) is 3, nothing signalled. With the leader gone, a FILE can outlive its group (the watchdog never
+# removes it) and the number can be another group's by now, so every live member must have started after the recorded
+# leader and within --max of it, else 3. With --max 0 only the first half is checked. status says the live members. No lock, queue or class is touched; 22 usage or no FILE, 75 when
+# setsid is missing or the group does not form (CMD then killed, nothing recorded).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]" >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]  |  heavy-run.sh --side start|stop|status FILE ..." >&2; exit 22; }
 clean() { local LC_ALL=C c=${1-}; c=${c//[![:print:]]/?}; printf '%s' "${c:0:${2:-200}}"; }   # bytes: every unprintable one is ?, then at most $2; builtins only (the wait loop calls it)
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -334,6 +353,134 @@ hostlist() {   # $1 a host list's name, $2 its text; sets HL (see HOST LISTS in 
     HL+=("$e")
   done
 }
+
+# --side (see SIDE PROCESSES in the header): one process group per record, by setsid; never the lock, queue or classes
+side_stat() {   # $1 a pid: sets PS_ST PS_PG PS_T (state, pgid, start time) from /proc/PID/stat, the comm (which may
+  # hold spaces and parens) skipped; 1, all three empty, when it is gone
+  local s f; PS_ST=""; PS_PG=""; PS_T=""
+  { read -r s < "/proc/$1/stat"; } 2>/dev/null || return 1
+  read -r -a f <<< "${s##*) }"
+  PS_ST=${f[0]:-}; PS_PG=${f[2]:-}; PS_T=${f[19]:-}
+  [ -n "$PS_T" ]
+}
+side_count() {   # $1 a pgid: its members that are not zombies
+  local p n=0
+  for p in /proc/[0-9]*; do
+    side_stat "${p#/proc/}" || continue
+    [ "$PS_PG" = "$1" ] && [ "$PS_ST" != Z ] && n=$((n + 1))
+  done
+  echo "$n"
+}
+side_read() {   # $1 a record: sets SPG, SST; 22 when there is none or it does not read
+  [ -f "$1" ] && [ ! -L "$1" ] || { echo "heavy-run: --side: no record at $(clean "$1" 160)" >&2; exit 22; }
+  local l; read -r l < "$1" || l=""
+  [[ "$l" =~ ^pgid=([1-9][0-9]*)\ start=([0-9]+)\ owner=[0-9]+\ max=([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" != 1 ] \
+    || { echo "heavy-run: --side: the record $(clean "$1" 160) does not read (pgid=N start=T owner=O max=M)" >&2; exit 22; }
+  SPG=${BASH_REMATCH[1]}; SST=${BASH_REMATCH[2]}; SMAX=$((10#${BASH_REMATCH[3]}))
+}
+side_ours() {   # 0 when the group is still the record's: its leader is the same process (same start time, a zombie's too),
+  # or is gone and every live member started after it and, with a --max, within --max and a minute's margin of it
+  # (start times are clock ticks since boot, so a record from before a reboot fails here as well); 1 otherwise
+  local p hz
+  if side_stat "$SPG"; then [ "$PS_T" = "$SST" ]; return; fi
+  hz=$(getconf CLK_TCK 2>/dev/null); [[ "$hz" =~ ^[1-9][0-9]*$ ]] || hz=100
+  for p in /proc/[0-9]*; do
+    side_stat "${p#/proc/}" || continue
+    [ "$PS_PG" = "$SPG" ] && [ "$PS_ST" != Z ] || continue
+    [ "$PS_T" -ge "$SST" ] || return 1
+    [ "$SMAX" = 0 ] || [ "$PS_T" -le $((SST + (SMAX + 60) * hz)) ] || return 1
+  done
+  return 0
+}
+side_main() {
+  local verb=${2:-} rec=${3:-} owner=$PPID max=3600 grace=5 log=/dev/null
+  [ -n "$rec" ] || { echo "usage: heavy-run.sh --side start FILE [--owner PID] [--max SECS] [--log FILE] -- CMD [ARG...]  |  --side stop FILE [--grace SECS]  |  --side status FILE" >&2; exit 22; }
+  shift 3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --owner) [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]{1,9}$ ]] || side_main; owner=$((10#$2)); shift 2 ;;
+      --max)   [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]{1,7}$ ]] || side_main; max=$((10#$2)); shift 2 ;;
+      --grace) [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]{1,4}$ ]] || side_main; grace=$((10#$2)); shift 2 ;;
+      --log)   [ $# -ge 2 ] && [ -n "$2" ] || side_main; log=$2; shift 2 ;;
+      --) shift; break ;;
+      *) side_main ;;
+    esac
+  done
+  case $verb in
+    start)
+      [ $# -ge 1 ] || side_main
+      [ ! -e "$rec" ] && [ ! -L "$rec" ] || { echo "heavy-run: --side start: $(clean "$rec" 160) exists; a record is never overwritten (stop it, or name another)" >&2; exit 22; }
+      command -v setsid > /dev/null || { echo "heavy-run: --side start: no setsid on PATH; CMD not run" >&2; exit 75; }
+      local ost=0
+      if [ "$owner" != 0 ]; then
+        side_stat "$owner" && [ "$PS_ST" != Z ] || { echo "heavy-run: --side start: owner pid $owner is not running; CMD not run" >&2; exit 22; }
+        ost=$PS_T
+      fi
+      : >> "$log" 2>/dev/null || { echo "heavy-run: --side start: cannot write the log $(clean "$log" 160); CMD not run" >&2; exit 22; }
+      local dsig=(); env --default-signal=INT,QUIT true 2>/dev/null && dsig=(env --default-signal=INT,QUIT --)
+      # The leader: setsid makes it a session and group leader (this script runs without job control, so its child is
+      # never a group leader and setsid does not fork: the pid is the pgid). It starts the watchdog in the group, then
+      # becomes CMD. The watchdog ends the WHOLE group (itself included) when the owner is gone, or is another process
+      # (start time), or at --max seconds: TERM, 2 s, KILL. A TERM to the group (a stop) ends the watchdog at once.
+      setsid "${dsig[@]}" bash -c '
+        o=$1 ost=$2 max=$3; shift 3
+        (
+          trap "exit 0" TERM; exec < /dev/null; t0=$SECONDS
+          while sleep 1; do
+            [ "$max" = 0 ] || [ $((SECONDS - t0)) -lt "$max" ] || break
+            [ "$o" = 0 ] && continue
+            { read -r s < "/proc/$o/stat"; } 2>/dev/null || break
+            r=${s##*) }; read -r -a f <<< "$r"; [ "${f[19]}" = "$ost" ] && [ "${f[0]}" != Z ] || break
+          done
+          trap "" TERM; kill -TERM 0; sleep 2; kill -KILL 0
+        ) &
+        exec "$@"' heavy-run-side "$owner" "$ost" "$max" "$@" < /dev/null >> "$log" 2>&1 9>&- &
+      local lp=$! i pg="" t=""
+      for i in $(seq 1 50); do   # setsid has not run yet for a moment after the fork
+        side_stat "$lp" || { pg=""; break; }   # gone: a group seen before setsid ran is this script's own, never its
+        pg=$PS_PG; t=$PS_T
+        [ "$pg" = "$lp" ] && break
+        sleep 0.1
+      done
+      if [ "$pg" != "$lp" ] || [ -z "$t" ]; then
+        # the child while it still runs, then the group it made (its own pid as pgid; before setsid runs its pgid is this
+        # script's, never signalled). Both: setsid may have run since the last look, and a CMD that ended before a look
+        # leaves its watchdog in the group it led.
+        [ -z "$pg" ] || kill -KILL "$lp" 2>/dev/null
+        kill -KILL -- "-$lp" 2>/dev/null
+        if [ -z "$pg" ]; then
+          echo "heavy-run: --side start: CMD ended at once (pid $lp); nothing recorded" >&2; exit 75
+        fi
+        echo "heavy-run: --side start: the group did not form (pid $lp, pgid ${pg:-gone}); nothing recorded" >&2; exit 75
+      fi
+      printf 'pgid=%s start=%s owner=%s max=%s\n' "$lp" "$t" "$owner" "$max" > "$rec.$$" && mv -f -- "$rec.$$" "$rec" \
+        || { kill -KILL -- "-$lp" 2>/dev/null; rm -f -- "$rec.$$"; echo "heavy-run: --side start: cannot write the record $(clean "$rec" 160); the group was killed" >&2; exit 75; }
+      echo "heavy-run: side group pgid $lp started (owner ${owner/#0/none}, max ${max}s); stop: heavy-run.sh --side stop $(clean "$rec" 160)"
+      exit 0 ;;
+    stop)
+      [ $# = 0 ] || side_main
+      side_read "$rec"
+      side_ours || { echo "heavy-run: --side stop: pid $SPG is another process or group now (its start times differ); nothing signalled, the record stays" >&2; exit 3; }
+      kill -TERM -- "-$SPG" 2>/dev/null
+      local w=0 n
+      while [ "$w" -lt $((grace * 10)) ] && [ "$(side_count "$SPG")" != 0 ]; do sleep 0.1; w=$((w + 1)); done
+      n=$(side_count "$SPG")
+      if [ "$n" != 0 ]; then
+        kill -KILL -- "-$SPG" 2>/dev/null
+        w=0; while [ "$w" -lt 30 ] && [ "$(side_count "$SPG")" != 0 ]; do sleep 0.1; w=$((w + 1)); done
+        n=$(side_count "$SPG")
+      fi
+      if [ "$n" = 0 ]; then rm -f -- "$rec"; echo "heavy-run: side group pgid $SPG stopped: 0 survive"; exit 0; fi
+      echo "heavy-run: side group pgid $SPG: $n survive SIGKILL (the record stays)" >&2; exit 1 ;;
+    status)
+      [ $# = 0 ] || side_main
+      side_read "$rec"
+      side_ours || { echo "heavy-run: --side status: pid $SPG is another process or group now; the group is gone" >&2; exit 3; }
+      echo "heavy-run: side group pgid $SPG: $(side_count "$SPG") alive"; exit 0 ;;
+    *) side_main ;;
+  esac
+}
+[ "${1:-}" != --side ] || side_main "$@"
 
 ARGV0=("$@")   # as given: a --summary run runs this script again with these, less each --summary LOG the parser took
 WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never from the environment
