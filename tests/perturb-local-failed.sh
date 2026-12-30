@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Mutation run for the failed-local record (Flow 0db29ad9): the quality check in scripts/local-jobs.sh and --tag in
+# scripts/local-model.sh, against their two suites. By hand, not under run.sh, and only where a gate host lets it run.
+# Each mutant is applied to a fresh COPY; the unmutated copy must pass first. RED = the suite fails with a FAIL line;
+# NOT APPLIED, SURVIVED and BROKEN (anything else, a timeout too) are problems.   --apply-only: apply and parse only
+set -uo pipefail
+R="$(cd "$(dirname "$0")/.." && pwd)"; ONLY=0; [ "${1:-}" != --apply-only ] || ONLY=1
+T=$(mktemp -d "${TMPDIR:-$HOME/.cache}/perturb-lf.XXXXXX") || exit 2; trap 'rm -rf -- "${T:?}"' EXIT
+red=0 problems=0 n=0
+copy() { rm -rf -- "${T:?}/t"; mkdir -p "$T/t/tests"; cp -r "$R/scripts" "$T/t/"; cp "$R/config.json" "$T/t/" 2>/dev/null; cp "$R/tests/test-local-jobs.sh" "$R/tests/test-local-model.sh" "$T/t/tests/"; }
+suite() { timeout -k 5 180 bash "$T/t/tests/test-$1" > "$T/out" 2>&1 </dev/null; }
+m() {  # m <name> <file> <old literal, there exactly once> <new>
+  n=$((n+1)); copy
+  if ! OLD="$3" NEW="$4" python3 -I -B - "$T/t/scripts/$2" <<'PY'
+import os, sys
+p = sys.argv[1]; t = open(p, encoding="utf-8").read()
+if t.count(os.environ["OLD"]) != 1: sys.exit(3)
+open(p, "w", encoding="utf-8").write(t.replace(os.environ["OLD"], os.environ["NEW"]))
+PY
+  then echo "$1: NOT APPLIED"; problems=$((problems+1)); return; fi
+  bash -n "$T/t/scripts/$2" || { echo "$1: BROKEN (does not parse)"; problems=$((problems+1)); return; }
+  [ "$ONLY" = 0 ] || return 0
+  if suite "$2"; then echo "$1: SURVIVED"; problems=$((problems+1))
+  elif grep -q '^FAIL' "$T/out"; then red=$((red+1)); echo "$1: RED ($(grep -m1 '^FAIL' "$T/out" | cut -c1-90))"
+  else echo "$1: BROKEN"; problems=$((problems+1)); fi
+}
+J=local-jobs.sh M=local-model.sh
+if [ "$ONLY" = 0 ]; then copy; for s in $J $M; do suite $s || { echo "BASELINE: $s FAILED; no mutant can be judged"; grep '^FAIL' "$T/out" | head -n 5; exit 2; }; done; fi
+m "J01 the briefing digest not checked"  $J $'cites_ok || quality_failed source-line\n    report digest-briefing' 'report digest-briefing'
+m "J02 the audit digest not checked"     $J $'cites_ok || quality_failed source-line\n    report digest-audit' 'report digest-audit'
+m "J03 the commit stub not checked"      $J '|| quality_failed format' '|| :'
+m "J04 an unlisted triage leaves no tag" $J '[ -s "$T/picked" ] || quality_failed source-line' '[ -s "$T/picked" ] || exit 3'
+m "J05 a failed answer exits 0"          $J $'no local-failed record" >&2; fi\n  exit 3' $'no local-failed record" >&2; fi\n  exit 0'
+m "J06 the record on stdout"             $J 'echo "local-failed:$1" >&2' 'echo "local-failed:$1"'
+m "J07 any server counts as local"       $J 'startswith("local/")' 'startswith("")'
+m "J08 ollama does not count as local"   $J '.backend == "ollama" or ' ''
+m "J09 no measured line on failure"      $J $'\n  report "$JOB"\n' $'\n'
+m "J10 quotes in backticks not read"     $J "'\`[^\`]+\`|" "'"
+m "J11 quoted text not read"             $J '|"[^"]+"|' '|'
+m "J12 file names not read"              $J '|[A-Za-z0-9_][A-Za-z0-9_./-]*\.(sh|py|js|ts|md|json|ya?ml|toml|service|timer|conf|log|txt)\b' ''
+m "J13 curly quotes not read"            $J 's/“/"/g; s/”/"/g' 's/x/x/'
+m "J14 curly quotes by byte"             $J 's/“/"/g; s/”/"/g' 's/[“”]/"/g'
+m "J15 closing punctuation kept"         $J 'c=${c%[.,;:]}; ' ''
+m "J16 the source's spacing kept"        $J 'src=$(flat "$T/in")' 'src=$(cat "$T/in")'
+m "J17 73 characters pass"               $J '"${#l1}" -le 72' '"${#l1}" -le 74'
+m "J18 71 is the limit"                  $J '"${#l1}" -le 72' '"${#l1}" -le 71'
+m "J19 line 2 not checked"               $J '[ -z "$(sed -n 2p "$T/out")" ]' 'true'
+m "J20 any type taken"                   $J '^(feat|fix|docs|test|refactor|perf|chore|build|ci|style|revert)' '^[a-z]+'
+m "J21 a breaking mark refused"          $J '(\([^()]+\))?!?: ' '(\([^()]+\))?: '
+m "J22 no space after the colon"         $J '!?: [^[:space:]]' '!?: ?[^[:space:]]'
+m "M01 the tag not sent"                 $M 'if $tag == "" then {} else' 'if true then {} else'
+m "M02 an empty tag always sent"         $M 'if $tag == "" then {} else' 'if false then {} else'
+m "M03 --tag of any shape"               $M '! [[ "$TAG" =~ ^local-failed:[a-z0-9][a-z0-9-]{0,39}$ ]]' 'false'
+m "M04 41 characters taken"              $M '[a-z0-9-]{0,39}$ ]]' '[a-z0-9-]{0,40}$ ]]'
+m "M05 a leading dash taken"             $M '^local-failed:[a-z0-9][a-z0-9-]{0,39}$' '^local-failed:[a-z0-9-]{1,40}$'
+m "M06 --tag with --embed taken"         $M '[ "$MODE" != generate ] || ! [[ "$TAG"' '! [[ "$TAG"'
+m "M07 an empty --tag ignored"           $M 'if [ "$TAGGED" = 1 ] &&' 'if [ -n "$TAG" ] &&'
+if [ "$ONLY" = 1 ]; then echo "$n mutants apply-checked, none judged, problems=$problems"; else echo "$n mutants, $red RED, problems=$problems"; fi
+[ "$problems" -eq 0 ]

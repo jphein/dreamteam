@@ -12,6 +12,16 @@
 # triage never invents: only lines that were IN the input are printed, so a model that hallucinates a path cannot send
 # an agent to read it. An answer naming nothing from the list is "unavailable" (3): the caller reads everything, as before.
 #
+# THE QUALITY CHECK (docs/MODEL-POLICY.md, "Local first"; row 0db29ad9). An answer that fails its job's check is not
+# printed: exit 3, and one line on stderr, "local-failed:<check>", when a local model gave it:
+#   digest-*     source-line  a suite or file it names, or text it quotes, is not in the input (numbers and plain claims
+#                             are NOT checked: a digest stays a draft)
+#   triage       source-line  it names nothing from the list
+#   commit-stub  format       line 1 is not a conventional-commit subject of at most 72 characters, or line 2 is not empty
+# No answer at all is not a failed one: 3 without the line. Served by a model not known to be local (the gateway's own
+# fallback): 3, and a line that says so instead. Nothing here makes a paid call: a caller that does carries the record
+# on it with `local-model.sh --tag local-failed:<check>`.
+#
 # Exit: 0 output on stdout · 3 the lane is unavailable or answered nothing usable (the caller goes on without; NOTHING
 # on stdout) · 22 bad argument. --stats: one line on stderr per job:
 #   job=<name> backend=… model=… served_by=… tok_s=… prompt_tokens=… completion_tokens=… claude_tokens_replaced=… seconds=…
@@ -44,20 +54,39 @@ report() {  # report <job>: the measured line, when --stats
   [ "$STATS" -eq 1 ] && [ -s "$T/stats" ] || return 0
   jq -r --arg j "$1" '"job=\($j) backend=\(.backend) model=\(.model) served_by=\(.served_by) tok_s=\(.tok_s) prompt_tokens=\(.prompt_tokens) completion_tokens=\(.completion_tokens) claude_tokens_replaced=\(.prompt_tokens + .completion_tokens) seconds=\(.seconds)"' "$T/stats" >&2
 }
+quality_failed() {  # quality_failed <check>: the answer is not used; the record only when a local model gave it
+  report "$JOB"
+  if jq -e '.backend == "ollama" or ((.served_by // "") | startswith("local/"))' "$T/stats" >/dev/null 2>&1; then echo "local-failed:$1" >&2
+  else echo "local-jobs.sh: $JOB failed its check ($1), served by $(served), not known to be a local model: no local-failed record" >&2; fi
+  exit 3
+}
+flat() { tr -s '[:space:]' ' ' < "$1"; }
+cites_ok() {  # every file name in $T/out, and all text it quotes, is in $T/in (spacing, and punctuation closing a quote, aside)
+  local c src; src=$(flat "$T/in")
+  while IFS= read -r c; do
+    c=${c#[\"\`]}; c=${c%[\"\`]}; c=${c%[.,;:]}; [ -n "${c// /}" ] || continue
+    grep -qF -- "$c" <<< "$src" || return 1
+  done < <(flat "$T/out" | sed 's/“/"/g; s/”/"/g' | grep -oE '`[^`]+`|"[^"]+"|[A-Za-z0-9_][A-Za-z0-9_./-]*\.(sh|py|js|ts|md|json|ya?ml|toml|service|timer|conf|log|txt)\b')
+  return 0
+}
+SUBJECT_RE='^(feat|fix|docs|test|refactor|perf|chore|build|ci|style|revert)(\([^()]+\))?!?: [^[:space:]].*$'
 
 case "$JOB" in
   digest-briefing)
     f="${1:-}"; [ -n "$f" ] && [ -f "$f" ] || { echo "local-jobs.sh: digest-briefing needs an existing briefing file" >&2; exit 22; }
     cp "$f" "$T/in"
     ask "You summarize a status briefing for its reader. Answer in at most 3 plain sentences, no markdown, no headings, no list. State only facts that are in the input; if the input is empty or has nothing to say, answer with one sentence saying so. Never add advice or speculation." || exit 3
+    cites_ok || quality_failed source-line
     report digest-briefing; cat "$T/out"; exit 0 ;;
   digest-audit)
     cat > "$T/in"
     ask "You summarize the output of a test run. Answer in at most 3 plain sentences, no markdown. Name each failing suite and, in a few words, what its first FAIL line says. State only facts that are in the input. Never guess at causes." || exit 3
+    cites_ok || quality_failed source-line
     report digest-audit; cat "$T/out"; exit 0 ;;
   commit-stub)
     cat > "$T/in"
     ask "You draft a git commit message for the diff given. Line 1: a conventional-commit subject (type(scope): what), at most 72 characters, imperative. Then an empty line, then at most 3 short bullet lines naming what changed and why, from the diff only. No markdown headings, no prose beyond that, no claims about tests or results." || exit 3
+    l1=$(sed -n 1p "$T/out"); [[ "$l1" =~ $SUBJECT_RE ]] && [ "${#l1}" -le 72 ] && [ -z "$(sed -n 2p "$T/out")" ] || quality_failed format
     report commit-stub; printf "$HEADER\n" "$(served)"; cat "$T/out"; exit 0 ;;
   triage)
     q="${1:-}"; [ -n "$q" ] || { echo "local-jobs.sh: triage needs a question" >&2; exit 22; }
@@ -68,7 +97,7 @@ case "$JOB" in
     : > "$T/picked"
     while IFS= read -r l; do l="${l#"${l%%[![:space:]]*}"}"; l="${l%"${l##*[![:space:]]}"}"; l="${l#- }"; l="${l#* }"; [ -n "$l" ] || continue
       grep -qxF -- "$l" "$T/names" && ! grep -qxF -- "$l" "$T/picked" && printf '%s\n' "$l" >> "$T/picked"; done < "$T/out"
-    [ -s "$T/picked" ] || exit 3
+    [ -s "$T/picked" ] || quality_failed source-line
     report triage; printf "$HEADER\n" "$(served)"; cat "$T/picked"; exit 0 ;;
   *) echo "local-jobs.sh: unknown job '$JOB'" >&2; exit 22 ;;
 esac
