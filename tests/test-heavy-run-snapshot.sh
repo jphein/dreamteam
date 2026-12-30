@@ -110,7 +110,7 @@ bash "$S" --wait 5 -- bash j7/job.sh > j7/log 2>&1; rc=$?
 # 8: a python job runs as given
 mkdir -p j8; printf 'import sys\nopen("j8/out", "w").write(sys.argv[0] + " " + str("heavy-run-snap/" in open("/proc/self/cmdline").read()))\n' > j8/job.py
 bash "$S" --wait 5 -- python3 j8/job.py > j8/log 2>&1; rc=$?
-[ "$rc" = 0 ] && [ "$(cat j8/out)" = "j8/job.py False" ] && ok "8: a python job runs as given (python compiles the whole file at start)" || bad "8: rc $rc, out '$(cat j8/out 2>/dev/null)'"
+[ "$rc" = 0 ] && [ "$(cat j8/out)" = "j8/job.py False" ] && ! grep -q 'snapshot' j8/log && ok "8: a python job runs as given, and the run says nothing of a snapshot (python compiles the whole file at start)" || bad "8: rc $rc, out '$(cat j8/out 2>/dev/null)', log: $(tr '\n' ' ' < j8/log | cut -c1-200)"
 
 # 10: a --small job is snapshotted too
 mkdir -p j10
