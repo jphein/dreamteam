@@ -98,7 +98,7 @@ FAKEKEY="k0000000000000000000000000000000000000000"
 run() {
   RC=0; local t0 t0ns; t0=$(date +%s); t0ns=$(date +%s%N)
   printf '%s' "${1:-{\"hook_event_name\":\"Stop\",\"stop_hook_active\":false\}}" \
-    | PATH="${ONLY_PATH:-${EXTRA_PATH:+$EXTRA_PATH:}$TMP/bin:$PATH}" FIX="$FIX" ASK_URL="${ASKURL-http://plan.test}" PLAN_URL_FILE="${PLANURLFILE-$TMP/no-plan-url}" ASK_KEY="${ASK_KEY-$FAKEKEY}" DREAMTEAM_ASK_KEY_FILE="${KEYFILE-$TMP/no-such-key}" \
+    | PATH="${ONLY_PATH:-${EXTRA_PATH:+$EXTRA_PATH:}$TMP/bin:$PATH}" FIX="$FIX" ASK_URL="${ASKURL-http://plan.test}" PLAN_URL_FILE="${PLANURLFILE-$TMP/no-plan-url}" ASK_KEY="${ASK_KEY-$FAKEKEY}" DREAMTEAM_ASK_KEY_FILE="${KEYFILE-$TMP/no-such-key}" DREAMTEAM_LANE_KEY_DIR="${LANEDIR-$TMP/no-lane-keys}" \
       ASK_WHO="${ASK_WHO-example-lane}" DREAMTEAM_AGENT_ID="${DREAMTEAM_AGENT_ID-}" DREAMTEAM_CONFIG="${CFG:-$TMP/on.json}" \
       TMUX="${TMUXV-/stub/tmux-socket,1,0}" DREAMTEAM_FLOW_BUDGET="${BUDGET-9}" DREAMTEAM_FLOW_MAX_LOGS="${MAXLOGS-8}" DREAMTEAM_FLOW_MAX_ROWS="${MAXROWS-200}" \
       DREAMTEAM_FLOW_LOG="${LOGV-$TMP/callout.log}" DREAMTEAM_FLOW_PROC="${PROCV-/proc}" bash "$HOOK" >"$TMP/out" 2>"$TMP/err" || RC=$?
@@ -457,6 +457,29 @@ reset; printf '%s\n' "$FAKEKEY" > "$TMP/own.key"; list "$(row ffff0020 example-l
 ASK_KEY="" KEYFILE="$TMP/own.key" run
 blocked && grep -q "X-Ask-Key: $FAKEKEY" "$FIX/curl.log" && ! grep -q "$FAKEKEY" "$FIX/argv.log" \
   && pass "the key file seam is read, sent as a header, never in argv" || fail "key file seam: rc=$RC calls=$(calls)"
+
+# 7c) a host with lane keys: the lane's own key is sent as X-Lane-Key, and the ask key is never sent there, whatever holds it
+LK="lk1.example-lane.$(printf '1%.0s' $(seq 64))"; mkdir -p "$TMP/lk" "$TMP/lk-other" "$TMP/lk-empty"
+(umask 077; printf '%s\n' "$LK" > "$TMP/lk/example-lane.key"; printf '%s\n' "$LK" > "$TMP/lk-other/other-lane.key")
+reset; list "$(row ffff0021 example-lane ordered $T0 null)"; KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk" run
+blocked && grep -q "X-Lane-Key: $LK" "$FIX/curl.log" && ! grep -q "X-Ask-Key" "$FIX/curl.log" && ! grep -q "$LK" "$FIX/argv.log" \
+  && pass "a host with lane keys: the lane's own key is sent, never the ask key, never in argv" || fail "lane key: rc=$RC calls=$(calls)"
+reset; list "$(row ffff0022 example-lane ordered $T0 null)"; ASK_WHO="Example-Lane" LANEDIR="$TMP/lk" run
+grep -q "X-Lane-Key: $LK" "$FIX/curl.log" 2>/dev/null && pass "the lane's name is matched in lower case, as the plan's own CLI does" || fail "lane key case: rc=$RC calls=$(calls)"
+# 7d) other lanes have keys here and this one has none: nothing is asked, one line says so, the ask key stays home
+reset; list "$(row ffff0023 example-lane ordered $T0 null)"; KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk-other" run
+allowed && [ "$(calls)" -eq 0 ] && [ "$(loglines)" -eq 1 ] && grep -q "no lane key" "$TMP/callout.log" \
+  && pass "no key of its own on a host with lane keys: allowed, logged, the ask key not sent" || fail "missing lane key: rc=$RC calls=$(calls) lines=$(loglines)"
+# 7e) a lane key others can read, or a symlink to one, is not used, and nothing else is used in its place
+for how in mode link; do
+  rm -rf "$TMP/lk-bad"; mkdir "$TMP/lk-bad"
+  if [ "$how" = mode ]; then cp "$TMP/lk/example-lane.key" "$TMP/lk-bad/"; chmod 644 "$TMP/lk-bad/example-lane.key"; else ln -s "$TMP/lk/example-lane.key" "$TMP/lk-bad/example-lane.key"; fi
+  reset; list "$(row ffff0024 example-lane ordered $T0 null)"; LANEDIR="$TMP/lk-bad" run
+  allowed && [ "$(calls)" -eq 0 ] && [ "$(loglines)" -eq 1 ] && pass "an unsafe lane key file ($how): allowed, logged, nothing sent" || fail "unsafe lane key ($how): rc=$RC calls=$(calls)"
+done
+# 7f) an empty lane key folder is a host without lane keys: the ask key, as before
+reset; list "$(row ffff0025 example-lane ordered $T0 null)"; LANEDIR="$TMP/lk-empty" run
+blocked && grep -q "X-Ask-Key: $FAKEKEY" "$FIX/curl.log" && pass "an empty lane key folder: the ask key, as before" || fail "empty lane key folder: rc=$RC calls=$(calls)"
 
 # 8) stop_hook_active → allowed without a request (the harness already continued once; never loop)
 reset; list "$(row ffff0009 example-lane ordered $T0 null)"

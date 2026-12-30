@@ -14,8 +14,12 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # NOT in this list, because no test can reach it: the start-time check immediately before each kill (sig). It
 # guards the instant between the reading of the table and the signal; a table that changes inside that instant
 # cannot be staged. The reading itself (live) drops a reused pid, and that IS pinned by the stale-id case.
+# Nor the lane key file's own symlink test: stat reads the link itself (mode 777), so the mode test refuses it too.
 # name|sed expression (applied once, must change the copy)
 MUTATIONS=(
+  'lane-key-host-uses-ask-key|s/^if \[ "\$haslk" = 1 \]; then$/if false; then/'
+  'lane-key-sent-as-ask-key|s/^  KEY=""; KEYHDR="X-Lane-Key"$/  KEY=""/'
+  'lane-key-mode-unchecked|s/^    case "\$(timeout .* stat -c %a .*$/    :/'
   'detail-read-as-silence|s/then "unreadable"/then "silent"/'
   'list-rows-unvalidated|s/all(\.rows\[\];/all([];/'
   'list-unvalidated|s/jq -se '"'"'length == 1 and (\.\[0\] | type == "object"/jq -se '"'"'true or length == 1 and (.[0] | type == "object"/'

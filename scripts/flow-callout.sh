@@ -41,7 +41,7 @@
 # not a round because every path here lives on local disk: the plugin tree, ~/.claude/state/dreamteam, the config,
 # the key file. Never point DREAMTEAM_CONFIG, DREAMTEAM_FLOW_LOG or DREAMTEAM_ASK_KEY_FILE at a network mount.
 #
-# Seams (tests/test-flow-callout.sh): ASK_URL · ASK_KEY or DREAMTEAM_ASK_KEY_FILE · ASK_WHO · DREAMTEAM_AGENT_ID ·
+# Seams (tests/test-flow-callout.sh): ASK_URL · ASK_KEY or DREAMTEAM_ASK_KEY_FILE · DREAMTEAM_LANE_KEY_DIR · ASK_WHO · DREAMTEAM_AGENT_ID ·
 # DREAMTEAM_CONFIG · DREAMTEAM_FLOW_LOG · DREAMTEAM_FLOW_BUDGET · DREAMTEAM_FLOW_MAX_LOGS · DREAMTEAM_FLOW_PROC (the
 # process table the clean-up reads, /proc) · curl and tmux from PATH.
 set -uo pipefail
@@ -215,8 +215,29 @@ fi
 for n in "${names[@]}"; do is_lead "$n" && exit 0; done
 WHO="${names[0]}"
 
-# ── (e) the key: $ASK_KEY, else the plan's key file. Without one nothing can be read: say so once, let the stop go.
-KEY="${ASK_KEY:-}"
+# ── (e) the key. On a host that holds lane keys (DREAMTEAM_LANE_KEY_DIR, default ~/.config/plan-realm-watch/lane-keys,
+#        one <lane>.key each): this lane's own, sent as X-Lane-Key. It reads Flow rows only. The ask key opens the whole
+#        plan, so it is never sent there in its place, not even from $ASK_KEY: the rule of the plan's own flow CLI.
+#        Elsewhere: $ASK_KEY, else the plan's key file. Without a key nothing can be read: say so once, let the stop go.
+KEY="${ASK_KEY:-}"; KEYHDR="X-Ask-Key"
+LKD="${DREAMTEAM_LANE_KEY_DIR:-$HOME/.config/plan-realm-watch/lane-keys}"; haslk=0
+for f in "$LKD"/*.key; do if [ -e "$f" ] || [ -L "$f" ]; then haslk=1; break; fi; done
+if [ "$haslk" = 1 ]; then
+  KEY=""; KEYHDR="X-Lane-Key"
+  for n in "${names[@]}"; do
+    n="${n,,}"; [[ "$n" =~ ^[a-z0-9][a-z0-9_-]{0,39}$ ]] || continue
+    KF="$LKD/$n.key"
+    # this user's own regular file, no symlink, readable by nobody else; the read bounded as below
+    if [ ! -f "$KF" ] || [ -L "$KF" ] || [ ! -O "$KF" ]; then continue; fi
+    case "$(timeout -k 1 "$(readcap)" stat -c %a -- "$KF" 2>/dev/null)" in 600|400) ;; *) continue ;; esac
+    KEY="$(timeout -k 1 "$(readcap)" head -c 200 -- "$KF" 2>/dev/null | tr -d '[:space:]')" || KEY=""
+    [ -z "$KEY" ] || break
+  done
+  if [ -z "$KEY" ]; then
+    note "no lane key of ${names[*]} in $LKD (this user's own file, mode 0600), and the ask key is not sent on a host with lane keys: open rows not checked"
+    exit 0
+  fi
+fi
 if [ -z "$KEY" ]; then
   KF="${DREAMTEAM_ASK_KEY_FILE:-$HOME/Projects/plan.realm.watch/data/ask.key}"
   # a regular file only (a FIFO or a device at the key path never reaches the read, r4), the read bounded to 1 s (a
@@ -255,7 +276,7 @@ URL="${ASK_URL:-$(plan_url_file)}"; URL="${URL:-http://127.0.0.1:7810}"; URL="${
 # the key reaches curl on stdin (-H @-), never in argv: /proc/<pid>/cmdline is readable by every process of this uid
 get() { # get <url> <max-ms>; a reply over 1 MiB is refused (the ledger's list is kilobytes)
   local m="$2" l; l=$(left); [ "$l" -ge 200 ] || return 28; [ "$m" -le "$l" ] || m="$l"
-  printf 'X-Ask-Key: %s\n' "$KEY" | curl -fsS -m "$(secs "$m")" --max-filesize 1048576 -H @- -H "X-Ask-Who: $WHO" -H "Accept: application/json" "$1"
+  printf '%s: %s\n' "$KEYHDR" "$KEY" | curl -fsS -m "$(secs "$m")" --max-filesize 1048576 -H @- -H "X-Ask-Who: $WHO" -H "Accept: application/json" "$1"
 }
 MAX_ROWS="${DREAMTEAM_FLOW_MAX_ROWS:-200}"; case "$MAX_ROWS" in ''|*[!0-9]*) MAX_ROWS=200 ;; esac
 
