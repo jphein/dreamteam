@@ -25,7 +25,7 @@ chmod +x "$TMP"/*.sh
 export SRC_FX="$F" SRC_REGISTRY="$TMP/reg.sh" SRC_POKE="$TMP/poke.sh" SRC_SSH="$TMP/ssh.sh" SRC_HOST=familiar SRC_STATE="$TMP/st"
 # pane <ctx%> <used> <total>: an idle pane, empty box, the status line "ctx N% (USED/TOTAL)"
 pane() { printf '● out\n╭────────╮\n│ ❯  │\n╰────────╯\n  ctx %s%% (%s/%s)\n' "$1" "$2" "$3" > "$F/cap.1"; }
-run() { OUT=$(bash "$SC" "$@" 2>&1); RC=$?; }
+run() { OUT=$(bash "$SC" "$@" 2>&1); }
 nlog() { [ -f "$F/poke.log" ] && wc -l < "$F/poke.log" || echo 0; }
 clear_markers() { rm -f "$TMP/st/nudged-a" "$TMP/st/tried-a" "$F/poke.log"; }   # as if the 6 h and 30 min holds ran out
 printf 'a\tserialhub\tno\t-\t/x\tm\n' > "$F/registry"; echo %1 > "$F/panes.a"
@@ -40,7 +40,7 @@ clear_markers; pane 61 610k 1M; run
 [ "$(nlog)" = 0 ] && ok "61 % right after the compact is not sent again (under 610k + 300k)" || bad "re-sent at the floor: $(cat "$F/poke.log")"
 pane 62 620k 1M; run
 [ "$(nlog)" = 0 ] && ok "62 % is still under the floor + room: not sent" || bad "62 % sent"
-grep -qF 'pane a@serialhub: ctx 62% → /compact held (under its floor 610k + room 300k: re-arms at 910k)' <<< "$OUT" && ok "the held line names the floor and where it re-arms" || bad "no floor line: $OUT"
+grep -qF 'pane a@serialhub: ctx 62% → /compact held (under its floor 610k + room 300k: re-arms at 900k, the 90 % cap)' <<< "$OUT" && ok "the held line names the floor, where it re-arms and the cap" || bad "no floor line: $OUT"
 # 4. above floor + room it is sent
 pane 91 910k 1M; run
 [ "$(nlog)" = 1 ] && ok "91 % (910k, at floor + room) is sent" || bad "91 % not sent: $OUT"
@@ -58,15 +58,16 @@ rm -f "$TMP"/st/*; echo 60000 > "$TMP/st/floor-a"; clear_markers; pane 50 100k 2
 # 8. the re-arm point never passes 90 % of the window: floor 700k, 91 % is sent
 rm -f "$TMP"/st/*; echo 700000 > "$TMP/st/floor-a"; clear_markers; pane 91 910k 1M; run
 [ "$(nlog)" = 1 ] && ok "floor 700k: re-arm capped at 900k, 91 % is sent" || bad "cap missing: $OUT"
-# 9. a floor file that is not a number is ignored (flat rule), never trusted
-rm -f "$TMP"/st/*; echo 'x' > "$TMP/st/floor-a"; clear_markers; pane 50 500k 1M; run
+# 9. a floor file that is not a whole decimal number is ignored (flat rule), never trusted: "0x7FFFF" would be 524k to
+#    bash arithmetic and hold this 50 % pane
+rm -f "$TMP"/st/*; echo '0x7FFFF' > "$TMP/st/floor-a"; clear_markers; pane 50 500k 1M; run
 [ "$(nlog)" = 1 ] && ok "a garbled floor file falls back to the flat 45 %" || bad "garbled floor: $OUT"
 # 10. dry run records no send (no await marker)
 rm -f "$TMP"/st/*; clear_markers; pane 72 720k 1M; run --dry-run
 [ ! -e "$TMP/st/await-floor-a" ] && ok "--dry-run leaves no floor-await marker" || bad "dry run wrote await"
 # 11. a 1.2M-style total with a decimal is read ("1.2M" = 1200000): floor 500k, 60 % (720k) is held
 rm -f "$TMP"/st/*; echo 500000 > "$TMP/st/floor-a"; clear_markers; pane 60 720k 1.2M; run
-[ "$(nlog)" = 0 ] && grep -qF 're-arms at 800k' <<< "$OUT" && ok "a 1.2M window: held under 800k" || bad "1.2M window: $OUT"
+[ "$(nlog)" = 0 ] && grep -qF 're-arms at 800k)' <<< "$OUT" && ok "a 1.2M window: held under 800k" || bad "1.2M window: $OUT"
 
 echo "---"; echo "test-compact-floor: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
