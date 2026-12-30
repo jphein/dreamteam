@@ -310,4 +310,17 @@ m "mail-from: a kept exit 22 is not said"         $LB '    echo "lane-launch-lib
 m "mail-from: exit 78 (a config failure) unsaid"  $LB ' || [ "$wrc" = 78 ]; then' ' || false; then'
 m "mail-from: a kept exit 22 hides raven's cause" $LB '$(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)' '?'
 m "mail-from: the name is never exported"         $LB "local cmd=\"bash -lc '. \$ENVF; \${mf}claude" "local cmd=\"bash -lc '. \$ENVF; claude"
+# R12 (Flow deeae0d0): a lane whose tmux session is not its name (lane squire in session ember). ONLY='^session' runs these
+m "session: the record never writes session="    $G "|| printf 'session=%s\\n' \"\$R_session\"; }" "|| :; }"
+m "session: a reader refuses session="           $G '      session) [[ "$v" =~ $RX_NAME ]]' '      sessionX) [[ "$v" =~ $RX_NAME ]]'
+m "session: a record may name the lead's session" $G '      session) [[ "$v" =~ $RX_NAME ]] && [ "$v" != "$LEAD" ] && [ "$v" != spire ] ||' '      session) [[ "$v" =~ $RX_NAME ]] ||'
+m "session: alive looks only for the name"       $G '    s=${R_session:-$R_name}                                   # the tmux' '    s=$R_name                                   # the tmux'
+m "session: two lanes may share a session"       $G '    if other=$(session_owner "${R_session:-$R_name}" "$name"); then' '    if false; then'
+m "session: the hook writes the session's name"  $G '      if owner=$(session_owner "$name" ""); then name=$owner; fi' '      :'
+m "session: relaunch starts the name's session"  $L 'launch "$name" "$cwd" "$sid" "$model" "$ses"' 'launch "$name" "$cwd" "$sid" "$model" "$name"'
+m "session: tmux is given the lane's name"       $LB '-s "$ts" -x 200' '-s "$1" -x 200'
+m "session: launch looks for the name's session" $LA 'if tm has-session -t "=$tses" 2>/dev/null' 'if tm has-session -t "=$name" 2>/dev/null'
+m "session: launch never records the session"    $LA ' --parked no --session "$ses" >/dev/null' ' --parked no >/dev/null'
+m "session: the session verb prints the name"    $G "    printf '%s\\n' \"\${R_session:-\$R_name}\" ;;" "    printf '%s\\n' \"\$R_name\" ;;"
+m "hookses: a session named for the lane takes a record of another session" $G '        [ -z "$R_session" ] || [ "$R_session" = "${pane%%:*}" ] || {' '        true || {'
 echo "perturb-lane-registry: $red red, $notred still green, $to timed out, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ] && [ "$to" -eq 0 ]
