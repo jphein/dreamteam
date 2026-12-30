@@ -721,8 +721,9 @@ def require_github_name(target: str) -> None:
 
     GitHub answers a transferred or renamed repository's old name, and a name in another case, with a redirect, so a
     post lands on the right PR; but the signed text carries the name as typed, and scripts/pr-merge.sh verifies the
-    name GitHub gives. A stamp for jphein/palace-daemon#493 posted to techempower-org/palace-daemon#493 and did not
-    verify there. Read before anything is signed: an unreadable name is a tool failure, and nothing is posted."""
+    name it is given ($1), which the lane takes from GitHub. A stamp for jphein/palace-daemon#493 posted to
+    techempower-org/palace-daemon#493 and did not verify under that name. Signing only GitHub's name gives every stamp
+    one spelling. Read before anything is signed: an unreadable name is a tool failure, and nothing is posted."""
     owner, repo, n = parse(target)
     got = gh(f"repos/{owner}/{repo}")
     full = got.get("full_name") if isinstance(got, dict) else None
@@ -730,7 +731,7 @@ def require_github_name(target: str) -> None:
         raise ToolFailed(f"repos/{owner}/{repo}: no full_name in GitHub's answer; nothing signed")
     if full != f"{owner}/{repo}":
         raise Refused(f"{owner}/{repo} is not GitHub's name for that repository: use {full}#{n} "
-                      f"(the signature covers the name, and pr-merge.sh verifies GitHub's)")
+                      f"(the signature covers the name as typed; a stamp is signed only for GitHub's name)")
 
 
 def main(argv: list[str]) -> int:
