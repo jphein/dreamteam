@@ -28,7 +28,9 @@ chmod +x "$t/gh"; printf '#!/bin/sh\nexit 0\n' > "$t/gate"; chmod +x "$t/gate"
 sen_stamp_key "$t/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
 SS=$(sen_stamp o/r 7 "$HEAD")
 export T="$t" HEAD SS DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate"
-run(){ : > "$t/calls"; out=$(bash "$M" "$@" o/r 7 2>&1); rc=$?; }
+LIM=${PR_MERGE_TEST_LIMIT:-60}   # a call that never returns is ended, and the suite with it (tests/test-pr-merge-bounded.sh)
+spun(){ case $rc in 124|137) echo "FAIL: pr-merge.sh was still running after ${LIM}s: ended, the suite stops here"; exit 1 ;; esac; }
+run(){ : > "$t/calls"; out=$(timeout -k 5 "$LIM" bash "$M" "$@" o/r 7 2>&1); rc=$?; spun; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
 BASE=main run
