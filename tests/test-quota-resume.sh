@@ -688,6 +688,21 @@ t "…the pane looked at again before Enter, and once more for the read-back" ba
 sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/continue (auto-resume: per-seat usage wall, a seat serves again) [07:12:03]/" "$SEATFX" > "$T/seatpane"
 sstart; working_pane "$T/seatpane.second"; sreal
 t "the previous version's text left in the box is ours too: Enter alone, no text typed" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1"' _ "$T/tmux.log"
+# Flow 74628087 (Oracle r1 on dt 860, low note): our text RENDERED at 40 columns, the narrowest pane it must fit. The
+# fixture is laid out at 40 columns with the 12-05 capture's escapes (mk: rules exactly 40 wide, the footer cut to fit):
+# every line fits, the frame holds the one ❯ line, and our left text there is ours: Enter alone.
+F40="$ROOT/tests/fixtures/seat-wall-40col-pane.txt"
+t "the 40-column render: every line fits 40 columns and the frame holds only the ❯ line with our text" python3 -I -c 'import re, sys
+sys.path.insert(0, sys.argv[2]); import quota_resume as q
+raw = open(sys.argv[1], encoding="utf-8").read()
+w = max(len(re.sub(r"\x1b\[[0-9;]*m", "", l)) for l in raw.split("\n"))
+sys.exit(not (w <= 40 and q.not_a_composer(raw) == "" and q.OUR_LEFT.fullmatch(q.pane_state(raw)[1])))' "$F40" "$ROOT/scripts"
+cp "$F40" "$T/seatpane"; sstart; working_pane "$T/seatpane.second"; sreal
+t "…and our text left in that 40-column box gets Enter alone" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 1 ] && grep -qxF "tmux send-keys -t %7 Enter" "$1"' _ "$T/tmux.log"
+# the control: the same pane at 30 columns, where the text wraps onto a second line inside the frame: no Enter
+awk '/─/ { sub(/─+/, "──────────────────────────────") } /❯/ { print substr($0, 1, 30); print substr($0, 31); next } { print }' "$F40" > "$T/seatpane"
+sstart; working_pane "$T/seatpane.second"; sreal
+t "…the control: at 30 columns the text wraps inside the frame and gets no key at all" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ]' _ "$T/tmux.log"
 sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/$OURS/" "$SEATFX" > "$T/seatpane"
 # Oracle r1 on PR 736 (medium): Enter took our text, the box is EMPTY at the read-back and the notice is still up: a
 # bounce, not "resumed" (the first look held our typed text, so a plain "the box changed" read called it resumed)
