@@ -64,7 +64,7 @@ Haiku included, or a paid API) only when the local answer fails that task's chec
 | brief and digest summaries; log and transcript digests | `brief-summary` | katana-qwen35-9b, then B60 | a line it cites is not in the source |
 | dream judging | `dream-judge` | B60 | the verdict does not parse to the rubric's fields |
 | ask and card wording; commit-message and changelog drafts | `ask-wording` | B60 | the ask gateway refuses it, or the caller's format check fails |
-| first-pass code-review lens | `code-review-lens` | B60 | no finding names a file:line in the diff |
+| first-pass code-review lens | `code-review-lens` | B60 | the answer is neither a finding with a file:line in the diff nor an explicit "no findings" |
 | embeddings | `embed` | familiar-nomic-embed | none: local only, fails closed (one vector space) |
 | household text (Home Assistant) | `ember` | B60 | none: local only, never a cloud provider |
 
@@ -76,15 +76,17 @@ B60 is Ember's model, `b60-qwen36-coder`, on familiar's Arc Pro B60.
 - **Not local-grade:** deployed infrastructure, security and guard code, legal, money, anything sent as JP, code changes
   across several files, and the cross-model review (`xreview`). These stay on the paid tables.
 - **When a local model does not answer,** the gateway moves on along the alias's chain. The four sorting, summary and
-  judging aliases end on credit-funded cloud models (Nebius, then Bedrock), which the CHECK counts as neither local nor
-  paid. The gateway cannot see a bad answer: the caller runs the check in the table.
+  judging aliases end on credit-funded cloud models (Nebius, then Bedrock), and `ask-wording` on Nebius. That fallback is
+  allowed and is not a paid use under this rule; the CHECK counts it as neither local nor paid. The gateway cannot see a
+  bad answer: the caller runs the check in the table.
 
-Mechanism: the forge's routing rule `local-first` refuses an alias marked `mechanical: true` whose chain does not start on
-a local model. CHECK local-model-share (teamclaude, Mondays 05:20, Flow 50167443) reads a week of the gateway's spend
-log: calls and tokens served local and paid, per key alias, on those aliases (`mail-sort`, `star-route`, `brief-summary`,
-`dream-judge`, `embed`). It fails on any paid call and names the key; a week with no calls is a warn, never an ok. Not
-covered, no mechanism yet (2026-12-29): the other aliases, and table work a lane gives straight to a Claude seat or a
-Haiku subagent, which never reaches the gateway.
+Mechanism: the forge's routing rule `local-first` refuses an alias marked `mechanical: true` whose chain does not start
+on a local model. CHECK local-model-share (teamclaude, Mondays 05:20, Flow 50167443) reads a week of the gateway's
+spend log: calls and tokens served local and paid, per key alias, on those aliases (`mail-sort`, `star-route`,
+`brief-summary`, `dream-judge`, `embed`). It fails on any call served by a provider it lists as paid and names the key;
+a provider it does not know, a week in which no local model served a call, and a week with no calls are each a warn,
+never an ok. Not covered, no mechanism yet (2026-12-29): the other aliases, and table work a lane gives straight to a
+Claude seat or a Haiku subagent, which never reaches the gateway.
 
 ## Lane hosts
 
