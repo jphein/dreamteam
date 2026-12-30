@@ -58,7 +58,8 @@ stop() { kill -KILL -- "-$LOOP" 2>/dev/null; wait "$LOOP" 2>/dev/null; }
 
 # 1. a watch killed outright is back, and the reader is told once
 PC_RESTART_MIN=1 start watcher "$TMP/o1"
-wait_for "$TMP/o1" "message 7" 8; kill -KILL "$(tail -1 "$TMP/runs")"
+ok "1 a message arrives while its watch still runs (mawk held it until the end)" 'wait_for "$TMP/o1" "[plan-chat] message 7" 8 && kill -0 "$(tail -1 "$TMP/runs")"' "$TMP/o1"
+kill -KILL "$(tail -1 "$TMP/runs")"
 ok "1a a watch that was SIGKILLed is run again and watches" 'wait_for "$TMP/o1" "[plan-chat] message 7" 8 2' "$TMP/o1"
 ok "1b its end is one line with the exit code" '[ "$(grep -cF "[plan-chat] watch ended (rc 137); running it again in 1 s" "$TMP/o1")" = 1 ]' "$TMP/o1"
 ok "1c the listening line stays dropped" '! grep -q listening "$TMP/o1"' "$TMP/o1"

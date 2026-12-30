@@ -87,11 +87,17 @@ plan_chat_loop() {
   }
   while true; do
     t0=$(date +%s)
-    "$pc" watch 2>&1 | awk -v told="$told" '
-      /^plan-chat watch: another watch is already running/ { held = 1; next }
-      /^plan-chat watch: listening/ { if (told != "") { print "watch.lock taken; listening again"; fflush() } next }
-      { print; fflush() }
-      END { exit held ? 3 : 0 }' | lineout '[plan-chat] '
+    "$pc" watch 2>&1 | {   # a bash read passes each line on at once; mawk keeps a pipe's lines until the writer ends
+      held=0
+      while IFS= read -r l || [ -n "$l" ]; do
+        case $l in
+          "plan-chat watch: another watch is already running"*) held=1 ;;
+          "plan-chat watch: listening"*) [ -z "$told" ] || printf '%s\n' "watch.lock taken; listening again" || exit 1 ;;
+          *) printf '%s\n' "$l" || exit 1 ;;
+        esac
+      done
+      [ "$held" -eq 0 ] || exit 3
+    } | lineout '[plan-chat] '
     st=("${PIPESTATUS[@]}")   # one copy: the next command resets it
     [ "${st[2]}" -eq 0 ] || return 1
     if [ "${st[1]}" -eq 3 ]; then
