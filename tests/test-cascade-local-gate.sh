@@ -22,7 +22,8 @@ case "$*" in
   *"/pulls/7 "*".state"*) printf 'open\tfalse\tbr\tmain\t%s\ta change\n' "$HEAD" ;;           # the cascade's read
   *"/compare/main...br "*) echo 0 ;;                                                       # behind_by: up to date
   *"/compare/main...$HEAD"*) cat "$T/files" ;;                                             # pr-merge's file list
-  *"/issues/"[78]"/comments"*) printf 'page\nc'; printf 'sen-stamp: %s' "$HEAD" | base64 -w0; echo ;;
+  *"/issues/7/comments"*) printf 'page\nc'; printf '%s' "$SS7" | base64 -w0; echo ;;
+  *"/issues/8/comments"*) printf 'page\nc'; printf '%s' "$SS8" | base64 -w0; echo ;;
   *"-X PUT"*"/pulls/7/merge"*) printf 'true\tPull Request successfully merged\t%s\n' "$MERGE40" ;;
   *"/commits/$MERGE40"*".commit.tree.sha"*) echo "$TREE" ;;
   *"/commits/$HEAD"*".commit.tree.sha"*) echo "$TREE" ;;
@@ -40,7 +41,10 @@ printf '%s\n' "$@" > "$T/lgs-args"; echo called >> "$T/lgs-calls"
 FAKE
 printf '#!/bin/sh\nexit 0\n' > "$t/gate"
 chmod +x "$t/gh" "$t/lgs" "$t/gate"
-export T="$t" HEAD MERGE40 TREE DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
+. "$(dirname "$0")/lib/sen-stamp-key.sh"   # a THROWAWAY key in this test's temp dir (Flow 9358f391)
+sen_stamp_key "$t/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
+SS7=$(sen_stamp o/r 7 "$HEAD"); SS8=$(sen_stamp o/r 8 "$HEAD")
+export T="$t" HEAD SS7 SS8 MERGE40 TREE DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
 run(){ : > "$t/calls"; rm -f "$t/lgs-args" "$t/lgs-calls"; out=$(bash "$C" "$@" 2>&1); rc=$?; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 posted(){ [ -s "$t/lgs-calls" ]; }

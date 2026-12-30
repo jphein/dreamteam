@@ -82,6 +82,8 @@ GHEOF
 chmod +x "$TMP/gh"
 export STUB_FIX="$FIX" STUB_LOG="$TMP/calls.log"
 : > "$TMP/calls.log"
+. "$(dirname "$0")/lib/sen-stamp-key.sh"   # a THROWAWAY key in this test's temp dir (Flow 9358f391)
+sen_stamp_key "$TMP/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
 GHENV=(DREAMTEAM_GH="$TMP/gh" STUB_FIX="$FIX" STUB_LOG="$TMP/calls.log")
 
 fixture() { cat > "$FIX/$1.json"; }
@@ -112,7 +114,7 @@ JSON
   fixture "GET_repos_o_r_compare_$7...$2" <<< '{"files":[{"filename":"README.md"}]}'
   fixture "GET_repos_o_r_git_ref_heads_$(printf %s "$6" | tr / _)" <<< "{\"object\":{\"sha\":\"$2\"}}"
   # and Sen's stamp at that head: every merge through pr-merge.sh needs one (Flow 696adf23)
-  fixture "GET_repos_o_r_issues_$1_comments" <<< "[{\"author_association\":\"OWNER\",\"body\":\"sen-stamp: $2\"}]"
+  jq -cn --arg b "$(sen_stamp o/r "$1" "$2")" '[{author_association: "OWNER", body: $b}]' | fixture "GET_repos_o_r_issues_$1_comments"
 }
 
 RC=0; OUT=""
