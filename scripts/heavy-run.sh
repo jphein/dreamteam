@@ -77,7 +77,8 @@
 # lh.site-a.example. and LH.Site-A.Example all name it; lh.site-b.example does not), is run here, without ssh; any other
 # host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
-# A set HEAVY_RUN_MAX_HOLD goes to the host with the job (the hold is enforced there); no other HEAVY_RUN_* does.
+# A set HEAVY_RUN_MAX_HOLD goes to the host with the job (the hold is enforced there), and so does a set
+# HEAVY_RUN_MUTANT_HOSTS (the far side's perturb bar reads it again); no other HEAVY_RUN_* does.
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
@@ -139,6 +140,14 @@
 #   --small on the lane's own host (a lane host on the gate list
 #   included: the bar is for heavy runs only, and HEAVY_RUN_LANE_HOSTS never lifts it). The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
+#   MUTANT-OK GATE HOSTS (Flow 654c8f86: with one host for every mutant run, its 3 h dark on 2026-12-30 stalled every
+#   mutant run in the fleet): a gate host on HEAVY_RUN_MUTANT_HOSTS (a HOST LIST, default empty, so the bar is as
+#   before) takes a heavy perturb or mutant job aimed at it by name (this host, or --host NAME). Nothing else changes
+#   for that job: it takes a ticket in the same heavy queue, behind every run already waiting, under the same lane cap,
+#   admission limits, load hold and hold cap; it is never put ahead of a gate run. Every gate host not on the list keeps
+#   the bar exactly, and --host auto keeps it whatever the list says (it may pick an unflagged host: name the host).
+#   A list and not a per-host flag: one reader (hostlist(), below) for every host list, and the caller's environment
+#   decides, as for the other two lists (HOST LISTS); a --host run carries it, since ssh carries no environment.
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
@@ -285,8 +294,8 @@
 #   compared against it. A nonzero job exit is the run's status as it is, unread. Without the flag nothing changes.
 #   Detached, capped and --host runs carry it.
 #
-# HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
-# --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
+# HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS, HEAVY_RUN_MUTANT_HOSTS; one reader, hostlist(), for the --small
+# refusal, the perturb bar and --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
 # entry is lowercased. Both lists, and an explicit --host, are read once, before any class goes its way: a heavy job,
 # --small, --probe (heavy or small), --host, --detach and the cap alike. An entry (or --host) that is not a host name is
 # 22, CMD not run, nothing started: a list that cannot be read never silently drops a gate host. A host name: labels
@@ -718,10 +727,12 @@ if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ]; then
 fi
 GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
 LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane's own host: --small runs there (see the header)
+MUTOK=${HEAVY_RUN_MUTANT_HOSTS-}              # gate hosts that take a heavy perturb or mutant job (MUTANT-OK GATE HOSTS)
 # Both lists, an explicit --host and this host's name are read here, once, before any class goes its way (a heavy job,
 # --small, --probe, --host, --detach, the cap): a list that cannot be read is 22 for every one of them (HOST LISTS).
 hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}")
 hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}")
+hostlist HEAVY_RUN_MUTANT_HOSTS "$MUTOK"; ML=("${HL[@]}")
 if [ -n "$HOST" ] && [ "$HOST" != auto ]; then okname "$(lc "$HOST")" || { echo "heavy-run: not a host name: $(clean "$HOST" 64)" >&2; exit 22; }; fi
 myname() {   # sets MYNAME; 0 only when a hostname call succeeded and the whole of what it gave is a host name (HOST LISTS)
   MYNAME=$(hostname -s 2>/dev/null) || MYNAME=$(hostname 2>/dev/null) || { MYNAME=""; return 1; }
@@ -810,7 +821,10 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
   if [ "$HOST" = auto ]; then ongate=1
   else tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); for g in "${GL[@]}"; do [ "$(ident "$g")" != "$tgt" ] || ongate=1; done; fi
   if [ "$ongate" = 1 ] && perturbish "$@"; then
-    echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
+    mok=0   # a gate host on HEAVY_RUN_MUTANT_HOSTS, aimed at by name; --host auto never (see MUTANT-OK GATE HOSTS)
+    if [ "$HOST" != auto ]; then for m in "${ML[@]}"; do [ "$(ident "$m")" != "$tgt" ] || mok=1; done; fi
+    [ "$mok" = 1 ] || { echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule) unless HEAVY_RUN_MUTANT_HOSTS names it (and --host auto never): run it with --small on the lane's own host" >&2; exit 22; }
+    echo "heavy-run: a perturbation or mutant run on a mutant-ok gate host ($(clean "$tgt" 64), HEAVY_RUN_MUTANT_HOSTS): it queues as any heavy job" >&2
   fi
 fi
 readsshard() {   # a CMD word, or a non-comment line of the job script CMD runs, names HEAVY_RUN_SHARD or heavy_run_shard_take
@@ -987,7 +1001,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   att=""; ! islocal "$pick" || att=" --attached"
   # the hold cap and the admission limits set here go with the run (friction 2026-12-25 04:26); ssh carries no
   # environment, so without this the far side applied its own defaults. Each was checked above (a bad one is 22).
-  for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do
+  for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_MUTANT_HOSTS; do
     [ -z "${!v:-}" ] || run="$run && export $v=$(q "${!v}")"
   done
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"

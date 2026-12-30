@@ -209,5 +209,12 @@ mutant "record: write failure kills" '2>/dev/null || echo "heavy-run: cannot wri
 mutant "record: none on a memory give-up" '(now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' '(now $(memavail) MB); CMD not run" >&2; exit 75; }'
 mutant "record: slot 1 holder only" '  local k h p w' '  local k h p w SLOTS=1'   # the loop line has 6 sites: shadow SLOTS inside holder_who
 mutant "record: default path"       '${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}' '${HEAVY_RUN_JOBLOG:-$HOME/.cache/jobs.log}'
+# MUTANT-OK GATE HOSTS (Flow 654c8f86)
+mutant "mutant-ok: list ignored"    'mok=1; done; fi'                              'mok=0; done; fi'
+mutant "mutant-ok: any gate host"   'for m in "${ML[@]}"; do [ "$(ident "$m")" != "$tgt" ] || mok=1; done' 'for m in "${ML[@]}"; do mok=1; done'
+mutant "mutant-ok: auto lifts too"  'if [ "$HOST" != auto ]; then for m in' 'if true; then tgt=${tgt:-$MYID}; for m in'
+mutant "mutant-ok: raw names"       'for m in "${ML[@]}"; do [ "$(ident "$m")" != "$tgt" ]' 'for m in "${ML[@]}"; do [ "$m" != "$tgt" ]'
+mutant "mutant-ok: no host list"    'hostlist HEAVY_RUN_MUTANT_HOSTS "$MUTOK"; ML=("${HL[@]}")' 'read -r -a ML <<< "$MUTOK"'
+mutant "mutant-ok: not over ssh"    'HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_MUTANT_HOSTS; do' 'HEAVY_RUN_MAX_PAYLOAD; do'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
