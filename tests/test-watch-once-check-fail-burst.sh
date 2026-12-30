@@ -78,6 +78,26 @@ done
 printf '#!/usr/bin/env bash\necho "plan-chat watch: listening"; printf "%%s\\n" "one" "two" "three"; exec sleep 300\n' > "$TMP/bin/plan-chat-stub"; chmod +x "$TMP/bin/plan-chat-stub"
 EXTRA='plan_chat_loop plan-chat-stub "$SEN_WATCH_STATE" &' once i > "$TMP/i.out"
 eq "a [plan-chat] message of three lines is printed whole, and its end is no event" "$(tr '\n' '|' < "$TMP/i.out")" "[plan-chat] one|[plan-chat] two|[plan-chat] three|"
+# a [plan-chat] message that plan-chat has written and marked, still in the loop's two stages when another source's event ends
+# the watch. sen-watch.sh's own line starts the loop (its wrapper sends the TERM); only plan-chat is a stub
+export PC_N PC_LEN
+PCRUN='export -f lineout plan_chat_loop; DWP=$CF_DIR/die-with-parent.py; STATE=$SEN_WATCH_STATE; '"$(grep '^DIE_WITH_PARENT_PPID=.*plan_chat_loop ' "$ROOT/scripts/sen-watch.sh")"'
+until [ -e "$SEN_WATCH_STATE/marked" ]; do sleep 0.01; done; echo "first event"; sleep 300'
+cat > "$TMP/bin/pc-waiting" <<'EOF'
+#!/usr/bin/env bash
+for ((i = 0; i < PC_N; i++)); do printf "%0${PC_LEN}d\n" "$i" || exit 1; done; echo x > "$SEN_WATCH_STATE/marked"; exec sleep 300
+EOF
+mkdir "$TMP/slow"; cat > "$TMP/slow/python3" <<'EOF'
+#!/usr/bin/env bash
+[ "${LINEOUT_P:-}" != "[plan-chat] " ] || sleep 0.3
+exec "$REAL_PY" "$@"
+EOF
+chmod +x "$TMP/bin/pc-waiting" "$TMP/slow/python3"
+for i in 0 1 2 3; do PC_N=1 PC_LEN=9 PLAN_CHAT="$TMP/bin/pc-waiting" EXTRA="$PCRUN" once "k$i" > "$TMP/k$i.out"; done
+eq "a waiting [plan-chat] message and another event, four starts: each message marked is printed" "$(cat "$TMP"/k?/marked | wc -l) $(cat "$TMP"/k?.out | grep -c '^\[plan-chat\] 000000000$')" "4 4"
+# 28 long lines while the last stage is slow to start: a pipe holds 16 of them, so the reader still has 12 to pass on
+REAL_PY=$(command -v python3) PATH="$TMP/slow:$PATH" PC_N=28 PC_LEN=3000 PLAN_CHAT="$TMP/bin/pc-waiting" EXTRA="$PCRUN" once j > "$TMP/j.out"
+eq "what is still in both stages is printed too" "$(wc -l < "$TMP/j/marked") $(grep -c '^\[plan-chat\] 0*[0-9]*$' "$TMP/j.out") $(grep -c '^first event$' "$TMP/j.out")" "1 28 1"
 # a frozen wrapper passes no TERM on and KILLs nothing, so only the drain's own limit ends the reading
 EXTRA='echo "first event"; kill -STOP $PPID; while sleep 0.2; do echo "[check-fail] CHECK n fail · $((++n))"; done' once g > "$TMP/g.out"; rc=$?
 eq "a frozen wrapper and a source that goes on do not hold the watch" "$rc $(head -n 1 "$TMP/g.out")" "0 first event"
