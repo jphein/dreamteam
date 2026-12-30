@@ -1,0 +1,117 @@
+#!/usr/bin/bash -p
+# test-foreign-uid: runs a fixed test job as another local account (nobody, uid 65534) or as root, for test suites
+# that need a second uid on this host. install.sh puts it at /usr/local/sbin/test-foreign-uid (root:root 0755) and its
+# scripts in /usr/local/lib/test-foreign-uid/ (root:root 0644). A user runs it through sudo, as root, under one sudoers
+# line per verb. It reads nothing but its arguments (and SUDO_UID for chown-test), and checks each one itself:
+#
+#   test-foreign-uid probe nobody|root                 prints the uid that account's jobs run as (65534, or 0)
+#   test-foreign-uid node nobody|root post PORT        POST /v1/messages to 127.0.0.1:PORT with a fixed body; prints the status
+#   test-foreign-uid node nobody send-exit PORT        writes that request on a raw socket to 127.0.0.1:PORT and exits; prints "sent"
+#   test-foreign-uid node nobody listen                an HTTP listener on 127.0.0.1 (a free port): prints "PORT n", then
+#                                                      "SEEN <x-api-key> <authorization>" for each request; ends on SIGTERM or after 40 s
+#   test-foreign-uid hold nobody UUID SECONDS          a process tagged "lw-other --resume=UUID" in its own session; sleeps SECONDS (1-60)
+#   test-foreign-uid release nobody UUID               ends nobody's processes tagged "lw-other --resume=UUID" (exit 1: there were none)
+#   test-foreign-uid chown-test nobody PATH            gives the caller's own regular file PATH (one link when checked) to nobody
+#   test-foreign-uid chown-test root PATH --mode 644   gives it to root, mode 0644 (or --mode 600: 0600)
+#
+# PORT: 1024-65535, decimal, no leading zero. UUID: lower-case 8-4-4-4-12 hex. PATH: absolute, no empty, . or .. part,
+# no symbolic link anywhere in it, in the caller's runtime dir /run/user/<caller uid>/ (its own, 0700) and on that dir's
+# filesystem, which is not /tmp's, /var/tmp's or /dev/shm's; the caller is the uid sudo puts in SUDO_UID, and the file
+# must be that uid's. Anything else: exit 2, one line, nothing runs.
+#
+# What runs as nobody is always a root-owned fixed file: /usr/bin/id, node with a script from the lib dir, or bash
+# with the lib dir's hold.sh. Never a path the caller names. setpriv drops to 65534:65534 with no supplementary
+# groups and no new privileges. Every job starts in / with an empty environment. Before anything runs, every file it
+# will execute or read as a script, and every directory above it (as named and as resolved), must be owned by root
+# and writable by no one else (exit 3 when not).
+set -euo pipefail
+# CONSTANTS: tests/test-test-foreign-uid.sh rewrites these lines in a copy of this file, and nothing else.
+LIB=/usr/local/lib/test-foreign-uid
+NODE=/usr/bin/node
+SETPRIV=/usr/bin/setpriv
+SETSID=/usr/bin/setsid
+PYTHON=/usr/bin/python3
+PKILL=/usr/bin/pkill
+ID=/usr/bin/id
+BASHBIN=/usr/bin/bash
+OWNER_UID=0
+NEED_ROOT=1
+HARDLINKS=/proc/sys/fs/protected_hardlinks
+RUNTIME=/run/user
+# END CONSTANTS
+PATH=/usr/bin:/usr/sbin; export PATH
+umask 022
+cd /
+NOBODY=65534
+DROP=("$SETPRIV" "--reuid=$NOBODY" "--regid=$NOBODY" --clear-groups --no-new-privs --)
+
+clean() { printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | head -c 120; }
+no() { printf 'test-foreign-uid: refused: %s\n' "$1" >&2; exit 2; }
+account() { case $1 in nobody|root) ;; *) no "the account is nobody or root, not '$(clean "$1")'" ;; esac; }
+port() { [[ $1 =~ ^[1-9][0-9]{3,4}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 65535 )) || no "a port is 1024-65535 (decimal, no leading zero), not '$(clean "$1")'"; }
+uuid() { [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || no "a UUID is lower-case 8-4-4-4-12 hex, not '$(clean "$1")'"; }
+secs() { [[ $1 =~ ^[1-9][0-9]?$ ]] && (( $1 <= 60 )) || no "SECONDS is 1-60, not '$(clean "$1")'"; }
+args() { [ "$1" -eq "$2" ] || no "$3"; }
+untrusted() { printf 'test-foreign-uid: not trusted: %s\n' "$1" >&2; exit 3; }
+trusted() {   # $1, a file this tool runs or reads as a script: it, and every directory above it, as named and as resolved
+  local p=$1 r d st
+  r=$(realpath -e -- "$p" 2>/dev/null) || untrusted "$p is missing"
+  [ -f "$r" ] || untrusted "$p is not a regular file"
+  for d in "$p" "$r"; do
+    while :; do
+      st=$(stat -c '%u %a %F' -- "$d" 2>/dev/null) || untrusted "cannot stat $d"
+      read -r u a f <<<"$st"
+      [ "$u" = 0 ] || [ "$u" = "$OWNER_UID" ] || untrusted "$d is owned by uid $u, not root"
+      [ "$f" = "symbolic link" ] || (( (8#$a & 8#022) == 0 )) || untrusted "$d is writable by group or others (mode $a)"
+      [ "$d" != / ] || break
+      d=$(dirname -- "$d")
+    done
+  done
+}
+
+[ "$NEED_ROOT" = 0 ] || [ "$EUID" = 0 ] || no "run it as root, through sudo"
+[ $# -ge 1 ] || no "no verb (probe, node, hold, release, chown-test)"
+verb=$1; shift
+case $verb in
+  probe)
+    args $# 1 "probe takes one account"; account "$1"
+    trusted "$ID"
+    if [ "$1" = root ]; then exec -c "$ID" -u; fi
+    trusted "$SETPRIV"; exec -c "${DROP[@]}" "$ID" -u ;;
+  node)
+    [ $# -ge 2 ] || no "node takes an account and a job"; account "$1"; acct=$1; job=$2; shift 2
+    case $job in
+      post) args $# 1 "post takes one port"; port "$1" ;;
+      send-exit) [ "$acct" = nobody ] || no "send-exit runs as nobody only"; args $# 1 "send-exit takes one port"; port "$1" ;;
+      listen) [ "$acct" = nobody ] || no "listen runs as nobody only"; args $# 0 "listen takes no argument" ;;
+      *) no "no node job '$(clean "$job")' (post, send-exit, listen)" ;;
+    esac
+    trusted "$NODE"; trusted "$LIB/$job.cjs"
+    if [ "$acct" = root ]; then exec -c "$NODE" "$LIB/$job.cjs" "$@"; fi
+    trusted "$SETPRIV"; exec -c "${DROP[@]}" "$NODE" "$LIB/$job.cjs" "$@" ;;
+  hold)
+    args $# 3 "hold takes nobody, a UUID and SECONDS"; [ "$1" = nobody ] || no "hold runs as nobody only"; uuid "$2"; secs "$3"
+    trusted "$SETPRIV"; trusted "$SETSID"; trusted "$BASHBIN"; trusted "$LIB/hold.sh"
+    exec -c "${DROP[@]}" "$SETSID" "$BASHBIN" "$LIB/hold.sh" lw-other "--resume=$2" "$3" ;;
+  release)
+    args $# 2 "release takes nobody and a UUID"; [ "$1" = nobody ] || no "release ends nobody's processes only"; uuid "$2"
+    trusted "$PKILL"
+    exec -c "$PKILL" -u "$NOBODY" -f -- "lw-other --resume=$2" ;;
+  chown-test)
+    case $# in
+      2) [ "$1" = nobody ] || { account "$1"; no "chown-test root takes --mode 644 or 600"; }; target=$NOBODY; mode=- ;;
+      4) [ "$1" = root ] && [ "$3" = --mode ] || no "chown-test is 'nobody PATH' or 'root PATH --mode 644|600'"
+         # no group or other write: with fs.protected_hardlinks=1 no one else can then link the root-owned file
+         case $4 in 644|600) ;; *) no "chown-test root takes --mode 644 or 600: no group or other write, so no one else can link the file" ;; esac
+         target=0; mode=$4 ;;
+      *) no "chown-test is 'nobody PATH' or 'root PATH --mode 644|600'" ;;
+    esac
+    [[ ${SUDO_UID:-} =~ ^[1-9][0-9]{0,9}$ ]] || no "chown-test needs the caller's uid from sudo (SUDO_UID), and not root's"
+    [[ $2 == /* ]] || no "PATH must be absolute"
+    # no one else can link a file given away with no group or other write only while fs.protected_hardlinks is 1
+    hl=""; { read -r hl < "$HARDLINKS"; } 2>/dev/null || hl=""
+    [ "$hl" = 1 ] || no "fs.protected_hardlinks is not 1 here: the guarantee that no one else can link the given-away file rests on it"
+    trusted "$PYTHON"; trusted "$LIB/chown-test.py"
+    exec -c "$PYTHON" -I -S "$LIB/chown-test.py" "$SUDO_UID" "$RUNTIME" "$HARDLINKS" "$target" "$mode" "$2" ;;
+  *) no "no verb '$(clean "$verb")' (probe, node, hold, release, chown-test)" ;;
+esac
