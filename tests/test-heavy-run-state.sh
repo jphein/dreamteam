@@ -191,6 +191,18 @@ wait "$LP" 2>/dev/null
 case_; lanehold w; sleep 60 & FP=$!; HEAVY_RUN_LANE_CAP=1 sub dl --who w --job j --wait 3; inclaim 2x; sub dln --who w --job j; queued 1
 echo "who=w host=x class=heavy pid=$FP start=x" > "$L.2.holder"; sleep 3; touch "$T/lrel"; rc_of dl; r1=$R; kill "$FP"; wait "$FP" "$LP" 2>/dev/null; rm -f "$L.2.holder"; rc_of dln
 [ "$r1 $R" = "73 0" ] && [ "$(ran)" = "dln " ] && grep -q superseded "$T/err-dl" && ok "2x: replaced and out of time: 73, not 75" || bad "2x: $r1 $R [$(ran)] $(cat "$T/err-dl")"
+# 2x2. the same where the slot goes to the lead's next mark (#823): nx, first in line, wins the slot, finds the mark on nm and waits
+# for the queue lock, held here, to hand the slot over. In that wait it is replaced and its deadline passes: 73, not that branch's 75.
+# The record is written by hand, as a newer submission would write it: a real one needs the queue lock too, so it cannot land there.
+case_; hold; t0=$SECONDS; HEAVY_RUN_POLL=30 sub nx --who w --job j --wait 16; queued 1; HEAVY_RUN_QPOLL=20 sub nm --who m; queued 2
+waitfor "grep -q 'waiting up to' '$T/err-nx'"; m=$(grep -l '^who=m ' "$L.queue"/*); m=${m##*/}
+while [ $((SECONDS - t0)) -lt 10 ]; do sleep 0.2; done
+printf 'ticket=%s who=m by=lead@t at=x reason=deploy\n' "$m" > "$L.next"
+rm -f "$T/qrel"; flock "$L.queue.lock" bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done' "$T/qrel" & QP=$!; waitfor "! flock -n '$L.queue.lock' true"
+touch "$T/rel"; waitfor "grep -q 'next mark came while this job took the slot' '$T/err-nx'"; for f in "$L.jobs"/*; do printf '%s\n' "$m" > "$f"; done
+while [ $((SECONDS - t0)) -lt 19 ]; do sleep 0.2; done; touch "$T/qrel"; rc_of nx; r1=$R; rc_of nm; wait "$HP" "$QP" 2>/dev/null
+[ "$r1 $R" = "73 0" ] && [ "$(ran)" = "nm " ] && grep -q "the slot went to the lead's next mark; not acquired" "$T/err-nx" && grep -q superseded "$T/err-nx" \
+  && ok "2x2: replaced and out of time as its slot went to the lead's next mark: 73, not 75; the marked one runs" || bad "2x2: $r1 $R [$(ran)] $(cat "$T/err-nx")"
 # 2y. a job that ran and itself exited 75 keeps its 75, though a newer one waits
 case_; bash "$S" --who w --job j --wait 5 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.05; done; exit 75' "$T/rel" 2>/dev/null & P_own=$!
 waitfor "[ -s '$L.holder' ]"; sub ownn --who w --job j; queued 1; touch "$T/rel"; rc_of own; r1=$R; rc_of ownn
