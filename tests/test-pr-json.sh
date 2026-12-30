@@ -428,7 +428,7 @@ sig2run() {
   local s1=$1 s2=$2 pid i; shift 2
   : > "$LOG"; rm -f "$FIX"/.n_* "$TMP/fifo" "$TMP/fifo.2" "$TMP/fifo.reached" "$TMP/fifo.reached2"; mkfifo "$TMP/fifo" "$TMP/fifo.2"; RC=0; OUT=""
   set -m
-  env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" "${JENV[@]}" PATH="$TMP/slowjq:$PATH" SLOW2=1 STUB_BLOCK=NONE STUB_FIFO="$TMP/fifo" bash "$@" > "$TMP/sig.out" 2> "$TMP/err" &
+  env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" "${JENV[@]}" PATH="$TMP/slowjq:$PATH" SLOW2=1 STUB_BLOCK="${SIGBLOCK:-NONE}" STUB_FIFO="$TMP/fifo" bash "$@" > "$TMP/sig.out" 2> "$TMP/err" &
   pid=$!
   set +m
   for i in $(seq 100); do [ -s "$TMP/fifo.reached" ] && break; sleep 0.1; done
@@ -490,6 +490,43 @@ jrun "$MERGE" --json o/r 35
 jok "a 422: GitHub's refusal, merged false, merge_rejected, exit 3" 3 '.outcome == "error" and .merged == false and .reason == "merge_rejected"'
 jrun "$MERGE" --json o/r 1
 jok "a 200 with the boolean true: merged true, outcome merged, ok true, exit 0" 0 '.ok == true and .outcome == "merged" and .merged == true'
+
+echo "── round 5: cascade keeps pr-merge's \"unknown\"; one object in the last two signal windows ─"
+for n in 8:feat_rej 31:feat_a31; do fixture "GET_repos_o_r_compare_main...${n#*:}" <<< '{"behind_by":0}'; done
+lg() { LG=(--gate-rc "$1=0" --suite "$1=bash tests/run.sh" --suite-sha "$1=$2"); }
+lg 1 aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111
+JENV=(STUB_PUT_DIE=1); jrun "$CASCADE" --json "${LG[@]}" o/r 1:lane-a; JENV=()
+jok "cascade, the merge's answer lost after the server merged: outcome unknown, merge_result_unknown, an unknown row, exit 3" 3 '.ok == false and .outcome == "unknown" and .reason == "merge_result_unknown" and .stopped_at == 1 and .merged_count == 0 and (.prs | map([.pr, .lane, .outcome])) == [[1, "lane-a", "unknown"]]'
+lg 31 "$(printf '%040d' 31)"; jrun "$CASCADE" --json "${LG[@]}" o/r 31
+jok "cascade, a 202: exit 0 as main, but outcome unknown, ok false, the row unknown and not counted as merged" 0 '.ok == false and .outcome == "unknown" and .reason == "merge_result_unknown" and .merged_count == 0 and .total == 1 and (.prs | map(.outcome)) == ["unknown"]'
+lg 8 cdcd8888cdcd8888cdcd8888cdcd8888cdcd8888; jrun "$CASCADE" --json "${LG[@]}" o/r 8
+jok "cascade, GitHub's own refusal (405): stopped, merge_failed, no row" 3 '.outcome == "stopped" and .reason == "merge_failed" and .prs == [] and .merged_count == 0'
+printf '#!/bin/sh\nexit 0\n' > "$TMP/mute"; chmod +x "$TMP/mute"; lg 1 aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111
+: > "$LOG"; RC=0; OUT=$(env -u DREAMTEAM_PR_GATE "${GHENV[@]}" DREAMTEAM_PR_MERGE="$TMP/mute" bash "$CASCADE" --json "${LG[@]}" o/r 1 2>"$TMP/err") || RC=$?
+jok "cascade, a merge that printed no object: unknown, never merged" 0 '.ok == false and .outcome == "unknown" and .merged_count == 0 and (.prs | map(.outcome)) == ["unknown"]'
+fixture GET_repos_o_r_pulls <<< '[{"number":40,"base":{"ref":"feat/x"}}]'
+jrun "$CASCADE" --json --delete-branch "${LG[@]}" o/r 1
+jok "cascade, merged but the branch kept for a stacked PR: stopped, branch_kept, the row merged and counted, exit 3" 3 '.outcome == "stopped" and .reason == "branch_kept" and .merged_count == 1 and (.prs | map(.outcome)) == ["merged"]'
+fixture GET_repos_o_r_pulls <<< '[]'
+# (i) a signal recorded during the run, then a second one to the whole GROUP while the object is built (its jq too)
+for t in "gate:$GATE:TERM:HUP:143" "merge:$MERGE:HUP:TERM:129" "cascade:$CASCADE:TERM:INT:143"; do
+  IFS=: read -r nm sc s1 s2 want <<< "$t"
+  SIGBLOCK=GET_repos_o_r_pulls_1 sig2run "$s1" "$s2" "$sc" --json o/r 1
+  jok "$nm: $s1 during the run, $s2 to the group while the object is built: one full object, signal:$s1, exit $want" "$want" ".ok == false and .reason == \"signal:$s1\" and .exit_code == $want and .repo == \"o/r\""
+done
+# (ii) a signal as the emitter starts, before it records any: a copy of each script that sends itself TERM right there
+mkdir -p "$TMP/inj"; for x in "$ROOT"/scripts/*; do ln -s "$x" "$TMP/inj/"; done
+for nm in gate merge cascade; do
+  sc=$nm; [ "$nm" = cascade ] || sc="pr-$nm"; rm -f "$TMP/inj/$sc.sh"
+  awk -v f="${nm}_json() {" 'index($0, f) == 1 { print; print "  [ -n \"${INJ:-}\" ] || { INJ=1; kill -TERM $$; }"; next } { print }' "$ROOT/scripts/$sc.sh" > "$TMP/inj/$sc.sh"
+  grep -q 'kill -TERM \$\$' "$TMP/inj/$sc.sh" || fail "$nm: the signal was not put in"
+done
+for nm in gate merge cascade; do
+  sc=$nm; ar=(--json); [ "$nm" = cascade ] || sc="pr-$nm"; [ "$nm" = gate ] || ar+=(--dry-run)
+  : > "$LOG"; rm -f "$FIX"/.n_*; RC=0
+  OUT=$(env "${GHENV[@]}" DREAMTEAM_PR_GATE="$GATE" DREAMTEAM_PR_MERGE="$MERGE" bash "$TMP/inj/$sc.sh" "${ar[@]}" o/r 1 2>"$TMP/err") || RC=$?
+  jok "$nm: TERM as the emitter starts: one full object, signal:TERM, exit 143" 143 '.ok == false and .reason == "signal:TERM" and .exit_code == 143 and .repo == "o/r"'
+done
 
 echo "── without --json: byte-identical to main's scripts ──────────────"
 GITDIR="${PR_JSON_GIT:-$ROOT}"   # where main's copy is read from (a test run on a copy of the tree points it at a checkout)
