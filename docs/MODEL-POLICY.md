@@ -69,11 +69,14 @@ enforced: the scripts know the host they run on, not whether an earlier one has 
 
 ## Fleet default
 
-`claude-opus-5-5` is the fleet default: the `.model` in `~/.claude/settings.json` on every fleet host (familiar,
-katana, serialhub, gpu0, gpu1), the model a session starts on when nothing names another. A lane's own model comes
-from the table above, through the registry. Watched by CHECK model-default (`scripts/model-default-check.sh`, hourly;
-friction row b64488d), whose constant `EXPECTED_DEFAULT` must change together with this line, and with `LANE_DEFAULT_MODEL` in
-`scripts/lib/lane-launch-lib.sh` (the id a lane that names no model is started with).
+The fleet default is **an Opus model**: the `.model` in `~/.claude/settings.json` on every fleet host (familiar,
+katana, serialhub, gpu0, gpu1), the model a session starts on when nothing names another, is any `claude-opus-*` id.
+Which Opus is JP's pick in his synced settings file: `claude-opus-5-6` since 2026-12-28 13:09 (it was `claude-opus-5-5`).
+Watched by CHECK model-default (`scripts/model-default-check.sh`, hourly; friction row b64488d), which judges with
+`lane_model_ok`, the one Opus test of the lane launch, so no pinned id there has to follow his pick (a pinned id failed
+every host on 2026-12-30 06:38 when he moved to 5.6; Sen 06:43). A lane's own model comes from the table above, through
+the registry; a lane that names none starts on `LANE_DEFAULT_MODEL` in `scripts/lib/lane-launch-lib.sh`,
+`claude-opus-5-5` today, whatever settings.json says.
 
 ## Mechanism
 

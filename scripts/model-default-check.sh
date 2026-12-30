@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# dreamteam — CHECK model-default: does every fleet host's ~/.claude/settings.json set `.model` to the fleet default?
+# dreamteam — CHECK model-default: does every fleet host's ~/.claude/settings.json set `.model` to an Opus model?
 # (friction row b64488d.) READ-ONLY: nothing is written but the CHECK line; each host's settings file is only read.
 #
-# THE DEFAULT, from ONE constant (EXPECTED_DEFAULT below): docs/MODEL-POLICY.md, section "Fleet default" (the model a
-# session on any fleet host starts on when nothing names another: `claude-opus-5-5`). Change it there and here together.
+# THE RULE: docs/MODEL-POLICY.md, section "Fleet default": `.model` (the model a session on any fleet host starts on when
+# nothing names another) is ANY `claude-opus-*` id, judged by lane_model_ok in scripts/lib/lane-launch-lib.sh, the one
+# Opus test the lane launch uses. Which Opus is JP's pick in his synced settings.json (claude-opus-5-6 since 12-28 13:09;
+# it was claude-opus-5-5): a pinned id read his pick as a fleet failure on 2026-12-30 06:38 (Sen 06:43).
 #
 #   model-default-check.sh        read `.model` on every host in the list and judge it against the default
 #
@@ -13,8 +15,8 @@
 # probe is bounded by `timeout`.
 #
 # Per host:
-#   ok           .model is exactly the default
-#   wrong        .model is set to anything else (a different id, or a value that is not a string)   -> fail
+#   ok           .model is an Opus id (claude-opus-*, a [1m]-style suffix allowed)
+#   wrong        .model is set to anything else (another family, a short name, a value that is not a string) -> fail
 #   unset        no .model key (the session then starts on the CLI's own default, not the fleet's) -> fail
 #   unreachable  ssh failed or timed out, or printed nothing usable                                 -> warn
 #   missing      no settings.json                                                                    -> warn
@@ -26,14 +28,16 @@
 # sleeping host would otherwise turn the line red every hour for no policy reason). The line names every host that
 # is not ok, with its value or its reason. fail wins over warn; ok only when EVERY host is ok.
 #
-# Line:  CHECK model-default ok   · 5 hosts on claude-opus-5-5 (familiar, katana, serialhub, gpu0, gpu1) · hourly, owner Sen
-#        CHECK model-default fail · katana claude-sonnet-5-5; gpu1 unset; 3 ok, expected claude-opus-5-5 · hourly, owner Sen
-#        CHECK model-default warn · gpu0 unreachable; 4 ok, expected claude-opus-5-5 · hourly, owner Sen
+# Line:  CHECK model-default ok   · 5 hosts on claude-opus-5-6 (familiar, katana, serialhub, gpu0, gpu1) · hourly, owner Sen
+#        (hosts on different Opus ids: each value with its hosts, "...-5-5 (katana); claude-opus-5-6 (familiar)")
+#        CHECK model-default fail · katana claude-sonnet-5-5; gpu1 unset; 3 ok, expected an Opus id (claude-opus-*) · …
+#        CHECK model-default warn · gpu0 unreachable; 4 ok, expected an Opus id (claude-opus-*) · hourly, owner Sen
 # Every value from a settings file is escaped (anything outside printable ASCII becomes \xNN) and cut to 60
 # characters, so the result is ONE physical line.
 # Seams (tests need no real ssh): DREAMTEAM_MODEL_DEFAULT_HOSTS (space-separated, default "familiar katana serialhub
 #        gpu0 gpu1"), DREAMTEAM_MODEL_DEFAULT_SSH (the ssh command and its options, default below),
-#        DREAMTEAM_MODEL_DEFAULT_EXPECT (default EXPECTED_DEFAULT), DREAMTEAM_MODEL_DEFAULT_LOCAL (the host read
+#        DREAMTEAM_MODEL_DEFAULT_EXPECT (one exact id in place of the Opus rule; default empty = the rule),
+#        DREAMTEAM_MODEL_DEFAULT_LOCAL (the host read
 #        locally, default `hostname -s`), DREAMTEAM_MODEL_DEFAULT_TIMEOUT (seconds per host, default 20),
 #        DREAMTEAM_CLAUDE_HOME (the local claude home, default ~/.claude).
 # Exit: 0 line published (any status) · 1 line not published · 22 bad argument.
@@ -41,12 +45,15 @@ set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/lib/check-line.sh"
+# shellcheck disable=SC1091
+. "$ROOT/scripts/lib/lane-launch-lib.sh"   # lane_model_ok
 [ "$#" -eq 0 ] || { echo "usage: model-default-check.sh" >&2; exit 22; }
 
-EXPECTED_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"
 NAME="$(check_name model-default)"
 OWNER="hourly, owner Sen"
-EXPECT="${DREAMTEAM_MODEL_DEFAULT_EXPECT:-$EXPECTED_DEFAULT}"
+EXPECT="${DREAMTEAM_MODEL_DEFAULT_EXPECT:-}"   # empty: the Opus rule (docs/MODEL-POLICY.md "Fleet default")
+want="${EXPECT:-an Opus id (claude-opus-*)}"
+judged_ok() { if [ -n "$EXPECT" ]; then [ "$1" = "$EXPECT" ]; else [ -n "$1" ] && lane_model_ok "$1"; fi; }
 HOSTS="${DREAMTEAM_MODEL_DEFAULT_HOSTS:-familiar katana serialhub gpu0 gpu1}"
 LOCAL="${DREAMTEAM_MODEL_DEFAULT_LOCAL:-$(hostname -s 2>/dev/null)}"
 TMO="${DREAMTEAM_MODEL_DEFAULT_TIMEOUT:-20}"; [[ "$TMO" =~ ^[1-9][0-9]{0,2}$ ]] || TMO=20
@@ -97,13 +104,15 @@ probe() {   # probe <host>: prints "<word>[\t<value>]"; anything unusable is "un
   esac
 }
 
-st=ok; okn=0; oks=(); bad=()
+st=ok; okn=0; vals=(); declare -A on=(); bad=()
 for h in $HOSTS; do
   [[ "$h" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || { bad+=("a host name that is not one ($(printf '%q' "${h:0:40}")) unjudged"); [ "$st" = fail ] || st=warn; continue; }
   r=$(probe "$h"); w="${r%%$'\t'*}"; v=""; [ "$w" = "$r" ] || v="${r#*$'\t'}"
   case "$w" in
     value)
-      if [ "$v" = "$EXPECT" ]; then okn=$((okn + 1)); oks+=("$h"); else bad+=("$h $v"); st=fail; fi ;;
+      if judged_ok "$v"; then
+        okn=$((okn + 1)); [ -n "${on[$v]+x}" ] || vals+=("$v"); on[$v]="${on[$v]:+${on[$v]}, }$h"
+      else bad+=("$h $v"); st=fail; fi ;;
     unset)   bad+=("$h unset"); st=fail ;;
     *)       bad+=("$h $w${v:+ ($v)}"); [ "$st" = fail ] || st=warn ;;
   esac
@@ -111,10 +120,11 @@ done
 
 join() { local sep="$1" out="" x; shift; for x in "$@"; do out+="${out:+$sep}$x"; done; printf '%s' "$out"; }
 if [ "$st" = ok ] && [ "$okn" -gt 0 ]; then
-  fact="$okn hosts on $EXPECT ($(join ', ' "${oks[@]}"))"
+  groups=(); for x in "${vals[@]}"; do groups+=("$x (${on[$x]})"); done
+  fact="$okn hosts on $(join '; ' "${groups[@]}")"
 elif [ "$st" = ok ]; then
   st=warn; fact="no host to check (the host list is empty)"
 else
-  fact="$(join '; ' "${bad[@]}"); $okn ok, expected $EXPECT"
+  fact="$(join '; ' "${bad[@]}"); $okn ok, expected $want"
 fi
 check_line "$NAME" "$st" "$fact" "$OWNER"
