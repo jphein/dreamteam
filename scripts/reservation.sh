@@ -46,6 +46,13 @@
 # start that could not read the process; a stat that cannot be read; a log line that cannot be written) is KEPT and
 # counted, and reported once per record in <dir>/../kept.log (never a silent zero). Not reaped: an in-process sub-agent
 # that crashed while its session's claude process lives on (the pid is that process); release it by hand (`stop`).
+# Records written before this change have no pid and are kept by the rule above (#857 Oracle r1: the 18 stuck records
+# of 12-24/12-25 would go on refusing spawns after the deploy). `release-legacy <epoch>`, run BY HAND ONCE at the deploy
+# (`--dry-run` first), releases the STARTED records with no pid that started before <epoch>, each like a reap (one line
+# in reaped.log first, the id into the seen-set, then the rm). Never a record with a pid, an unstarted record, a
+# tombstone, or one started at or after <epoch>; a time in the future is refused (it would take a start after the
+# deploy that could not read its process). A lane still running from before the deploy loses its reservation too: its
+# memory is then counted by the gate's process sample only, until it ends.
 # The GPU probe counts started records without judging their process: an over-count until the next gate run.
 #
 # READS AND WRITES. Every verb first ENUMERATES the directory into an array with the enumeration's own status (an
@@ -72,6 +79,9 @@
 #   reservation.sh stop <session> <type> [--id ID | --agent AID]   one selector at most; exit 0 · 3 none · 2 a seen
 #                                              id or two selectors · 4 lock · 1 error
 #   reservation.sh record-session <session> <dir>   the gate: the session's transcript dir at spawn (realpath)
+#   reservation.sh release-legacy <epoch> [--dry-run]   BY HAND, once at the deploy: release the started records with no
+#                                              pid that started before <epoch>; prints each, then "released N";
+#                                              exit 0 · 2 a missing, malformed or future time · 4 lock · 1 error
 #   reservation.sh start-hook | stop-hook      SubagentStart / SubagentStop from stdin JSON; always exit 0, rc logged
 set -u
 DIR="${DREAMTEAM_RESERVATIONS:-$HOME/.local/state/dreamteam/reservations}"
@@ -80,13 +90,14 @@ TOMB_TTL=86400; SEEN_TTL=604800
 SEEN="$DIR/../released-ids"; SESSIONS="$DIR/../sessions"
 now=$(date +%s)
 PROC="${DREAMTEAM_RESV_PROC:-/proc}"; REAPED="$DIR/../reaped.log"; KEPT="$DIR/../kept.log"; NOTED="$DIR/../kept-noted"
-LOCKED=0; OPT_ID=""; OPT_AGENT=""; OPT_PID=""; GOT_ID=0; GOT_AGENT=0; args=()
+LOCKED=0; OPT_ID=""; OPT_AGENT=""; OPT_PID=""; OPT_DRY=0; GOT_ID=0; GOT_AGENT=0; args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --locked) LOCKED=1 ;;
     --id) OPT_ID="${2:-}"; GOT_ID=1; shift ;;
     --agent) OPT_AGENT="${2:-}"; GOT_AGENT=1; shift ;;
     --pid) OPT_PID="${2:-}"; shift ;;
+    --dry-run) OPT_DRY=1 ;;
     *) args+=("$1") ;;
   esac; shift
 done
@@ -351,6 +362,28 @@ case "${1:-}" in
       echo "$target"; exit 0
     fi
     echo "reservation: no started reservation for $ses $typ (id $id, agent $ag): nothing released" >&2; exit 3 ;;
+  release-legacy)   # BY HAND, once at the deploy (header): started records with no pid that started before <epoch>
+    cut="${2:-}"
+    [ "$#" -eq 2 ] && valid "$cut" || { echo "reservation: release-legacy <epoch> [--dry-run]: one time, in whole seconds" >&2; exit 2; }
+    [ "$((10#$cut))" -le "$now" ] || { echo "reservation: release-legacy: $cut is in the future; refused (a start after the deploy that could not read its process would go too)" >&2; exit 2; }
+    take_lock; dir_ok; case $? in 1) exit 1 ;; 2) if [ "$OPT_DRY" = 1 ]; then echo "would release 0"; else echo "released 0"; fi; exit 0 ;; esac
+    validate_all; n=0
+    for f in "${ENT[@]}"; do
+      case "$f" in *.expired) continue ;; esac
+      parse "$f" || exit 1
+      [ "$fst" != 0 ] && [ "$fpid" = - ] && [ "$((10#$fst))" -lt "$((10#$cut))" ] || continue
+      if [ "$OPT_DRY" = 1 ]; then
+        echo "would release $f: $fses $ftyp $fmb MB id $fid agent $fag, started $fst, no pid"; n=$((n + 1)); continue
+      fi
+      printf '%s released %s: %s %s %s MB id %s agent %s: no pid, started %s before %s (release-legacy, by hand)\n' \
+        "$(date -Is)" "$(basename -- "$f")" "$fses" "$ftyp" "$fmb" "$fid" "$fag" "$fst" "$cut" >> "$REAPED" \
+        || { echo "reservation: cannot log the release of $f: nothing more released" >&2; exit 1; }
+      [ "$fid" != - ] && seen_add "$fid"   # the id first, then the rm, as in a reap
+      rm -f -- "$f" || { echo "reservation: cannot release $f" >&2; exit 1; }
+      echo "$f"; n=$((n + 1))
+    done
+    if [ "$OPT_DRY" = 1 ]; then echo "would release $n"; else echo "released $n"; fi
+    exit 0 ;;
   record-session)   # the gate, under the lock: the session's transcript directory as recorded at spawn (realpath)
     ses=$(san "${2:?session}"); d="${3:-}"
     [ -n "$d" ] || { echo "reservation: no transcript directory to record" >&2; exit 2; }
@@ -450,5 +483,5 @@ PY
     fi
     [ "$rc" -eq 0 ] || printf '%s %s-hook rc %s for %s %s agent %s\n' "$(date -Is)" "$verb" "$rc" "$ses" "$typ" "${aid:--}" >> "$log" || echo "reservation: cannot append to $log" >&2
     exit 0 ;;
-  *) echo "usage: reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] | outstanding | live | session <session> | start <session> <type> [--agent A] | stop <session> <type> [--id ID|--agent A] | record-session <session> <dir> | start-hook | stop-hook  [--locked]" >&2; exit 2 ;;
+  *) echo "usage: reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] | outstanding | live | session <session> | start <session> <type> [--agent A] | stop <session> <type> [--id ID|--agent A] | record-session <session> <dir> | release-legacy <epoch> [--dry-run] | start-hook | stop-hook  [--locked]" >&2; exit 2 ;;
 esac

@@ -5,6 +5,7 @@
 # red. The table in the PR body is this script's output at the PR head.
 #
 #   bash tests/perturb-gpu-reservations.sh [tree]     # exit 0 iff every mutation applied and is red
+#   PERTURB_ONLY='<ERE>' bash tests/perturb-gpu-reservations.sh   # only the mutations whose names match
 #
 # Not a test-*.sh: run.sh would run two suites once per mutation. Run it by hand before asking for a review.
 set -u
@@ -88,10 +89,21 @@ MUT=(
   'rule-pid-alone-accepted@scripts/reservation.sh@s/|| { valid "\${8:-}" \&\& valid "\${9:-}"; }; } \\$/|| valid "${8:-}"; } \\/@tests/test-gates.sh'
   'hook-passes-no-pid@scripts/reservation.sh@s/^      \[ -n "\$apid" \] \&\& sel+=(--pid "\$apid")$/      true/@tests/test-gates.sh'
   'probe-reads-seven-fields@scripts/lib/gpu_fleet.py@s/read -r mb exp ses typ st rid rag rpid rpst extra/read -r mb exp ses typ st rid rag extra/@tests/test-gpu.sh'
+  'walk-never-matches@scripts/reservation.sh@s/case "\$comm" in claude|/case "$comm" in claude-never|/@tests/test-gates.sh'
+  'reap-rm-before-seen@scripts/reservation.sh@s/^      \[ "\$fid" != - \] \&\& seen_add "\$fid"$/      rm -f -- "$f" || { echo "reservation: cannot reap $f" >\&2; exit 1; }; [ "$fid" != - ] \&\& seen_add "$fid"/@tests/test-gates.sh'
+  'legacy-releases-pid-records@scripts/reservation.sh@s/\[ "\$fst" != 0 \] \&\& \[ "\$fpid" = - \] \&\& \[ "\$((10#\$fst))" -lt/[ "$fst" != 0 ] \&\& [ "$((10#$fst))" -lt/@tests/test-gates.sh'
+  'legacy-releases-unstarted@scripts/reservation.sh@s/\[ "\$fst" != 0 \] \&\& \[ "\$fpid" = - \] \&\& \[ "\$((10#\$fst))" -lt/[ "$fpid" = - ] \&\& [ "$((10#$fst))" -lt/@tests/test-gates.sh'
+  'legacy-ignores-time@scripts/reservation.sh@s/\[ "\$fpid" = - \] \&\& \[ "\$((10#\$fst))" -lt "\$((10#\$cut))" \] || continue/[ "$fpid" = - ] || continue/@tests/test-gates.sh'
+  'legacy-future-time-accepted@scripts/reservation.sh@s/^    \[ "\$((10#\$cut))" -le "\$now" \] ||/    true ||/@tests/test-gates.sh'
+  'legacy-dry-run-releases@scripts/reservation.sh@s/^      if \[ "\$OPT_DRY" = 1 \]; then$/      if false; then/@tests/test-gates.sh'
+  'legacy-release-unlogged@scripts/reservation.sh@s/"\$fst" "\$cut" >> "\$REAPED"/"$fst" "$cut" >> \/dev\/null/@tests/test-gates.sh'
+  'legacy-id-not-seen@scripts/reservation.sh@s/^      \[ "\$fid" != - \] \&\& seen_add "\$fid"   # the id first, then the rm, as in a reap$/      true/@tests/test-gates.sh'
 )
 n=0; bad=0
 for m in "${MUT[@]}"; do
-  IFS='@' read -r name file expr suite <<<"$m"; n=$((n + 1))
+  IFS='@' read -r name file expr suite <<<"$m"
+  [ -z "${PERTURB_ONLY:-}" ] || [[ "$name" =~ $PERTURB_ONLY ]] || continue   # PERTURB_ONLY=<ERE>: only the names it matches
+  n=$((n + 1))
   d="$TMP/$name"; rm -rf "$d"; mkdir -p "$d"; cp -r "$SRC/scripts" "$SRC/tests" "$SRC/gpu" "$SRC/config.json" "$d/" 2>/dev/null
   sed -i -e "$expr" "$d/$file"
   if cmp -s "$SRC/$file" "$d/$file"; then echo "NOT APPLIED $name: the expression changed nothing (the rule moved under it)"; bad=$((bad + 1)); continue; fi

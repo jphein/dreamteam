@@ -25,3 +25,26 @@ A started record had no expiry, and the pid in its file name is the gate hook's 
 - NOT covered: the walk from the hook to its `claude` ancestor on a real session (the suites use the seam); whether
   SubagentStart for an out-of-process teammate fires in the teammate's process or the lead's (then the record lives as
   long as the lead); an in-process sub-agent that crashed inside a live session is still released by hand only.
+
+## Round 1 (#857 Oracle, CHANGES)
+
+- **P11, P11b: the real walk, no seam.** A copy of bash named `claude` runs `start-hook` through `/bin/sh -c`, with
+  `DREAMTEAM_RESV_AGENT_PID` and `DREAMTEAM_RESV_PROC` unset. Field 8 is that process and field 9 its start time; when it
+  ends, the next gate read reaps the record. Mutant `walk-never-matches`.
+- **P12: inside a reap, the id goes into the seen-set before the `rm`.** The records directory is made read-only, so
+  the reap's `rm` fails, and the id must already be in the seen-set. Mutant `reap-rm-before-seen`. Skipped as root, like P6.
+- **P13 to P13e: `release-legacy <epoch> [--dry-run]`.** Records from before this change have no pid and are kept by the
+  rule, so the 18 stuck records would not clear on deploy. The verb is run by hand once at the deploy. It releases the
+  STARTED records with no pid that started before the time, each like a reap: one reaped.log line, the id into the
+  seen-set, then the `rm`.
+  - Rows: the dry run names them and changes nothing.
+  - It never touches a record with a pid, an unstarted record, or one started after the time.
+  - A second run releases nothing.
+  - The gate then counts the three it kept.
+  - A future, missing, malformed or negative time is refused with exit 2.
+  - Mutants: `legacy-releases-pid-records`, `-releases-unstarted`, `-ignores-time`, `-future-time-accepted`,
+    `-dry-run-releases`, `-release-unlogged`, `-id-not-seen`.
+- Red at 5d91ae30 (tests only, script at f6b86122): 195 passed, 4 failed (P13, P13b, P13c, P13d). P11, P12 and the P13e
+  refusals pass on the old script by design: the walk and the order were already right, and an unknown verb also exits
+  2. Their proof is the mutants.
+- `tests/perturb-gpu-reservations.sh` gains `PERTURB_ONLY=<ERE>`, which runs only the mutants whose names match.
