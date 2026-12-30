@@ -134,7 +134,10 @@ running() { mkdir -p "$T/st/ready"; echo 4242 > "$T/st/sess/$1"; printf '4300 42
 
 bash -n "$REG" && bash -n "$REL" && bash -n "$LAU" && bash -n "$ROOT/scripts/lib/lane-launch-lib.sh" && ok "bash -n the three scripts and the lib" || bad "bash -n"
 
-DEFM=$(sed -n 's/^EXPECTED_DEFAULT="\([a-z0-9-]*\)".*/\1/p' "$ROOT/scripts/model-default-check.sh")   # the fleet default, from the CHECK that watches it
+# The fleet default, from the launch library that passes it as --model. Until #867 it was read from EXPECTED_DEFAULT in
+# model-default-check.sh; #867 took that constant out (the CHECK now accepts any Opus id), DEFM read empty, and ten
+# rows of this suite failed on main (Sen 12-30 08:32).
+DEFM=$(sed -n 's/^LANE_DEFAULT_MODEL="\([a-z0-9-]*\)".*/\1/p' "$ROOT/scripts/lib/lane-launch-lib.sh")
 
 # 1. the registry round trip
 fresh
@@ -1114,7 +1117,7 @@ echo "model=${m:-the user settings}"
 EOC
 chmod +x "$T/cbin/claude"
 runs_on() { env -i "HOME=$T/home" PATH=/usr/bin:/bin bash -c "$(cut -f2- "$T/st/log" | grep '^new-session' | sed 's/^.* bash -lc /bash -lc /')" 2>&1; }
-[[ "$DEFM" == claude-opus-* ]] && ok "the fleet default is read from model-default-check.sh and is Opus ($DEFM)" || bad "no fleet default: [$DEFM]"
+[[ "$DEFM" == claude-opus-* ]] && ok "the fleet default is read from lane-launch-lib.sh and is Opus ($DEFM)" || bad "no fleet default: [$DEFM]"
 for src in env-file sidecar-model sidecar-env; do for how in launch relaunch; do for m in "" claude-opus-5-6; do
   fresh; printf 'money:0.0' > "$T/st/display"; mkdir -p "$T/lanes"; chmod 700 "$T/lanes"; printf 'PATH=%s:$PATH\n' "$T/cbin" > "$T/cenv.sh"
   case "$src" in
