@@ -56,6 +56,18 @@ M = {
  "C17 another spelling is another host": ("check", (CHK, 'd["host"].split(".")[0].lower() != host', 'd["host"] != host')),
  "C18 an empty host is another host": ("check", (CHK, ' and d["host"] and d["name"]', ' and d["name"]')),
  "C19 ssh is never killed": ("check", (CHK, 'timeout -k 2 "$TMO" "${SSH[@]}"', 'timeout "$TMO" "${SSH[@]}"')),
+ "P1 the --model is not judged": ("check", (CHK, '[ -z "$pm" ] || lane_model_ok "$pm" ||', 'true ||')),
+ "P2 the transcript is not judged": ("check", (CHK, '[ -z "$said" ] || lane_model_ok "$said" ||', 'true ||')),
+ "P3 a subagent message is the lane's": ("check", (CHK, ' or e.get("isSidechain"):', ':')),
+ "P4 any sessions file of that pid is believed": ("check", (CHK, ' or str(d.get("procStart")) != ps[2]', '')),
+ "P5 a claude below a claude is judged too": ("check", (CHK, 'found.append(p); continue', 'found.append(p)')),
+ "P6 only the pane process itself is looked at": ("check", (CHK, 'todo.extend(children(p))', 'pass')),
+ "P7 the first answer wins": ("check", (CHK, 'for l in reversed(b.split(', 'for l in (b.split(')),
+ "P8 a claude is known by its comm alone": ("check", (CHK, '(st[0] == "claude" or (bool(a) and os.path.basename(a[0]) == "claude"))', 'st[0] == "claude"')),
+ "P9 a synthetic message is a model": ("check", (CHK, ' and m != "<synthetic>"', '')),
+ "P10 several claudes: the first is judged": ("check", (CHK, '[ "$proc" != many ] ||', 'true ||')),
+ "P11 no title stays unjudged": ("check", (CHK, '[ "$run" != none ] || [ -z "$pm$said" ] || run=title', ':')),
+ "P12 a --model= is not read": ("check", (CHK, 'elif w.startswith("--model="):', 'elif False:')),
 }
 if __name__ == "__main__":
     import sys

@@ -139,6 +139,11 @@ has 'ok · 5 lanes on Opus' && ok "a sessions file of an earlier process with th
 reset; lane gpu0 wpid claude-opus-5-5 "$O"; printf 'wpid:0.0|4100\n' >> "$F/gpu0/pids"; proc gpu0 4100 1 bash bash -lc x
 proc gpu0 4101 4100 2.1.358 claude --model=claude-sonnet-5-5; run
 has 'fail · wpid@gpu0 started with --model claude-sonnet-5-5; ' && ok "claude under the pane's shell, comm a version number, --model=: found, fail" || bad "child claude" "$out"
+reset; live gpu0 wpid "$O" claude-opus-5-5 claude-opus-5-5 '<synthetic>'; run
+has 'ok · 5 lanes on Opus' && ok "a <synthetic> message (no model answered it): not the lane's model (control)" || bad "synthetic" "$out"
+reset; lane gpu0 wpid claude-opus-5-5 "$O"; printf 'wpid:0.0|4100\n' >> "$F/gpu0/pids"; proc gpu0 4100 1 bash bash -lc x
+proc gpu0 4101 4100 claude claude --model claude-opus-5-5; proc gpu0 4102 4100 claude claude --model claude-sonnet-5-5; run
+has 'warn · wpid@gpu0 unjudged (its pane runs several claude processes)' && has 'rc=0' && ok "two topmost claudes in the lane's pane: unjudged, warn, never a guess" || bad "two claudes" "$out"
 
 # not running: the record alone
 reset; lane gpu0 down claude-opus-5-5 -; lane gpu0 shell claude-opus-5-5 "$N" no bash; run

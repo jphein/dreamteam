@@ -1,5 +1,5 @@
 [Unit]
-Description=dreamteam: CHECK lane-model (is every registered lane on Opus, by its pane title and its record?)
+Description=dreamteam: CHECK lane-model (is every registered lane on Opus, by its process, its pane title and its record?)
 
 [Service]
 Type=oneshot
