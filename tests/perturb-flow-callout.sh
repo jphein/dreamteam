@@ -18,9 +18,13 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # name|sed expression (applied once, must change the copy)
 MUTATIONS=(
   'ps4-from-environment|s/^PS4=.*$/:/'
-  'lane-keys-unlistable-means-none|s/^elif \[ -L "\$LKD" \] || .*; then$/elif false; then/'
-  'lane-keys-dangling-link-means-none|s/^elif \[ -L "\$LKD" \] || /elif /'
-  'lane-keys-dotfile-unseen|s/ ls -A -- "\$LKD\/"/ ls -- "$LKD\/"/'
+  'lane-keys-unlistable-means-none|s/^elif lkrc=.*; then$/elif false; then/'
+  'lane-keys-dangling-link-means-none|/^elif lkrc=/s/ \[ -L "\$LKD" \] ||//'
+  'lane-keys-any-exit-code|/^elif lkrc=/s/ \[ "\$lkrc" != 2 \] ||//'
+  'lane-keys-any-program|/^elif lkrc=/s/"ls: "\*/*/'
+  'lane-keys-any-line-count|/^elif lkrc=/s/ \[\[ "\$lkl" == [^]]* \]\] ||//'
+  'lane-keys-quoting-from-environment|s/ --quoting-style=literal//'
+  'lane-keys-dotfile-unseen|s/ ls -A --quoting/ ls --quoting/'
   'lane-key-sent-in-another-name|s/ WHO="\$n"; break; fi$/ break; fi/'
   'trace-prints-key-when-read|s/^XT=0; case "\$-" in .*$/XT=0/'
   'trace-prints-key-when-sent|s/^  { set +x; } 2>\/dev\/null$/  :/'

@@ -500,6 +500,29 @@ for how in unreadable search-only not-a-folder parent-closed dangling-link dotfi
     && pass "lane keys, $how: allowed, logged, nothing sent" || fail "lane keys, $how: rc=$RC calls=$(calls) log=[$(cat "$TMP/callout.log")]"
 done
 chmod -R u+rwx "$TMP/lk-c"; fi
+# 7f4) the listing's surroundings (review r2 of #863: each of these sent the ask key past a lane key on some host)
+for q in c shell-always escape; do
+  reset; list "$(row ffff0030 example-lane ordered $T0 null)"; QUOTING_STYLE="$q" KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk" run
+  grep -q "X-Lane-Key: $LK" "$FIX/curl.log" 2>/dev/null && ! grep -q "X-Ask-Key" "$FIX/curl.log" \
+    && pass "QUOTING_STYLE=$q: the lane key is still seen and sent" || fail "QUOTING_STYLE=$q: rc=$RC calls=$(calls) log=[$(cat "$TMP/callout.log")]"
+done
+# no ls on PATH: timeout's own "failed to run command" also ends in "No such file or directory" on some hosts
+mkdir -p "$TMP/nols" "$TMP/lsbad"; for f in /usr/bin/* /bin/*; do b="${f##*/}"; [ "$b" = ls ] || [ -e "$TMP/nols/$b" ] || ln -s "$f" "$TMP/nols/$b"; done
+reset; list "$(row ffff0031 example-lane ordered $T0 null)"; ONLY_PATH="$TMP/bin:$TMP/nols" KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk" run
+! PATH="$TMP/bin:$TMP/nols" command -v ls >/dev/null && allowed && [ "$(calls)" -eq 0 ] && grep -q "cannot list the lane keys" "$TMP/callout.log" \
+  && pass "no ls on PATH: allowed, logged, nothing sent" || fail "no ls: rc=$RC calls=$(calls) log=[$(cat "$TMP/callout.log")]"
+# an error that only looks like ls's "no such folder": the wrong exit code, another program's words, or a second line
+for how in exit-code other-program two-lines; do
+  case "$how" in
+    exit-code)     b='echo "ls: cannot access x: No such file or directory" >&2; exit 1' ;;
+    other-program) b='echo "x: No such file or directory" >&2; exit 2' ;;
+    two-lines)     b='printf "ls: reading y: Input/output error\nls: cannot access x: No such file or directory\n" >&2; exit 2' ;;
+  esac
+  printf '#!/bin/sh\n%s\n' "$b" > "$TMP/lsbad/ls"; chmod +x "$TMP/lsbad/ls"
+  reset; list "$(row ffff0032 example-lane ordered $T0 null)"; EXTRA_PATH="$TMP/lsbad" KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk" run
+  allowed && [ "$(calls)" -eq 0 ] && grep -q "cannot list the lane keys" "$TMP/callout.log" \
+    && pass "a listing error that only looks like no folder ($how): nothing sent" || fail "look-alike error ($how): rc=$RC calls=$(calls)"
+done
 # 7f3) two names, only the second has a key: the request goes out in the name whose key it carries
 reset; list "$(row ffff0028 example-lane ordered $T0 null)"; ASK_WHO="first-name" LANEDIR="$TMP/lk" DREAMTEAM_AGENT_ID="example-lane@team" run
 grep -q "X-Lane-Key: $LK" "$FIX/curl.log" && grep -q "X-Ask-Who: example-lane" "$FIX/curl.log" "$FIX/argv.log" && ! grep -q "X-Ask-Who: first-name" "$FIX/curl.log" "$FIX/argv.log" \

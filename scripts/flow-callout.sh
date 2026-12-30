@@ -226,10 +226,11 @@ XT=0; case "$-" in *x*) XT=1; { set +x; } 2>/dev/null ;; esac
 KEY="${ASK_KEY:-}"; KEYHDR="X-Ask-Key"
 LKD="${DREAMTEAM_LANE_KEY_DIR:-$HOME/.config/plan-realm-watch/lane-keys}"; haslk=0
 # The folder is LISTED, never globbed: a glob on a folder it cannot read matches nothing, which read as "no lane keys"
-# and sent the ask key. Only "there is no such folder" means none; any other failure sends nothing. A dotfile counts.
-if lkl="$(LC_ALL=C timeout -k 1 "$(readcap)" ls -A -- "$LKD/" 2>&1)"; then
+# and sent the ask key. Only ls's own "no such folder" (exit 2, one line, its name in front) means none; any other
+# failure sends nothing. A dotfile counts. The quoting style is fixed: QUOTING_STYLE in the environment changes the names.
+if lkl="$(LC_ALL=C timeout -k 1 "$(readcap)" ls -A --quoting-style=literal -- "$LKD/" 2>&1)"; then
   while IFS= read -r f; do case "$f" in *.key) haslk=1; break ;; esac; done <<< "$lkl"
-elif [ -L "$LKD" ] || [[ "$lkl" != *": No such file or directory" ]]; then
+elif lkrc=$?; [ "$lkrc" != 2 ] || [ -L "$LKD" ] || [[ "$lkl" == *$'\n'* ]] || [[ "$lkl" != "ls: "*": No such file or directory" ]]; then
   note "cannot list the lane keys in $LKD, and the ask key is not sent where there may be some: open rows of ${names[*]} not checked"
   exit 0
 fi
