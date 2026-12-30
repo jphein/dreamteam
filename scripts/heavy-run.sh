@@ -340,7 +340,7 @@ WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never fr
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
 HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 NEXT=""; NEXTSET=0; REASON=""; REASONSET=0; LEADCHK=""   # --next (THE LEAD'S NEXT MARK)
-CALLER=${HEAVY_RUN_CALLER:-}; unset HEAVY_RUN_CALLER   # --host sets it on the far side (THE CALLER); a job or a unit never sees it
+CALLER=${HEAVY_RUN_CALLER:-}; unset HEAVY_RUN_CALLER   # ssh: --host sets it on the far side; none: held by nobody (THE CALLER); a job never sees it
 SHARD=""; SHARDSET=0; SHW=""; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -777,11 +777,13 @@ fi
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
 again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
   [ "$SHARDSET" = 0 ] || AGAIN+=(--shard "$SHARD")
+  [ "$CALLER" != none ] || export HEAVY_RUN_CALLER=none
   local a; for a in "${ARTS[@]}"; do AGAIN+=(--expect-artifact "$a"); done; }
 if [ -n "$DETACH" ]; then
   case $DETACH in /*) ;; *) echo "heavy-run: --detach takes an absolute log path" >&2; exit 22 ;; esac
   [ -d "$(dirname -- "$DETACH")" ] || { echo "heavy-run: no directory for the log: $(clean "$DETACH" 160)" >&2; exit 22; }
   again
+  [ -z "$HOST" ] || export HEAVY_RUN_CALLER_SILENT="${HEAVY_RUN_CALLER_SILENT:-0}"   # silence never ends a detached run (THE CALLER)
   unit="heavy-run-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$(date +%s)-$$"
   # a session's ~/.claude entries (its rm-guard shim) do not go into the unit: a suite that forbids touching ~/.claude fails on them
   left=$PATH:; PATH=""; while [ -n "$left" ]; do e=${left%%:*}; left=${left#*:}; case $e in "$HOME/.claude"|"$HOME/.claude/"*) ;; *) PATH+="${PATH:+:}$e" ;; esac; done
@@ -840,7 +842,10 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # ssh, where an older copy of this script would refuse it; ssh does not carry CLAUDECODE.
   att=""; ! islocal "$pick" || att=" --attached"
   # who holds the far run: this ssh (THE CALLER). In the environment, since an older copy would refuse an option
-  islocal "$pick" || run="$run && export HEAVY_RUN_CALLER=ssh"
+  if ! islocal "$pick" && [ "$CALLER" != none ]; then
+    run="$run && export HEAVY_RUN_CALLER=ssh"
+    [ -z "${HEAVY_RUN_CALLER_SILENT:-}" ] || run="$run && export HEAVY_RUN_CALLER_SILENT=$(q "$HEAVY_RUN_CALLER_SILENT")"
+  fi
   # the hold cap and the admission limits set here go with the run (friction 2026-12-25 04:26); ssh carries no
   # environment, so without this the far side applied its own defaults. Each was checked above (a bad one is 22).
   for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do
@@ -852,8 +857,9 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   run="$run --"
   for a in "$@"; do run="$run $(q "$a")"; done
   if islocal "$pick"; then exec bash -c "$run"; fi
-  # the sign of life the far side listens for; 60 unanswered ones (30 min), so a host that sleeps a while keeps its run
-  exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=30 -o ServerAliveCountMax=60 "$pick" "$run"
+  # the sign of life the far side listens for; 60 unanswered ones (30 min), so a host that sleeps a while keeps its run.
+  # Never a shared connection (ControlMaster): the master owns that one, so it sends no such sign and outlives this ssh.
+  exec "$SSH" -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=30 -o ServerAliveCountMax=60 "$pick" "$run"
 fi
 # The free-space preflight (see FREE-SPACE PREFLIGHT in the header): this host, before any ticket or slot.
 HR_ROOT=$(cd "$(dirname "$(readlink -f -- "$0")")/.." 2>/dev/null && pwd)
@@ -1412,16 +1418,20 @@ jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never
 # this host's queue and ran a stale head later (twice by 2026-12-25). So a run that an ssh caller holds ends with it, queued or
 # running. Held: started by --host on another host (HEAVY_RUN_CALLER=ssh; the caller is our parent, sshd's process for that
 # connection), or --attached typed over ssh (the nearest sshd above us; not under nohup, which asks to outlive it). A tmux
-# pane, a unit (--detach) and a run without --attached are held by nobody. Gone is one of two things:
+# pane, a unit on this host (--detach) and a run without --attached are held by nobody. Gone is one of two things:
 #   * that process has ended: the client was stopped or killed, or the network said so;
 #   * for --host, whose ssh sends a sign of life every 30 s: the connection has brought neither data nor an acknowledgement for
 #     HEAVY_RUN_CALLER_SILENT s (900; 0 turns this off): the caller's host sleeps or has no power, which sshd does not notice.
 #     A connection that `ss` cannot show ends nothing.
+# --detach LOG --host X: the unit is on the CALLER'S host and holds the far run by ssh. Stopping the unit ends the far run; silence
+# does not (the unit sends the limit 0, unless one is set). A connection that breaks still ends it. HEAVY_RUN_CALLER=none, set for
+# the call, has the run held by nobody (--host, --detach --host, --attached over ssh); its output still goes through that ssh. What
+# needs nothing of the caller's host is a unit on the far one: ssh X heavy-run.sh --detach LOG -- CMD.
 # One background shell looks every HEAVY_RUN_CALLER_POLL s (5) and sends this run ONE TERM, so the traps below do the rest.
 # A waiter is written to the job record as exit=143, its CMD not run. The shell ends by itself within a look of this run.
 CPID=""; CBEAT=0
-if [ "$CALLER" = ssh ]; then CPID=$PPID; CBEAT=${HEAVY_RUN_CALLER_SILENT:-900}; [[ "$CBEAT" =~ ^[0-9]{1,6}$ ]] || CBEAT=900; CBEAT=$((10#$CBEAT))
-elif [ "$ATTACHED" = 1 ] && [ -n "${SSH_CONNECTION:-}" ] \
+if [ "$CALLER" = ssh ]; then CPID=$PPID; CBEAT=${HEAVY_RUN_CALLER_SILENT:-900}; [[ "$CBEAT" =~ ^[0-9]{1,6}$ ]] || CBEAT=900; CBEAT=$((10#$CBEAT)); unset HEAVY_RUN_CALLER_SILENT
+elif [ "$CALLER" != none ] && [ "$ATTACHED" = 1 ] && [ -n "${SSH_CONNECTION:-}" ] \
   && ! { [[ "$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$$/status")" =~ ([0-9a-f])$ ]] && [ $((16#${BASH_REMATCH[1]} & 1)) = 1 ]; }; then
   p=$PPID
   for ((k = 0; k < 40 && p > 1; k++)); do
@@ -1801,6 +1811,7 @@ fi
 if [ "$SCAP" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$SCAP" ]; then
   echo "heavy-run: stopped at the --small cap (${SCAP}s; the 15-min rule): resubmit without --small (--long on this host, or as a heavy job)" >&2; r=76
 fi
+[ -z "$CPID" ] || [ "$r" = 0 ] || ! caller_silent || echo "heavy-run: ended: the caller's connection was silent for ${CBEAT}s (HEAVY_RUN_CALLER_SILENT; its host slept?)" >&2
 if [ "$r" = 0 ]; then   # --expect-artifact (see the header): a 0 that built nothing is not a pass
   for a in "${ARTS[@]}"; do
     if [ ! -e "$a" ]; then echo "heavy-run: artifact missing: $(clean "$a" 300)" >&2; r=65

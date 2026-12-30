@@ -78,11 +78,11 @@ g_shared() {   # the caller's ssh config shares connections (ControlMaster) and 
   is "the run's ssh opens no shared connection and uses none" "$(grep 'heavy-run.sh' "$SSHLOG" | grep -v -- --probe | grep -c -- '-o ControlMaster=no -o ControlPath=none')" 1
 }
 detach() {   # detach <name> <ms>: a --detach unit here holds a job on another host; the connection has been silent for that long
-  world "$1"; printf '#!/bin/sh\necho " cubic lastsnd:9 lastrcv:%s lastack:%s pacing"\n' "$2" "$2" > "$W/.local/bin/ss"; chmod +x "$W/.local/bin/ss"
+  world "$1"; printf '#!/bin/sh\n[ "$(wc -l < "$HOME/job.pid")" = 2 ] || exit 1\necho " cubic lastsnd:9 lastrcv:%s lastack:%s pacing"\n' "$2" "$2" > "$W/.local/bin/ss"; chmod +x "$W/.local/bin/ss"
   bash "$S" --detach "$W/log" --host ha -- bash -c "$JOB" "$W/job" 2> /dev/null
   until_ '[ "$(wc -l < "$W/job.pid" 2>/dev/null)" = 2 ]'
 }
-stopunit() { pkill -KILL -s "$(cat "$W/unit.pid")"; }                                  # all of the unit; the far side is not in it
+stopunit() { pkill -KILL -s "$(cat "$W/unit.pid")" -x sshd-session; }   # the unit's ssh ends, and sshd's process with it (one process here)
 g_unit() { unset HEAVY_RUN_CALLER_SILENT; detach unit 9000000; sleep 4; is "a --detach unit is not ended for a silent connection" "$(up "$W/job")" upup
   stopunit; until_ '[ -z "$(up "$W/job")" ]' 80; is "the unit is stopped: its job on the other host ends" "$(up "$W/job")" ""; }
 g_unitlimit() { export HEAVY_RUN_CALLER_SILENT=60; detach unitlimit 90000; until_ '[ -z "$(up "$W/job")" ]' 80; is "a limit set for the unit counts" "$(up "$W/job")" ""; }
@@ -102,10 +102,10 @@ g_early() {   # the caller went away before the far run began
   until_ '[ -s "$W/.local/state/heavy-run/jobs.log" ]' 200   # the run's own record: however it ended, it has ended
   is "a caller gone before the start: CMD never runs" "$(grep -oE 'exit=[0-9]+' "$W/.local/state/heavy-run/jobs.log" 2>/dev/null) $(ls "$W/ran" 2>/dev/null)" "exit=143 "
 }
-silent() {   # silent <name> <what ss prints> <seconds>: "ended" or "runs" after a few looks
-  world "$1"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$HOME/ss.args"\n%s\n' "$2" > "$W/.local/bin/ss"; chmod +x "$W/.local/bin/ss"
+silent() {   # silent <name> <what ss prints> <seconds>: once the job runs; "ended" or "runs" after a few looks
+  world "$1"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$HOME/ss.args"\n[ "$(wc -l < "$HOME/job.pid")" = 2 ] || exit 1\n%s\n' "$2" > "$W/.local/bin/ss"; chmod +x "$W/.local/bin/ss"
   HEAVY_RUN_CALLER_SILENT=$3 bash "$S" --host ha -- bash -c "$JOB" "$W/job" 2> "$W/err" & c=$!
-  until_ '[ "$(wc -l < "$W/job.pid" 2>/dev/null)" = 2 ]'; until_ '[ -z "$(up "$W/job")" ]' 45 && st=ended || st=runs
+  until_ '[ "$(wc -l < "$W/job.pid" 2>/dev/null)" = 2 ]' || { st="not started"; return; }; until_ '[ -z "$(up "$W/job")" ]' 45 && st=ended || st=runs
 }
 g_silent() { silent silent 'echo " cubic lastsnd:9 lastrcv:90000 lastack:80000 pacing"' 60; is "a caller silent for longer than the limit is gone" "$st" ended
   until_ 'grep -q "silent for 60s" "$W/err"' 30; is "and is told why, should it wake" "$(grep -c 'silent for 60s' "$W/err")" 1
