@@ -15,7 +15,7 @@ cat > "$STUB" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" > "$STUB_ARGS"; readlink /proc/self/fd/0 > "$STUB_IN.path" 2>/dev/null; cat > "$STUB_IN"
 [ "${STUB_RC:-0}" -ne 0 ] && exit "$STUB_RC"
-case " $* " in *" --stats "*) printf '%s\n' '{"backend":"gateway","model":"brief-summary","served_by":"local/katana-qwen35-9b","prompt_tokens":120,"completion_tokens":33,"seconds":0.5,"tok_s":66}' >&2;; esac
+case " $* " in *" --stats "*) printf '%s\n' '{"backend":"gateway","model":"brief-summary","served_by":"'"${STUB_SERVED:-local/katana-qwen35-9b}"'","prompt_tokens":120,"completion_tokens":33,"seconds":0.5,"tok_s":66}' | sed "s/\"gateway\"/\"${STUB_BACKEND:-gateway}\"/" >&2;; esac
 printf '%s\n' "${STUB_REPLY-CANNED REPLY}"
 STUB
 chmod +x "$STUB"
@@ -94,6 +94,42 @@ S="$(printf '%s\n' "$ERR" | grep '^job=' | tail -1)"
   && pass "--stats: one 'job=…' line on stderr: backend, alias, the serving model, tok/s, tokens, and the Claude tokens the run replaced (prompt + completion)" \
   || fail "--stats line: [$S] err=[$ERR]"
 grep -q -- '--stats' "$ARGS" && pass "--stats is passed down to local-model.sh" || fail "stats passthrough: $(cat "$ARGS")"
+
+echo "── local-failed:<check>: a local answer that fails the policy's quality check (row 0db29ad9) ──"
+tagis() { [ "$(grep -c '^local-failed:' <<< "$ERR")" = "$2" ] && { [ "$2" = 0 ] || grep -qx "local-failed:$1" <<< "$ERR"; }; }
+failed() { [ "$RC" -eq 3 ] && [ -z "$OUT" ] && tagis "$1" 1; }
+passed() { [ "$RC" -eq 0 ] && [ -n "$OUT" ] && tagis x 0; }
+A=$'━━━ test-x.sh\nFAIL: the  thing\nFAILED: 1/60 suites — test-x.sh'
+run STUB_REPLY='test-y.sh failed.' -- digest-audit <<< "$A"
+failed source-line && pass "digest-audit naming a suite that is not in the output: 3, nothing on stdout, local-failed:source-line on stderr" || fail "audit invented suite (rc=$RC out=[$OUT] err=[$ERR])"
+run STUB_REPLY='test-x.sh failed: "the other thing".' -- digest-audit <<< "$A"
+failed source-line && pass "…a quoted line that is not in it: the same" || fail "audit invented quote (rc=$RC out=[$OUT] err=[$ERR])"
+run STUB_REPLY='test-x.sh failed: `no such line`.' -- digest-audit <<< "$A"
+failed source-line && pass "…in backticks too" || fail "audit backticks (rc=$RC out=[$OUT] err=[$ERR])"
+run STUB_REPLY='test-x.sh failed: “FAIL: the thing.” One suite of 60.' -- digest-audit <<< "$A"
+passed && pass "names and quotes that are in it pass (curly quotes, a closing full stop and spacing aside)" || fail "audit good (rc=$RC out=[$OUT] err=[$ERR])"
+run LC_ALL=C STUB_REPLY='test-x.sh failed — one — suite.' -- digest-audit <<< "$A"
+passed && pass "…and in the C locale a dash is not read as a quote mark" || fail "audit C locale (rc=$RC out=[$OUT] err=[$ERR])"
+run STUB_REPLY='The plan is in notes/other.md.' -- digest-briefing "$B"
+failed source-line && pass "digest-briefing naming a file that is not in the briefing: local-failed:source-line" || fail "briefing (rc=$RC out=[$OUT] err=[$ERR])"
+run STUB_REPLY='nothing here' -- triage "q" <<< "scripts/a.sh"
+failed source-line && pass "triage naming nothing from the list: local-failed:source-line" || fail "triage tag (rc=$RC err=[$ERR])"
+n=0; for r in 'Here is a message' $'fix: do it\nno blank line' $'```\nfix: do it\n```' "fix: $(printf 'x%.0s' $(seq 70))" 'thing(x): do it' 'fix:do it' 'fix: '; do
+  run STUB_REPLY="$r" -- commit-stub <<< "+added"; failed format && n=$((n+1)) || fail "commit-stub [${r:0:30}] (rc=$RC out=[$OUT] err=[$ERR])"; done
+[ "$n" = 7 ] && pass "commit-stub that is not a conventional commit: 3, no header, local-failed:format (7 shapes)"
+n=0; for r in 'fix: do it' 'feat(scope)!: do it' $'docs(a/b): do it\n\n- one\n- two' "fix: $(printf 'x%.0s' $(seq 67))"; do
+  run STUB_REPLY="$r" -- commit-stub <<< "+added"; passed && n=$((n+1)) || fail "commit-stub good [${r:0:30}] (rc=$RC err=[$ERR])"; done
+[ "$n" = 4 ] && pass "a conventional commit passes (72 characters and a breaking mark included)"
+run STUB_RC=3 -- digest-audit <<< "$A"; [ "$RC" -eq 3 ] && tagis x 0 && pass "no answer at all is not a failed answer: 3 and no local-failed line" || fail "unavailable tagged (rc=$RC err=[$ERR])"
+run STUB_REPLY='' -- triage q <<< "a"; [ "$RC" -eq 3 ] && tagis x 0 && pass "…an empty one neither" || fail "empty tagged (rc=$RC err=[$ERR])"
+for s in nebius/some-model brief-summary '?'; do
+  run STUB_SERVED="$s" STUB_REPLY='test-y.sh failed.' -- digest-audit <<< "$A"
+  [ "$RC" -eq 3 ] && [ -z "$OUT" ] && tagis x 0 && grep -qF "$s" <<< "$ERR" && pass "a bad answer not known to be a local model's ($s): 3, no local-failed line, the server named" || fail "served by $s (rc=$RC err=[$ERR])"
+done
+run STUB_BACKEND=ollama STUB_SERVED=qwen3.5:9b STUB_REPLY='test-y.sh failed.' -- digest-audit <<< "$A"
+failed source-line && pass "raw Ollama is local whatever the model's name" || fail "ollama (rc=$RC err=[$ERR])"
+run STUB_REPLY='test-y.sh failed.' -- --stats digest-audit <<< "$A"
+failed source-line && grep -q '^job=digest-audit ' <<< "$ERR" && pass "--stats still gives the measured line of a failed job" || fail "stats on failure (rc=$RC err=[$ERR])"
 run -- bogus
 [ "$RC" -eq 22 ] && pass "an unknown job → 22" || fail "unknown job rc=$RC"
 run --
