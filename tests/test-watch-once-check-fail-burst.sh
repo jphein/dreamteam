@@ -15,7 +15,7 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 eq() { [ "$2" = "$3" ] && pass "$1" || fail "$1 (got: $(printf '%s' "$2" | head -c 300 | tr '\n' '|'))"; }
 R="$TMP/tree"; mkdir -p "$R/scripts" "$TMP/bin" "$TMP/net" "$TMP/home"
 cp -r "$ROOT/scripts/lib" "$R/scripts/"; cp "$ROOT/scripts/watch-once.sh" "$R/scripts/"
-sed -n -e '/^lineout() {/,/^}/p' -e '/^# CF-BEGIN/,/^# CF-END/p' "$ROOT/scripts/sen-watch.sh" > "$R/scripts/sen-watch.sh"
+sed -n -e '/^lineout() {/,/^}/p' -e '/^emit_seen() {/,/^}/p' -e '/^plan_chat_loop() {/,/^}/p' -e '/^# CF-BEGIN/,/^# CF-END/p' "$ROOT/scripts/sen-watch.sh" > "$R/scripts/sen-watch.sh"
 printf 'eval "${EXTRA:-}"\nwait\n' >> "$R/scripts/sen-watch.sh"
 cat > "$TMP/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
@@ -66,6 +66,18 @@ t0=$(date +%s%N); EXTRA='setsid bash -c "trap \"\" TERM; while sleep 0.2; do dat
 [ "$ms" -lt 12000 ] && [ -s "$TMP/e.out" ] && pass "a source that ignores TERM and goes on writing does not hold it" || fail "a source that ignores TERM and goes on writing does not hold it ($ms ms)"
 EXTRA='echo "first event"; sleep 2.5; echo "[check-fail] CHECK late fail · a"; sleep 300' once f > "$TMP/f.out"
 eq "the first event ends the sources: a fail 2.5 s later is the next watch's" "$(cat "$TMP/f.out")" "first event"
+# the sources that mark a line once its write succeeded: while the pipe is read to its end every write succeeds
+for s in sent squire; do
+  export S=$s; : > "$TMP/h$s.out"
+  for i in 1 2 3 4 5 6; do   # the loop of sen-watch.sh around its real emit_seen
+    EXTRA='seen="$SEN_WATCH_STATE/seen"; touch "$seen"; ( while true; do for l in 1 2 3 4 5 6; do grep -qxF -- "$l" "$seen" || emit_seen "$seen" "$l" "[$S] line $l"; done; sleep 60; done ) &' once "h$s" 6 >> "$TMP/h$s.out"
+    [ "$(wc -l < "$TMP/h$s/seen")" -lt 6 ] || break
+  done
+  eq "six [$s] lines of one poll: each is marked, and each is printed" "$(wc -l < "$TMP/h$s/seen") $(grep -c "^\[$s\] line" "$TMP/h$s.out") $(sort -u "$TMP/h$s.out" | grep -c "^\[$s\] line")" "6 6 6"
+done
+printf '#!/usr/bin/env bash\necho "plan-chat watch: listening"; printf "%%s\\n" "one" "two" "three"; exec sleep 300\n' > "$TMP/bin/plan-chat-stub"; chmod +x "$TMP/bin/plan-chat-stub"
+EXTRA='plan_chat_loop plan-chat-stub "$SEN_WATCH_STATE" &' once i > "$TMP/i.out"
+eq "a [plan-chat] message of three lines is printed whole, and its end is no event" "$(tr '\n' '|' < "$TMP/i.out")" "[plan-chat] one|[plan-chat] two|[plan-chat] three|"
 # a frozen wrapper passes no TERM on and KILLs nothing, so only the drain's own limit ends the reading
 EXTRA='echo "first event"; kill -STOP $PPID; while sleep 0.2; do echo "[check-fail] CHECK n fail · $((++n))"; done' once g > "$TMP/g.out"; rc=$?
 eq "a frozen wrapper and a source that goes on do not hold the watch" "$rc $(head -n 1 "$TMP/g.out")" "0 first event"
