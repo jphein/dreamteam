@@ -57,13 +57,9 @@ mutant "summary: log not checked regular" 'if not stat.S_ISREG(os.fstat(fd).st_m
         print("not a regular file"'
 mutant "summary: half block left"        '            os.ftruncate(fd, start)' '            pass'
 mutant "summary: lines not counted"      'put(chunk); n += chunk.count(b"\n")' 'put(chunk); n += 0'
-mutant "summary: exit 0 always"          '  exit "$r"
-fi
-
-# the same run again' '  exit 0
-fi
-
-# the same run again'
+mutant "summary: exit 0 always"          'then exit 74; fi
+  exit "$r"' 'then exit 74; fi
+  exit 0'
 mutant "summary: log failure is a pass"  'if [ "$r" = 0 ] && { [ "$lw" != 0 ] || [ "$capok" != 0 ]; }; then exit 74; fi' ':'
 mutant "summary: --summary passed on"    'case $drop in *" $i "*|*" $((i - 1)) "*) ;;' 'case $drop in *" nope "*) ;;'
 mutant "summary: value dropped"          'SIDX+=($((${#ARGV0[@]} - $#)))' 'SIDX+=($((${#ARGV0[@]} - $# - 1)))'

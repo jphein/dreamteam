@@ -37,6 +37,10 @@ NOW = int(os.environ.get("OPEN_WORK_NOW") or time.time())
 HOME = os.path.expanduser("~")
 HANDOFF_DEPTH = os.environ.get("OPEN_WORK_HANDOFF_DEPTH", "8")   # the measured scope: find -maxdepth, plus the pruned names below
 TIMEOUT = int(os.environ.get("OPEN_WORK_TIMEOUT", "120"))
+# The two tree walks (branches: every repo under the roots; handoffs: find over them) have their own budget, not 3 x the
+# per-call TIMEOUT: on 12-29 both were cut at 360 s walking the worktree root (3926 entries) at idle I/O class under disk
+# pressure, inside a unit given 40 min the same morning (#831). Two walks at 900 s plus the other readers (~3 min) fit in 40.
+WALK_TIMEOUT = int(os.environ.get("OPEN_WORK_WALK_TIMEOUT", "900"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -827,7 +831,7 @@ def read_branches():
     pre = ["ionice", "-c3", "nice", "-n", "15"] if os.environ.get("OPEN_WORK_NO_IONICE") != "1" else []
     argv = pre + ["python3", "-I", os.path.join(HERE, "unpushed_commits.py"), str(NOW), "0"] + rs
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=WALK_TIMEOUT, stdin=subprocess.DEVNULL)
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         raise SourceError(f"unpushed_commits: {e}")
     if p.returncode != 0 or not re.search(r"^RESULT repos=(\d+) ", p.stdout, re.M):
@@ -858,7 +862,7 @@ def read_handoffs():
     for r in rs:
         argv = pre + ["find", "-H", r, "-maxdepth", HANDOFF_DEPTH] + prune + ["-name", "HANDOFF*.md", "-type", "f", "-printf", "%T@\t%p\n"]
         try:
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=WALK_TIMEOUT, stdin=subprocess.DEVNULL)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
             raise SourceError(f"handoffs: {e}")
         errs = [ln for ln in p.stderr.splitlines() if ln.strip()]

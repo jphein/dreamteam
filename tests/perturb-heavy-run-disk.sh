@@ -45,7 +45,7 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   cp -p -- "$orig" "$S"
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
-mutant "no preflight at all"            'if [ "$MINFREE" -gt 0 ]; then'                    'if false; then'
+mutant "no preflight at all"            'if [ "$NEXTSET" = 0 ] && [ "$MINFREE" -gt 0 ]; then' 'if false; then'
 mutant "default floor 0"                'MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}'            'MINFREE=${HEAVY_RUN_MIN_FREE_GB:-0}'
 mutant "env ignored"                    'MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}'            'MINFREE=10'
 mutant "flag ignored"                   '[ "$MINFREESET" = 1 ] || MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}' 'MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}'
@@ -59,7 +59,7 @@ mutant "wrong directory asked"          'fkb=$(timeout -k 2 10 "${HEAVY_RUN_DF:-
 mutant "probe says free when low"       'under the $MINFREE GB floor"; exit 5; fi'          'under the $MINFREE GB floor"; exit 0; fi'
 mutant "auto picks a low host"          '      5) seen+=("$h low on disk") ;;'             '      5) seen+=("$h low on disk"); [ -n "$busy" ] || busy=$h ;;'
 mutant "line names no host"             'not started: ${MYID:-this host} has $fgb GB free' 'not started: has $fgb GB free'
-mutant "the long class skips it"        'if [ "$MINFREE" -gt 0 ]; then'                    'if [ "$MINFREE" -gt 0 ] && [ "$CLASS" != long ]; then'
+mutant "the long class skips it"        'if [ "$NEXTSET" = 0 ] && [ "$MINFREE" -gt 0 ]; then' 'if [ "$NEXTSET" = 0 ] && [ "$MINFREE" -gt 0 ] && [ "$CLASS" != long ]; then'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]

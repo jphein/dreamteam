@@ -7,6 +7,7 @@
 # someone else's mode or a malformed file is never written (one stderr note) and never the launch's result; launch()
 # calls it before the tmux session starts, so lane-relaunch gets it too.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T=$(mktemp -d "${TMPDIR:-/var/tmp}/test-ldp.XXXXXX") || exit 1
 trap 'rm -rf "${T:?}"' EXIT

@@ -7,8 +7,10 @@ lane posts to GitHub as the same user, and lanes posted the lead's stamp shape "
 this hook stops the accident before it is posted.
 
 WHAT IT BLOCKS (exit 2, one line naming the allowed form):
-  (A) anyone posting a GitHub comment (gh [-R o/r] api …/comments, gh pr|issue comment, gh pr review) whose body has a
-      line in the stamp shape ("xreview: <OUTCOME>" at a line start) or starting "Lead ruling (Sen". Lines are read
+  (A) anyone posting a GitHub comment (gh [-R o/r] api …/comments, gh pr|issue comment, gh pr review; the same through
+      scripts/gh-paced.sh, the write pacer, run directly or by a shell: Flow 9358f391) whose body has a line in the stamp
+      shape ("xreview: <OUTCOME>" at a line start), starting "Lead ruling (Sen", or starting "sen-stamp:" (the line
+      scripts/pr-merge.sh counts, now signed: only lead-stamp --sen-stamp posts it). Lines are read
       through lead-stamp's own Markdown reader (_plain), so "**xreview:** MERGE" and "xreview: **MERGE**" are the
       shape too. The body is read from: inline -f/-F body=…, --body/-b, the command text itself (a heredoc), and every
       file named by body=@…, --body-file/-F (pr/issue comment) or --input (api), quoted names with spaces included,
@@ -53,11 +55,14 @@ LOG = os.environ.get("DREAMTEAM_STAMPGUARD_LOG") or os.path.expanduser("~/.claud
 OUTCOMES = r"(?:MERGE|DO-NOT-MERGE|MERGE-AFTER-FIXES|NO-GO|GO|BLOCK|APPROVED?|CLEAN|HOLD)"
 STAMP = re.compile(r"^(?i:x-?review)\s*:\s*" + OUTCOMES + r"(?![A-Za-z-])")
 RULING = re.compile(r"^Lead ruling \(Sen")
+SENSTAMP = re.compile(r"^(?i:sen-?stamp)\s*:")   # the line scripts/pr-merge.sh counts (Flow 9358f391, dt#835 r1 N2)
+PACERS = {"gh-paced.sh", "gh-paced"}            # gh with paced writes: the same posts (dt#835 r1 N1)
 WRAPPERS = {"env", "sudo", "nice", "ionice", "timeout", "command", "exec", "nohup", "stdbuf", "time"}
 INTERPRETERS = re.compile(r"^(?:python[0-9.]*|bash|sh|dash|zsh)$")
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n", "|&", ";;"}
 MAX_BODY = 4 << 20
-ALLOWED_A = ("The lead posts it with scripts/lead-stamp <owner/repo#N> (or --ruling <id> --text-file <f>); a lane posts "
+ALLOWED_A = ("The lead posts it with scripts/lead-stamp <owner/repo#N> (or --ruling <id> --text-file <f>, or --sen-stamp "
+             "--mail <lane@host> for the signed sen-stamp); a lane posts "
              "'xreview log (lane <name>) round N (head <sha>)' with the VERDICT line verbatim")
 ALLOWED_B = ("scripts/lead-stamp and its key are the lead's (by lead.session); a lane posts its round as "
              "'xreview log (lane <name>) round N (head <sha>)' with the VERDICT line verbatim")
@@ -85,7 +90,7 @@ LS = _LeadStamp()
 def shaped(text: str) -> bool:
     for line in text.replace("\\n", "\n").splitlines():
         p = LS._plain(line)
-        if STAMP.match(p) or RULING.match(p):
+        if STAMP.match(p) or RULING.match(p) or SENSTAMP.match(p):
             return True
     return False
 
@@ -1518,8 +1523,15 @@ def tree_reads_key(segs: list[list[str]] | None, cwd: str, assigned: dict, loops
 
 
 def gh_post(seg: list[str]) -> tuple[str, list[str]] | None:
-    """('api'|'comment', args) when SEG posts a comment with gh, else None."""
-    if not seg or os.path.basename(seg[0]) != "gh":
+    """('api'|'comment', args) when SEG posts a comment with gh (or scripts/gh-paced.sh, run directly or by a shell),
+    else None."""
+    if seg and SHELLS.match(os.path.basename(seg[0])):   # bash [-flags] scripts/gh-paced.sh …: the pacer is the program
+        j = 1
+        while j < len(seg) and seg[j].startswith("-") and not SHELL_C.match(seg[j]):
+            j += 1
+        if j < len(seg) and os.path.basename(seg[j]) in PACERS:
+            seg = seg[j:]
+    if not seg or (os.path.basename(seg[0]) != "gh" and os.path.basename(seg[0]) not in PACERS):
         return None
     a, i = seg[1:], 0
     while i < len(a) and a[i].startswith("-"):   # global flags before the subcommand: -R o/r, --repo o/r, --repo=o/r

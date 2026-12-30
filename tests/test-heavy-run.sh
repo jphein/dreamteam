@@ -13,7 +13,8 @@
 # arrive exactly; the job holds the remote host's lock with ~/.local/bin and the mise shims first on PATH; this host
 # in the list runs here without ssh; bad names and an empty list are 22.
 # Inside a Claude Code session (CLAUDECODE): an attached run past HEAVY_RUN_ATTACHED_MAX is stopped (124, lock freed,
-# job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --probe and
+# job gone), --attached and no CLAUDECODE are uncapped, a short job keeps its status, a bad cap is 60, --queue is never
+# capped (friction 214a367), --probe and
 # this host by --host cap at most once; --detach returns at once and its log ends with the job's status, the unit
 # gets only PATH (without the entries under ~/.claude) and HEAVY_RUN_*; a relative or dir-less log, --attached or --probe with it are 22; no unit is 75.
 # --small: this host only, under ionice -c3 nice -n 15 (stubbed), on its own lock apart from the heavy one (default
@@ -62,6 +63,32 @@ waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05
 # 1. free lock: CMD runs, its status comes back
 bash "$S" --wait 20 -- true; [ $? -eq 0 ] && ok "free lock: rc 0" || bad "free lock: rc 0"
 bash "$S" --wait 20 -- bash -c 'exit 7'; [ $? -eq 7 ] && ok "CMD's own status (7)" || bad "CMD's own status (7)"
+# a job's own 127 (a missing script or command) is its status, not "no such child": it must never read as 0
+bash "$S" --wait 20 -- bash -c 'exit 127'; rc=$?; [ $rc -eq 127 ] && ok "CMD's own status 127 comes back" || bad "CMD's own 127 came back as $rc"
+bash "$S" --wait 20 -- bash "$T/no-such-job.sh" 2>/dev/null; rc=$?; [ $rc -eq 127 ] && ok "a missing job script: 127, not 0" || bad "a missing job script came back as $rc"
+# a signal passed on while waiting (xreview r1 and r2 of 570): the job's own final status comes back, 127 included. A copy
+# of the script with no lane-tmp-run.sh beside it and the hold cap off (its timeout answers a passed-on TERM with 124), so
+# the job itself gets the TERM. The job says ready only once its parent (the wrapper) catches TERM (SigCgt bit 15), and
+# acks each TERM it handles; solo_end bounds the wait at 10 s and KILLs the wrapper and the job if either is left.
+mkdir -p "$T/solo"; cp "$S" "$T/solo/heavy-run.sh"
+cat > "$T/solo/job.sh" <<'JOB'
+echo $$ > "$1.pid"; n=0
+trap 'n=$((n+1)); : > "$1.ack$n"; [ "$n" -ge "$2" ] && exit "$3"' TERM
+for i in $(seq 1 200); do m=$(awk '/^SigCgt:/{print $2}' "/proc/$PPID/status"); [ $((0x$m & 0x4000)) != 0 ] && break; sleep 0.05; done
+: > "$1"; while :; do sleep 0.1; done
+JOB
+solo_end() {   # solo_end <wrapper pid> <job pid file>: rc= the wrapper's status, or "hung" (both then KILLed and reaped);
+  local i      # not in $( ): a subshell cannot wait for this shell's child
+  for i in $(seq 1 200); do kill -0 "$1" 2>/dev/null || break; sleep 0.05; done
+  if kill -0 "$1" 2>/dev/null; then kill -KILL "$1" 2>/dev/null; wait "$1" 2>/dev/null; rc=hung; else wait "$1"; rc=$?; fi
+  [ -s "$2" ] && kill -KILL "$(cat "$2")" 2>/dev/null; return 0
+}
+HEAVY_RUN_LOCK="$T/solo.lock" HEAVY_RUN_MAX_HOLD=0 bash "$T/solo/heavy-run.sh" --wait 20 -- bash "$T/solo/job.sh" "$T/r127" 1 127 2>/dev/null & hp=$!
+waitfor '[ -e "$T/r127" ]' && kill -TERM "$hp"; solo_end "$hp" "$T/r127.pid"
+[ "$rc" = 127 ] && ok "TERM passed on, the job answers 127: 127 comes back, not the interrupted wait's 143" || bad "TERM then a job's 127 came back as $rc"
+HEAVY_RUN_LOCK="$T/solo.lock" HEAVY_RUN_MAX_HOLD=0 bash "$T/solo/heavy-run.sh" --wait 20 -- bash "$T/solo/job.sh" "$T/r9" 2 9 2>/dev/null & hp=$!
+waitfor '[ -e "$T/r9" ]' && kill -TERM "$hp" && waitfor '[ -e "$T/r9.ack1" ]' && kill -TERM "$hp"; solo_end "$hp" "$T/r9.pid"
+[ "$rc" = 9 ] && ok "two TERMs passed on (the second after the job acked the first), the job exits 9: 9 comes back" || bad "two TERMs then a job's 9 came back as $rc"
 
 # 2. the holder file names the run while it holds, and is gone after
 bash "$S" --wait 20 --who lane-a -- bash -c "cat '$H' > '$T/seen'"
@@ -494,6 +521,14 @@ CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=0 bash "$S" --wait 20 -- true 2> "$T/e17d"
 grep -q 'limited to 60s' "$T/e17d" && ok "a bad cap value is 60" || bad "17d: $(cat "$T/e17d")"
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" --probe 2> "$T/e17d2"; rc=$?
 [ $rc -eq 0 ] && ! grep -q 'limited to' "$T/e17d2" && ok "--probe: never capped (0)" || bad "17d2: rc $rc $(cat "$T/e17d2")"
+# 17d3. --queue is a read, never capped (friction 214a367: inside a session it printed the cap line and the usage text, no queue)
+for qa in "--queue" "--queue --json" "--queue --json --small" "--queue --long"; do
+  CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" $qa > "$T/o17d3" 2> "$T/e17d3"; rc=$?
+  [ $rc -eq 0 ] && ! grep -q 'limited to' "$T/e17d3" && ! grep -q '^usage:' "$T/e17d3" && [ -s "$T/o17d3" ] \
+    && ok "$qa inside a session: never capped, answers (0)" || bad "17d3 $qa: rc $rc out [$(head -c 200 "$T/o17d3")] err [$(head -c 200 "$T/e17d3")]"
+done
+CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 bash "$S" --queue --json > "$T/o17d4" 2>/dev/null
+jq -e '.class == "heavy"' "$T/o17d4" >/dev/null 2>&1 && ok "--queue --json inside a session is JSON" || bad "17d4: [$(head -c 200 "$T/o17d4")]"
 # 17e. this host picked by --host, inside a session: capped once, never twice (the inner run is --attached)
 CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=20 HEAVY_RUN_HOSTS="$(hostname -s 2>/dev/null || hostname)" bash "$S" --host auto -- bash -c 'exit 4' 2> "$T/e17e"; rc=$?
 [ $rc -eq 4 ] && [ "$(grep -c 'limited to' "$T/e17e")" = 1 ] && ok "this host by --host: capped once (4)" || bad "17e: rc $rc $(cat "$T/e17e")"
@@ -1087,7 +1122,7 @@ printf '%s' "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d
 bash "$S" --wait 30 --who q-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20" & BG=$!
 waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20: holder never appeared"
 bash "$S" --wait 30 --who q-first -- true 2>/dev/null & W1=$!
-waitfor "[ \$(qcount) -ge 1 ]" || bad "20: first waiter never queued"
+waitfor "grep -qs '^who=q-first ' '$Q'/*" || bad "20: first waiter never queued"   # its own ticket, not any file in the queue
 bash "$S" --wait 30 --who q-second -- true 2>/dev/null & W2=$!
 waitfor "[ \$(qcount) -ge 2 ]" || bad "20: second waiter never queued"
 grep -qh '^who=q-first class=heavy since=20' "$Q"/* && ok "a ticket says who queued it, the class and since" || bad "20 ticket: $(cat "$Q"/* 2>&1)"
@@ -1115,6 +1150,125 @@ out=$(bash "$S" --queue 2>&1); rc=$?
   && ok "queue: one line, the holder then each waiter" || bad "20 text: rc $rc $out"
 [[ "$out" != *rel20* ]] && [[ "$out" != *while* ]] && ok "queue: no command in the line" || bad "20: a command shown: $out"
 touch "$T/rel20"; kill $SP 2>/dev/null; wait $SP 2>/dev/null; wait $BG $W1 $W2 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
+# 20t. arrival order within one second (Flow 4b609ff6): a ticket's name is its arrival time; one whose `date +%s%N` fails
+# (a fork that fails under load, a date with no %N) used to be named <second>000000000, the START of its second, and so
+# went ahead of every run that arrived earlier in that second. The stub date fails %N and says the first waiter's second.
+mkdir -p "$T/nons"; RDATE=$(command -v date)
+printf '#!/bin/sh\ncase "$1" in +%%s%%N) echo "${STUB_SEC}N"; exit 0 ;; +%%s) echo "$STUB_SEC"; exit 0 ;; esac\nexec %s "$@"\n' "$RDATE" > "$T/nons/date"; chmod +x "$T/nons/date"
+rm -f "$H"
+bash "$S" --wait 30 --who t-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20t" & BG=$!
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20t: holder never appeared"
+bash "$S" --wait 30 --who t-first -- true 2>/dev/null & W1=$!
+waitfor "grep -qs '^who=t-first ' '$Q'/*" || bad "20t: first waiter never queued"
+t1=$(grep -ls '^who=t-first ' "$Q"/*); t1=${t1##*/}
+STUB_SEC=$((10#${t1:0:11})) PATH="$T/nons:$PATH" bash "$S" --wait 30 --who t-second -- true 2>/dev/null & W2=$!
+waitfor "grep -qs '^who=t-second ' '$Q'/*" || bad "20t: second waiter never queued"
+j=$(bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["t-first", "t-second"], q' 2>/dev/null \
+  && ok "queue: a same-second arrival whose date has no %N stays behind the earlier one" || bad "20t order: $j"
+out=$(bash "$S" --queue 2>&1)
+[[ "$out" == *"2 queued: 1 t-first since "*", 2 t-second since "* ]] && ok "queue: the line keeps arrival order too" || bad "20t text: $out"
+touch "$T/rel20t"; wait $BG $W1 $W2 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
+# 20u. the arrival's fallbacks: bash 5 always has EPOCHREALTIME, so 20t never reaches the date path. A waiter run in a
+# shell where EPOCHREALTIME was unset (the script sourced, so $0 is still the script) and whose date has no %N is named
+# at the END of its second (<second>999999999); with no clock at all, last (09223372036854775807); an EPOCHREALTIME
+# that is not bash 5's 16 or 17 digits is not taken (8 digits used to become a name that sorts first). All three run
+# (their deadline reads date +%s; a date with no %N used to read as a passed deadline: 75 at once); a run with no clock
+# for its deadline either, queued behind a holder, leaves with 75 at its next look, CMD not run (a free lock on the
+# first look runs at once, clock or not: the deadline is only checked after a wait).
+mkdir -p "$T/noclk"
+# NOCLOCK=always: +%s fails too; NOCLOCK=<file>: +%s fails until that file exists, and the first failure makes it (the
+# arrival has no clock; the deadline, read after it, has one, so the waiter stays queued long enough to read its name)
+printf '#!/bin/sh\ncase "$1" in +%%s%%N) exit 1 ;; +%%s) case "$NOCLOCK" in "") ;; always) exit 1 ;; *) [ -e "$NOCLOCK" ] || { : > "$NOCLOCK"; exit 1; } ;; esac ;; esac\nexec %s "$@"\n' "$RDATE" > "$T/noclk/date"; chmod +x "$T/noclk/date"
+rm -f "$H"
+bash "$S" --wait 30 --who u-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20u" & BG=$!
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20u: holder never appeared"
+s0=$(date +%s)
+PATH="$T/noclk:$PATH" bash -c 'unset EPOCHREALTIME; . "$0" "$@"' "$S" --wait 30 --who u-end -- touch "$T/ran20u1" 2>/dev/null & W1=$!
+PATH="$T/noclk:$PATH" bash -c 'unset EPOCHREALTIME; EPOCHREALTIME=1234567.8; . "$0" "$@"' "$S" --wait 30 --who u-short -- touch "$T/ran20u2" 2>/dev/null & W2=$!
+NOCLOCK="$T/noclk/once" PATH="$T/noclk:$PATH" bash -c 'unset EPOCHREALTIME; . "$0" "$@"' "$S" --wait 30 --who u-none -- touch "$T/ran20u3" 2>/dev/null & W3=$!
+for w in u-end u-short u-none; do waitfor "grep -qs '^who=$w ' '$Q'/*" || bad "20u: $w never queued"; done
+s1=$(date +%s)
+tn() { local t; t=$(grep -ls "^who=$1 " "$Q"/* 2>/dev/null); t=${t##*/}; printf '%s' "${t%%.*}"; }
+e=$(tn u-end); sh=$(tn u-short); nn=$(tn u-none)
+[ "${e:11}" = 999999999 ] && [ "$((10#${e:0:11}))" -ge "$s0" ] && [ "$((10#${e:0:11}))" -le "$s1" ] \
+  && ok "arrival with no EPOCHREALTIME and a date with no %N: the end of its own second" || bad "20u end: '$e' ($s0..$s1)"
+[ "${sh:11}" = 999999999 ] && [ "$((10#${sh:0:11}))" -ge "$s0" ] && [ "$((10#${sh:0:11}))" -le "$s1" ] \
+  && ok "arrival: an EPOCHREALTIME of 8 digits is not taken" || bad "20u short: '$sh' ($s0..$s1)"
+[ "$nn" = 09223372036854775807 ] && ok "arrival with no clock at all: the end of the line" || bad "20u none: '$nn'"
+touch "$T/rel20u"; wait $BG 2>/dev/null; BG=""
+wait $W1; r1=$?; wait $W2; r2=$?; wait $W3; r3=$?
+[ "$r1$r2$r3" = 000 ] && [ -e "$T/ran20u1" ] && [ -e "$T/ran20u2" ] && [ -e "$T/ran20u3" ] \
+  && ok "the waiters without EPOCHREALTIME keep a working deadline (date +%s) and run" || bad "20u ran: rc $r1 $r2 $r3"
+rm -f "$Q"/* 2>/dev/null
+bash "$S" --wait 30 --who u-holder2 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20u2" & BG=$!
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20u: second holder never appeared"
+t0=$SECONDS
+NOCLOCK=always PATH="$T/noclk:$PATH" bash -c 'unset EPOCHREALTIME; . "$0" "$@"' "$S" --wait 30 --who u-dead -- touch "$T/ran20u4" 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [ ! -e "$T/ran20u4" ] && [ $((SECONDS - t0)) -lt 25 ] \
+  && ok "a waiter with no clock at all for its deadline: 75 at its next look, CMD not run" || bad "20u no clock: rc $rc in $((SECONDS - t0))s"
+touch "$T/rel20u2"; wait $BG 2>/dev/null; BG=""; rm -f "$Q"/* 2>/dev/null
+rm -f "$Q"/* 2>/dev/null
+# 20v. a tie on the 20 digits falls to .pid.start, compared in BYTE order whatever the caller's locale: en_US.UTF-8
+# collation skips the dots, so a waiter in that locale and one in C could each count the other ahead and idle a free
+# slot until a deadline. Pids cannot be chosen, so the C-side waiter is a ticket the test plants for a live process,
+# with the en_US waiter's own 20 digits and a pid and start that byte order puts first and en_US puts after (about one
+# waiter pid in three has such a partner here, so the waiter is relaunched until one does). The en_US waiter must count
+# it ahead and not take the free slot (exit 75 at its deadline), and --queue in en_US must list it first.
+# The planted ticket appears AFTER the waiter queued, so the waiter is first in line until its next look: it waits on the
+# lock with a 5 s poll, the ticket is planted while it blocks there, and the holder ends at once. (A 5x run at a low load
+# failed 2 of 5 this way: the waiter took the slot inside a flock it began before the plant.) So the holder ends only once
+# the waiter's own line says 1 queued ahead. A partner exists only when
+# the waiter's pid has a live prefix pid with the right start digits, and pids of one burst share their leading digits,
+# so between tries the test spends 1100 pids to move on to other leading digits.
+if ! locale -a 2>/dev/null | grep -qix 'en_us\.utf-\{0,1\}8'; then echo "SKIP: 20v needs the en_US.UTF-8 locale"
+else
+  rm -f "$H"
+  bash "$S" --wait 60 --who v-holder -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel20v" & BG=$!
+  waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]" || bad "20v: holder never appeared"
+  f=""; W1=""
+  for try in $(seq 1 15); do
+    HEAVY_RUN_POLL=5 LC_ALL=en_US.UTF-8 bash "$S" --wait 12 --who v-en -- touch "$T/ran20v" 2> "$T/e20v" & W1=$!
+    waitfor "grep -qs '^who=v-en ' '$Q'/*" || { bad "20v: the en_US waiter never queued"; break; }
+    me=$(grep -ls '^who=v-en ' "$Q"/*); me=${me##*/}
+    f=$(python3 -I -c '
+import locale, os, sys
+me = sys.argv[1]; d = me.split(".")[0]
+locale.setlocale(locale.LC_COLLATE, "en_US.UTF-8")
+for p in sorted(int(x) for x in os.listdir("/proc") if x.isdigit()):
+    try:
+        st = open("/proc/%d/stat" % p).read().rsplit(") ", 1)[1].split()[19]
+    except (OSError, IndexError):
+        continue
+    for s in (st, "0"):
+        c = "%s.%d.%s" % (d, p, s)
+        if c.encode() < me.encode() and locale.strcoll(c, me) > 0:
+            print(c); sys.exit(0)' "$me" 2>/dev/null)
+    [ -z "$f" ] || break
+    kill "$W1" 2>/dev/null; wait "$W1" 2>/dev/null; rm -f "$Q/$me"; W1=""
+    for i in $(seq 1 1100); do /bin/true; done   # other leading digits for the next waiter's pid
+  done
+  if [ -z "$f" ]; then echo "SKIP: 20v found no live process whose ticket orders differently in C and en_US (15 waiters)"
+  else
+    pp=${f#*.}; pp=${pp%%.*}; pc=$(cat "/proc/$pp/comm" 2>/dev/null)
+    waitfor "grep -q 'waiting up to' '$T/e20v'" || bad "20v: the en_US waiter never said it waits"
+    sleep 0.5   # it now blocks on the lock (its 5 s poll), first in line by the look before this plant
+    printf 'who=v-c class=heavy since=%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$Q/$f"
+    j=$(LC_ALL=en_US.UTF-8 bash "$S" --queue --json 2>&1)
+    printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["v-c", "v-en"], q' 2>/dev/null \
+      && ok "queue in en_US.UTF-8: a tie on the 20 digits listed in byte order" || bad "20v queue order ($f vs $me): $j"
+    # the waiter must have SEEN the planted ticket (its line says 1 queued ahead) before the holder ends: a look made
+    # before the plant may be a flock that takes the slot, which a tie from the past is the only way to meet
+    for i in $(seq 1 100); do grep -q '; 1 queued ahead' "$T/e20v" && break; sleep 0.2; done
+    grep -q '; 1 queued ahead' "$T/e20v" || bad "20v: the en_US waiter never counted the planted ticket ahead: $(tr '\n' '|' < "$T/e20v" | cut -c1-300)"
+    touch "$T/rel20v"; wait $BG 2>/dev/null; BG=""
+    wait "$W1"; rc=$?
+    [ $rc -eq 75 ] && [ ! -e "$T/ran20v" ] && ok "a waiter in en_US.UTF-8 counts a byte-order-earlier tie ahead and leaves the slot to it" \
+      || bad "20v: the en_US waiter took the slot (rc $rc; $f ($pc, alive after: $([ -r "/proc/$pp/stat" ] && echo yes || echo no)) vs $me; its lines: $(tr '\n' '|' < "$T/e20v" | cut -c1-300))"
+  fi
+  [ -z "$BG" ] || { touch "$T/rel20v"; wait $BG 2>/dev/null; BG=""; }
+  rm -f "$Q"/* 2>/dev/null
+fi
 bash "$S" --queue -- touch "$T/ran20" 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran20" ] && ok "queue with a command: 22, nothing run" || bad "20 cmd: rc $rc"
 bash "$S" --queue --host auto >/dev/null 2>&1; rc=$?
@@ -1329,6 +1483,180 @@ dflt serialhub bash "$S" --wait 5 -- python3 -u t18h/job-p.py 2>/dev/null; rc=$?
 dflt serialhub bash "$S" --wait 5 -- bash -e t18h/job-m.sh t18h/notes.txt 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && nojob && ok "22h: bash -e JOB DATA: the job script is still read and barred (22)" || bad "22h bash -e: rc $rc"
 rm -f t18h/ran-p t18h/ran-m t18h/ran-d
+
+# 23. the lead's next mark (Flow 3ae7fdd0): --next TICKET --reason WHY [--small]. Only the lead (lead.session, read by
+# lead-stamp --am-i-lead: its pane= is this process's tmux pane) marks ONE queued ticket per lock to go next; the reason is
+# required; a second mark is refused (75) while the first ticket still waits; every mark is one line in LOCK.next.log;
+# --queue and the waiters' still-waiting lines show it; nothing else changes order; the running job is never touched.
+mkdir -p "$T/lead23/bin"
+printf 'session=74fa5f62-0000-4000-8000-000000000001\npane=spire:0.0\ncwd=%s\n' "$HOME" > "$T/lead23/lead.session"
+printf '#!/bin/sh\n[ "$1" = display-message ] && { echo "$FAKE_PANE"; exit 0; }\nexit 1\n' > "$T/lead23/bin/tmux"; chmod +x "$T/lead23/bin/tmux"
+lead23() { env -u TMUX -u LEAD_TMUX_SOCKET LEAD_WATCHDOG_STATE="${LS23:-$T/lead23}" TMUX_PANE=%9 FAKE_PANE="${FP23:-spire:0.0}" PATH="$T/lead23/bin:$PATH" "$@"; }
+L23="$T/lock23"; Q23="$L23.queue"; O23="$T/order23"; rm -f "$O23"
+q23() { grep -qs "^who=$1 " "$Q23"/*; }
+export HEAVY_RUN_QPOLL=1
+HEAVY_RUN_LOCK="$L23" bash "$S" --wait 60 --who h23 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23.holder' ]" || bad "23: holder never appeared"
+P23=()
+for w in q-a q-b q-c; do
+  HEAVY_RUN_LOCK="$L23" bash "$S" --wait 60 --who "$w" -- sh -c 'echo "$0" >> "$1"' "$w" "$O23" 2> "$T/e23-$w" & P23+=($!)
+  waitfor "q23 $w" || bad "23: $w never queued"
+done
+FP23=lanes:0.0 lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c --reason "deploy gate" 2> "$T/e23n1"; rc=$?
+[ $rc -eq 77 ] && [ ! -e "$L23.next" ] && [ ! -e "$L23.next.log" ] && grep -q 'only the lead' "$T/e23n1" \
+  && ok "23 --next from a pane that is not the lead's: 77, nothing marked or logged" || bad "23 not lead: rc $rc $(cat "$T/e23n1")"
+mkdir -p "$T/lead23none"
+LS23="$T/lead23none" lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c --reason "deploy gate" 2>/dev/null; rc=$?
+[ $rc -eq 77 ] && [ ! -e "$L23.next" ] && ok "23 --next with no lead.session: 77, nothing marked" || bad "23 no record: rc $rc"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$L23.next" ] && ok "23 --next without --reason: 22, nothing marked" || bad "23 no reason: rc $rc"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c --reason "  " 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$L23.next" ] && [ ! -e "$L23.next.log" ] && ok "23 --next with a blank reason: 22, nothing marked" || bad "23 blank reason: rc $rc"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next nobody23 --reason "x" 2>/dev/null; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$L23.next" ] && ok "23 --next for no queued ticket: 22, nothing marked" || bad "23 no ticket: rc $rc"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-c --reason "deploy gate" > "$T/o23n" 2> "$T/e23n"; rc=$?
+[ $rc -eq 0 ] && grep -q 'who=q-c ' "$L23.next" 2>/dev/null && ok "23 the lead marks q-c: 0, the mark names it" || bad "23 mark: rc $rc $(cat "$T/e23n" "$T/o23n")"
+kill -0 $BG 2>/dev/null && [ -s "$L23.holder" ] && [ ! -e "$O23" ] && ok "23 the running job is untouched by a mark" || bad "23: the holder was disturbed"
+j=$(HEAVY_RUN_LOCK="$L23" bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["q-c", "q-a", "q-b"], q; assert q[0]["next"] == "deploy gate" and q[1]["next"] is None and q[2]["next"] is None, q' 2>/dev/null \
+  && ok "23 --queue --json: the marked ticket first, the rest in arrival order; next names the reason" || bad "23 queue json: $j"
+out=$(HEAVY_RUN_LOCK="$L23" bash "$S" --queue 2>&1)
+[[ "$out" == *"3 queued: 1 q-c since "*" (next: deploy gate), 2 q-a since "*", 3 q-b since "* ]] && ok "23 --queue line: the mark shown first" || bad "23 queue text: $out"
+lead23 env HEAVY_RUN_LOCK="$L23" bash "$S" --next q-a --reason "another" 2> "$T/e23n2"; rc=$?
+[ $rc -eq 75 ] && grep -q 'who=q-c ' "$L23.next" && grep -q 'q-c' "$T/e23n2" \
+  && ok "23 a second mark while the first waits: 75, names the first, the mark unchanged" || bad "23 second mark: rc $rc $(cat "$T/e23n2")"
+# 23cc. the lead marks from inside a Claude Code session: a mark is never capped (the capped re-run carries no --next, so
+# it printed the usage text and marked nothing, as --queue did: friction 214a367)
+lead23 env CLAUDECODE=1 HEAVY_RUN_ATTACHED_MAX=1 HEAVY_RUN_LOCK="$L23" bash "$S" --next q-a --reason "another" 2> "$T/e23cc"; rc=$?
+[ $rc -eq 75 ] && grep -q 'q-c' "$T/e23cc" && ! grep -q 'limited to' "$T/e23cc" && ! grep -q '^usage:' "$T/e23cc" \
+  && ok "23cc --next inside a session: never capped, reaches the mark (75, names the first)" || bad "23cc --next in a session: rc $rc $(head -c 300 "$T/e23cc")"
+[ "$(wc -l < "$L23.next.log" 2>/dev/null)" = 1 ] && grep -qE '^at=20[^ ]+ by=[^ ]+ host=[^ ]+ class=heavy ticket=[0-9]{20}\.[0-9]+\.[0-9]+ who=q-c reason=deploy gate$' "$L23.next.log" \
+  && ok "23 the mark is one log line: at, by, host, class, ticket, who, reason" || bad "23 log: $(cat "$L23.next.log" 2>&1)"
+waitfor "grep -q 'next: q-c (deploy gate)' '$T/e23-q-a'" && ok "23 a waiter's still-waiting line shows the mark" || bad "23 waiter line: $(cat "$T/e23-q-a")"
+touch "$T/rel23"; wait $BG; BG=""
+for p in "${P23[@]}"; do wait "$p"; done
+[ "$(tr '\n' ' ' < "$O23" 2>/dev/null)" = "q-c q-a q-b " ] && ok "23 the marked ticket ran next, then the rest in arrival order" || bad "23 order: $(tr '\n' ' ' < "$O23" 2>/dev/null)"
+[ ! -e "$L23.next" ] && ok "23 the mark is gone once its ticket started" || bad "23 mark left: $(cat "$L23.next")"
+# the small class (the plan lane's shots in a small slot): its own lock, its own mark and log
+S23="$T/small23"; Q23="$S23.queue"; rm -f "$O23"
+sm23() { HEAVY_RUN_SMALL_LOCK="$S23" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" "$@"; }
+sm23 bash "$S" --small --wait 60 --who sh23 -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23s" 2>/dev/null & BG=$!
+waitfor "[ -s '$S23.holder' ]" || bad "23s: holder never appeared"
+P23=()
+for w in s-a s-b; do
+  sm23 bash "$S" --small --wait 60 --who "$w" -- sh -c 'echo "$0" >> "$1"' "$w" "$O23" 2>/dev/null & P23+=($!)
+  waitfor "q23 $w" || bad "23s: $w never queued"
+done
+lead23 env HEAVY_RUN_SMALL_LOCK="$S23" HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_LANE_HOSTS="" bash "$S" --next s-b --small --reason "plan shots" 2> "$T/e23s"; rc=$?
+[ $rc -eq 0 ] && grep -q 'who=s-b ' "$S23.next" 2>/dev/null && [ ! -e "$L23.next" ] && ok "23s the lead marks a small ticket: its own lock's mark" || bad "23s mark: rc $rc $(cat "$T/e23s")"
+grep -q ' class=small ticket=[0-9.]* who=s-b reason=plan shots$' "$S23.next.log" 2>/dev/null && ok "23s the small mark is logged, class small" || bad "23s log: $(cat "$S23.next.log" 2>&1)"
+touch "$T/rel23s"; wait $BG; BG=""
+for p in "${P23[@]}"; do wait "$p"; done
+[ "$(tr '\n' ' ' < "$O23" 2>/dev/null)" = "s-b s-a " ] && ok "23s the marked small ticket ran next" || bad "23s order: $(tr '\n' ' ' < "$O23" 2>/dev/null)"
+# 23h. --host: the lead is asked HERE (gate hosts hold no lead.session); the far copy writes the mark, taking the internal
+# --lead-checked only from an ssh login
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$T/ssh23.log" > "$T/lead23/ssh"; chmod +x "$T/lead23/ssh"; rm -f "$T/ssh23.log"
+FP23=lanes:0.0 lead23 env HEAVY_RUN_SSH="$T/lead23/ssh" bash "$S" --next f-a --reason "far gate" --host gate-x 2>/dev/null; rc=$?
+[ $rc -eq 77 ] && [ ! -e "$T/ssh23.log" ] && ok "23h --next --host from a pane that is not the lead's: 77, no ssh" || bad "23h not lead: rc $rc $(cat "$T/ssh23.log" 2>/dev/null)"
+lead23 env HEAVY_RUN_SSH="$T/lead23/ssh" bash "$S" --next f-a --reason "far gate" --host gate-x --small 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && grep -q -- ' gate-x bash .* --next f-a --reason far\\ gate --lead-checked [^ ]* --small$' "$T/ssh23.log" 2>/dev/null \
+  && ok "23h the lead's --next --host: one ssh to the host, its copy told --next, the reason, --lead-checked and the class" || bad "23h forward: rc $rc $(cat "$T/ssh23.log" 2>/dev/null)"
+# 23h2. the same forward from a host that is itself a gate host (gpu1, 12-28: rc 22): a mark runs nothing here, so the
+# rule that --small never runs on a gate host does not refuse it
+rm -f "$T/ssh23.log"
+lead23 env HEAVY_RUN_SSH="$T/lead23/ssh" HEAVY_RUN_HOSTS="$(hostname -s) gate-x" HEAVY_RUN_LANE_HOSTS="" bash "$S" --next f-a --reason "far gate" --host gate-x --small 2> "$T/e23h2"; rc=$?
+[ $rc -eq 0 ] && grep -q -- ' gate-x bash .* --next f-a --reason far\\ gate --lead-checked [^ ]* --small$' "$T/ssh23.log" 2>/dev/null \
+  && ok "23h2 --next --host --small from a gate host: forwarded, not refused" || bad "23h2 forward from a gate host: rc $rc $(cat "$T/e23h2" "$T/ssh23.log" 2>/dev/null)"
+L23f="$T/lock23f"; Q23="$L23f.queue"
+HEAVY_RUN_LOCK="$L23f" bash "$S" --wait 60 --who h23f -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23f" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23f.holder' ]" || bad "23h: holder never appeared"
+HEAVY_RUN_LOCK="$L23f" bash "$S" --wait 60 --who f-a -- true 2>/dev/null & P23=($!)
+waitfor "q23 f-a" || bad "23h: f-a never queued"
+env -u SSH_CONNECTION -u TMUX_PANE HEAVY_RUN_LOCK="$L23f" bash "$S" --next f-a --reason "far gate" --lead-checked lh 2>/dev/null; rc=$?
+[ $rc -eq 77 ] && [ ! -e "$L23f.next" ] && ok "23h --lead-checked not from an ssh login: 77, nothing marked" || bad "23h lead-checked local: rc $rc"
+env -u TMUX_PANE SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22" HEAVY_RUN_LOCK="$L23f" bash "$S" --next f-a --reason "far gate" --lead-checked lh >/dev/null 2>&1; rc=$?
+[ $rc -eq 0 ] && grep -q ' by=lead@lh ' "$L23f.next" 2>/dev/null && grep -q ' by=lead@lh host=.* who=f-a reason=far gate$' "$L23f.next.log" 2>/dev/null \
+  && ok "23h the far copy over ssh writes the mark, by the lead's host" || bad "23h far mark: rc $rc $(cat "$L23f.next" "$L23f.next.log" 2>&1)"
+touch "$T/rel23f"; wait $BG; BG=""; wait "${P23[@]}" 2>/dev/null
+# 23p. the mark promotes its ticket past an older waiter that does not take the slot (a live ticket that never looks: here
+# a planted one on a sleeping pid). The marked waiter's own ticket is gone once it holds the slot, so the check after the
+# take must not read "no live mark, one waiter ahead" and give the slot back (gpu1 12-28: "23 order: q-a q-b q-c").
+L23p="$T/lock23p"; Q23="$L23p.queue"; O23p="$T/order23p"; rm -f "$O23p"
+HEAVY_RUN_LOCK="$L23p" bash "$S" --wait 60 --who h23p -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23p" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23p.holder' ]" || bad "23p: holder never appeared"
+sleep 120 & SP23=$!
+waitfor "[ -r /proc/$SP23/stat ]"
+mkdir -p "$Q23"; printf 'who=stuck class=heavy since=2026-12-28T00:00:00-0800\n' > "$Q23/00000000000000000001.$SP23.$(pst $SP23)"
+HEAVY_RUN_LOCK="$L23p" bash "$S" --wait 25 --who p-c -- sh -c 'echo p-c >> "$0"' "$O23p" 2> "$T/e23p" & P23=($!)
+waitfor "q23 p-c" || bad "23p: p-c never queued"
+lead23 env HEAVY_RUN_LOCK="$L23p" bash "$S" --next p-c --reason "past a stuck one" >/dev/null 2>&1 || bad "23p: the mark was not made"
+touch "$T/rel23p"; wait $BG; BG=""
+wait "${P23[@]}"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$O23p" 2>/dev/null)" = "p-c" ] && ok "23p the marked ticket runs past an older waiter that never takes the slot" \
+  || bad "23p marked ticket held: rc $rc $(tr '\n' ' ' < "$T/e23p")"
+kill $SP23 2>/dev/null; wait $SP23 2>/dev/null; rm -f "$Q23"/00000000000000000001.*
+# 23r. the one-mark check, the log line and the mark are one step under LOCK.next.lock (Oracle R2): while another holds
+# that lock, --next writes nothing; once it is let go, the mark lands. A reason holding " by=x at=y reason=z" shifts
+# neither the who nor the reason that --queue shows (N1).
+L23r="$T/lock23r"; Q23="$L23r.queue"
+HEAVY_RUN_LOCK="$L23r" bash "$S" --wait 60 --who h23r -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23r" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23r.holder' ]" || bad "23r: holder never appeared"
+HEAVY_RUN_LOCK="$L23r" bash "$S" --wait 60 --who r-a -- true 2>/dev/null & P23=($!)
+waitfor "q23 r-a" || bad "23r: r-a never queued"
+: > "$L23r.next.lock"; flock "$L23r.next.lock" bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23rl" & LK=$!
+sleep 0.5
+lead23 env HEAVY_RUN_LOCK="$L23r" bash "$S" --next r-a --reason "hold by=x at=y reason=z" > /dev/null 2> "$T/e23r" & NX=$!
+for i in $(seq 1 40); do { [ -e "$L23r.next" ] || [ -s "$L23r.next.log" ] || ! kill -0 $NX 2>/dev/null; } && break; sleep 0.2; done   # 8 s, or sooner once written
+kill -0 $NX 2>/dev/null && [ ! -e "$L23r.next" ] && [ ! -s "$L23r.next.log" ] && ok "23r --next while the mark lock is held: still waiting on it after 8 s, no log line, no mark" \
+  || bad "23r: past the mark lock: $(cat "$L23r.next" "$L23r.next.log" "$T/e23r" 2>&1)"
+touch "$T/rel23rl"; wait $LK; wait $NX; rc=$?
+[ $rc -eq 0 ] && grep -q '^ticket=[0-9.]* who=r-a ' "$L23r.next" 2>/dev/null && ok "23r the mark lands once the lock is let go" || bad "23r after: rc $rc $(cat "$T/e23r")"
+j=$(HEAVY_RUN_LOCK="$L23r" bash "$S" --queue --json 2>&1)
+printf '%s' "$j" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queue"]; assert [x["who"] for x in q] == ["r-a"] and q[0]["next"] == "hold by=x at=y reason=z", q' 2>/dev/null \
+  && ok "23r a reason holding by= and reason= shifts neither the who nor the reason" || bad "23r fields: $j"
+lead23 env HEAVY_RUN_LOCK="$L23r" bash "$S" --next r-a --reason "again" 2> "$T/e23r2"; rc=$?
+[ $rc -eq 75 ] && grep -q -- '--next: r-a is already marked to go next in this heavy queue (hold by=x at=y reason=z); ' "$T/e23r2" \
+  && ok "23r the refusal of a second mark names the who and the whole reason" || bad "23r second: rc $rc $(cat "$T/e23r2")"
+touch "$T/rel23r"; wait $BG; BG=""; wait "${P23[@]}" 2>/dev/null
+# 23w. the winner clears the mark under the same lock, and only while it still names it (Oracle R3): a marked waiter that
+# wins its slot while the lock is held does not clear the mark (nor run) until the lock is let go; a newer mark written
+# in that window (as a --next would: the winner's ticket is already gone, so the one-mark check passes) stays.
+L23w="$T/lock23w"; Q23="$L23w.queue"; rm -f "$O23"
+HEAVY_RUN_LOCK="$L23w" bash "$S" --wait 60 --who h23w -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23w" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23w.holder' ]" || bad "23w: holder never appeared"
+HEAVY_RUN_LOCK="$L23w" bash "$S" --wait 60 --who w-a -- sh -c 'echo "$0" >> "$1"' w-a "$O23" 2>/dev/null & P23=($!)
+waitfor "q23 w-a" || bad "23w: w-a never queued"
+lead23 env HEAVY_RUN_LOCK="$L23w" bash "$S" --next w-a --reason "first" >/dev/null 2>&1 || bad "23w: mark w-a failed"
+: > "$L23w.next.lock"; flock "$L23w.next.lock" bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23wl" & LK=$!
+sleep 0.5; touch "$T/rel23w"; wait $BG; BG=""
+waitfor "grep -qs '^who=w-a ' '$L23w.holder'" || bad "23w: w-a never took the slot"
+sleep 1
+grep -qs '^ticket=[0-9.]* who=w-a ' "$L23w.next" && [ ! -e "$O23" ] && ok "23w the winner waits for the mark lock: its mark is not cleared, its job not started" \
+  || bad "23w: cleared without the lock: $(cat "$L23w.next" 2>&1) ran=$(cat "$O23" 2>/dev/null)"
+sleep 30 & SP=$!; waitfor "[ -r /proc/$SP/stat ]"
+printf 'ticket=%s.%s.%s who=w-new by=lead@t at=x reason=newer\n' "09999999999999999999" "$SP" "$(pst $SP)" > "$L23w.next"
+touch "$T/rel23wl"; wait $LK; wait "${P23[@]}"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$O23" 2>/dev/null)" = w-a ] && grep -qs ' who=w-new ' "$L23w.next" \
+  && ok "23w then the winner runs, and a newer mark naming another ticket stays" || bad "23w after: rc $rc ran=$(cat "$O23" 2>/dev/null) mark=$(cat "$L23w.next" 2>&1)"
+kill $SP 2>/dev/null; wait $SP 2>/dev/null
+# 23g. the give-back: a waiter that wins the slot just as a mark lands lets it go to the marked ticket. g-a, first in
+# line, blocks on the lock (a long poll); g-b queues behind it and waits on a long queued look; the lead marks g-b and the
+# holder ends at once: g-a takes the slot, finds the mark ahead of it, says so, and lets it go; g-b runs first.
+L23g="$T/lock23g"; Q23="$L23g.queue"; rm -f "$O23"
+HEAVY_RUN_LOCK="$L23g" bash "$S" --wait 60 --who h23g -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel23g" 2>/dev/null & BG=$!
+waitfor "[ -s '$L23g.holder' ]" || bad "23g: holder never appeared"
+HEAVY_RUN_POLL=20 HEAVY_RUN_LOCK="$L23g" bash "$S" --wait 60 --who g-a -- sh -c 'echo "$0" >> "$1"' g-a "$O23" 2> "$T/e23g-a" & P23=($!)
+waitfor "grep -q 'waiting up to' '$T/e23g-a'" || bad "23g: g-a never waited"
+HEAVY_RUN_QPOLL=20 HEAVY_RUN_LOCK="$L23g" bash "$S" --wait 60 --who g-b -- sh -c 'echo "$0" >> "$1"' g-b "$O23" 2>/dev/null & P23+=($!)
+waitfor "q23 g-b" || bad "23g: g-b never queued"
+sleep 0.5
+lead23 env HEAVY_RUN_LOCK="$L23g" bash "$S" --next g-b --reason "give back" >/dev/null 2>&1 || bad "23g: mark g-b failed"
+touch "$T/rel23g"; wait $BG; BG=""
+for p in "${P23[@]}"; do wait "$p"; done
+[ "$(tr '\n' ' ' < "$O23" 2>/dev/null)" = "g-b g-a " ] && ok "23g the marked ticket ran first" || bad "23g order: $(tr '\n' ' ' < "$O23" 2>/dev/null)"
+grep -q "the lead's next mark came while this job took the slot: the slot is let go to it" "$T/e23g-a" \
+  && ok "23g the waiter that won the slot as the mark landed let it go, and said so" || bad "23g give-back: $(cat "$T/e23g-a")"
+unset HEAVY_RUN_QPOLL
 
 echo "heavy-run: $pass passed, $fail failed"
 [ $fail -eq 0 ]

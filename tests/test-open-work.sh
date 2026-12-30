@@ -411,6 +411,28 @@ reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; closed: dup 2026-12-
 check "marks: a quote that closes before the mark, words after a closed reason, a closed mark after a STILL OPEN line, a STILL OPEN before the mark, quotes before a mark, no longer fails, no regression, and the ledger's reopen-if-it-recurs line still close (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
 MARK_SH=$(sed -n "s/^MARK='\(.*\)'$/\1/p" "$ROOT/scripts/friction-row.sh")
 check "the fixed pattern is friction-row.sh's MARK, character for character" '[ -n "$MARK_SH" ] && grep -qF -- "r\"$MARK_SH\"" "$ROOT/scripts/lib/open_work.py"'
+# 26. the tree walks have their own budget (12-29 08:09: both walks, branches and handoffs, were cut at 360 s, three times the
+# per-call TIMEOUT, inside a unit given 40 min the same morning). Slow stubs stand in for a busy disk: the handoffs find and
+# the unpushed-commits walker each take 8 s while the per-call timeout is 2 s.
+SLOW="$TMP/slow"; mkdir -p "$SLOW"
+cat > "$SLOW/find" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *"HANDOFF*.md"*) sleep 8 ;; esac
+exec $(command -v find) "\$@"
+EOF
+cat > "$SLOW/python3" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *unpushed_commits.py*) sleep 8 ;; esac
+exec $(command -v python3) "\$@"
+EOF
+chmod +x "$SLOW/find" "$SLOW/python3"
+reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 run
+check "walk budget: an 8 s handoffs walk is read when the per-call timeout is 2 s (the walk is not capped at 3 x 2 s)" '[ "$(src handoffs "s[\"status\"]")" = ok ]'
+check "walk budget: an 8 s unpushed-commits walk is read when the per-call timeout is 2 s" '[ "$(src branches "s[\"status\"]")" = ok ]'
+# The check name carries the host off familiar (check_name: open-work-<host>), and lane hosts have digits in their names:
+# pin one here so the line is matched the same way on every host (the merge-result gate on a lane host failed 106/1).
+reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 OPEN_WORK_WALK_TIMEOUT=3 DREAMTEAM_CHECK_HOST=lanehost1 run
+check "walk budget: a walk past OPEN_WORK_WALK_TIMEOUT is still an error, never a zero (handoffs and branches)" '[ "$(src handoffs "s[\"status\"]")" = error ] && [ "$(src branches "s[\"status\"]")" = error ] && echo "$LINE" | grep -q "^CHECK [a-z0-9-]* fail"'
 
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
