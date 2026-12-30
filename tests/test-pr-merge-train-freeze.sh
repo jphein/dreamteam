@@ -69,21 +69,25 @@ n=0; for body in '' 'train cb1' $'train cb1\ntip 7777777\npr 7 '"$HEAD" $'train 
 [ "$n" = 7 ] && ok "an empty, cut or odd marker refuses (3) and names the file, even when it lists this PR (7 shapes)"
 fresh; mkdir -p "$K"; run; [ "$rc" = 3 ] && ! merged && ok "a directory in the marker's place refuses (3)" || bad "dir [$rc $out]"
 fresh; mkdir -p "$D"; ln -s "$t/nowhere" "$K"; run; [ "$rc" = 3 ] && ! merged && ok "a dangling link in the marker's place refuses (3)" || bad "dangling [$rc $out]"
-# the share
-W=DREAMTEAM_TRAIN_FREEZE_UNCHECKED
-rm -rf "$t/share"; run; [ "$rc" = 3 ] && ! merged && grep -qF "$D" <<<"$out" && grep -q "$W" <<<"$out" && ok "no marker directory on this host: refused (3), the directory and the override named" || bad "no share [$rc $out]"
-run --dry-run; [ "$rc" = 3 ] && ok "…a dry run too" || bad "no share dry [$rc $out]"
-BASE=side run --allow-base side; [ "$rc" = 0 ] && merged && ok "…but a side branch needs no marker directory" || bad "no share side [$rc $out]"
-if [ "$(id -u)" != 0 ]; then fresh; chmod 000 "$D"; run; chmod 755 "$D"; [ "$rc" = 3 ] && ! merged && ok "a marker directory that cannot be listed: refused (3)" || bad "unlistable [$rc $out]"; fi
-rm -rf "$t/share"; export $W="the share is down, no train is running"; run
-[ "$rc" = 0 ] && merged && grep -q "train freeze NOT checked" <<<"$out" && grep "issues/7/comments" "$t/calls" | grep -- "-X POST" | grep -q "the share is down, no train is running" \
-  && ok "with a reason in $W it merges, says so, and posts the reason on the PR" || bad "override [$rc $out $(cat "$t/calls")]"
-run --dry-run; [ "$rc" = 0 ] && ! grep -q -- "-X POST" "$t/calls" && ok "…a dry run posts nothing" || bad "override dry [$rc $out]"
-fresh; run; [ "$rc" = 0 ] && merged && ! grep -q -- "-X POST" "$t/calls" && ok "…where the directory is there it is not used, nothing posted" || bad "override unused [$rc $out]"
-fz set o/r cb1 "$TIP" "8=$H8"; run; [ "$rc" = 23 ] && ! merged && ok "…and it never lifts a marker" || bad "override marker [$rc $out]"
-rm -rf "$t/share"; n=0; for w in '   ' $'two\nlines' "$(printf 'x%.0s' $(seq 201))"; do export $W="$w"; run; { [ "$rc" = 2 ] && ! merged; } && n=$((n+1)) || bad "reason [${w:0:10}]: [$rc $out]"; done
-[ "$n" = 3 ] && ok "a blank, two-line or over-long reason: 2, nothing merged"
-unset $W
+# the marker directory: absent = no freeze, with one line that says so; there but not readable = refused
+absent(){ [ "$rc" = 0 ] && [ "$(grep -c "train freeze: no marker directory" <<<"$out")" = 1 ] && grep "train freeze: no marker directory" <<<"$out" | grep -qF "$D"; }
+rm -rf "$t/share"; run; absent && merged && ok "no marker directory on this host: not frozen, the merge goes on; one line names the directory" || bad "absent [$rc $out]"
+run "${LG[@]}"; absent && merged && ok "…with --gated-sha too" || bad "absent gated [$rc $out]"
+run --dry-run; absent && ! merged && ok "…and in a dry run" || bad "absent dry [$rc $out]"
+mkdir -p "$(dirname "$D")"; ln -s "$t/unmounted" "$D"; run; absent && merged && ok "a link to a place that is not there is an absent directory" || bad "absent link [$rc $out]"
+rm -rf "$t/share"; BASE=side run --allow-base side; [ "$rc" = 0 ] && merged && ! grep -q "train freeze" <<<"$out" && ok "a side branch does not look for it" || bad "absent side [$rc $out]"
+rm -rf "$t/share"; GATE_DO='mkdir -p "$DREAMTEAM_TRAIN_FREEZE_DIR"; bash "$F" set o/r cb1 "$TIP" "8=$H8"' run
+[ "$rc" = 23 ] && ! merged && ok "absent at first, a marker there before the merge call: refused (23)" || bad "absent then set [$rc $out]"
+unread(){ [ "$rc" = 3 ] && ! merged && grep -qF "$D" <<<"$out" && ! grep -q "no marker directory" <<<"$out"; }
+rm -rf "$t/share"; mkdir -p "$(dirname "$D")"; : > "$D"; run; unread && ok "a file in the directory's place: refused (3)" || bad "file for dir [$rc $out]"
+if [ "$(id -u)" != 0 ]; then
+  fresh; chmod 000 "$D"; run; chmod 755 "$D"; unread && ok "a marker directory that cannot be listed: refused (3), the directory named" || bad "unlistable [$rc $out]"
+  fresh; chmod 000 "$t/share/scratch"; run; chmod 755 "$t/share/scratch"; unread && ok "a directory above it that cannot be entered: refused (3), not taken as absent" || bad "unenterable [$rc $out]"
+  fresh; fz set o/r cb1 "$TIP" "7=$HEAD"; chmod 000 "$K"; run; chmod 644 "$K"; [ "$rc" = 3 ] && ! merged && grep -qF "$K" <<<"$out" && ok "a marker that cannot be read: refused (3), even for a PR it lists" || bad "unreadable marker [$rc $out]"
+fi
+mkdir -p "$t/slow"; printf '#!/usr/bin/env bash\necho "ls: cannot access: Stale file handle" >&2; exit 2\n' > "$t/slow/ls"; chmod +x "$t/slow/ls"
+fresh; PATH="$t/slow:$PATH" run; unread && ok "a listing that fails in any other way (a stale mount): refused (3)" || bad "stale [$rc $out]"
+fresh; chmod 000 "$D" 2>/dev/null; DREAMTEAM_TRAIN_FREEZE_UNCHECKED="a reason" run; chmod 755 "$D"; [ "$(id -u)" = 0 ] || { [ "$rc" = 3 ] && ! merged; } && ok "no variable lifts it" || bad "override [$rc $out]"
 
 # train-freeze.sh
 fresh; fz set o/r cb1 "$TIP" "7=$HEAD"; before=$(cat "$K" 2>/dev/null); fz set o/r cb2 "$TIP" "8=$H8"
