@@ -421,6 +421,13 @@ BR="$T/boundary"; mkdir -p "$BR"; cp -r "$ROOT/scripts" "$ROOT/systemd" "$BR/"
 ok "…and the check is not vacuous: a planted user-manager drop-in in a copy turns it red" 'boundary "$BR" && { touch "$BR/systemd/system/user@.service.d/99-planted.conf"; ! boundary "$BR"; }'
 rm -f "$BR/systemd/system/user@.service.d/99-planted.conf"
 ok "…as does a planted root helper, and a planted system unit" 'boundary "$BR" && touch "$BR/scripts/host/other" && ! boundary "$BR" && rm "$BR/scripts/host/other" && touch "$BR/systemd/system/planted.service" && ! boundary "$BR" && rm "$BR/systemd/system/planted.service" && boundary "$BR"'
+# Flow 20b10ab7 (dt#667 review): the walk began at systemd/system, so a system unit placed one level up stayed green
+ok "…and a system unit planted in systemd/ itself, among the user units, turns it red" 'boundary "$BR" && printf "[Service]\nUser=root\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n" > "$BR/systemd/planted.service" && ! boundary "$BR" && rm "$BR/systemd/planted.service" && boundary "$BR"'
+ok "…as does a drop-in directory there" 'boundary "$BR" && mkdir "$BR/systemd/quota-resume.service.d" && touch "$BR/systemd/quota-resume.service.d/x.conf" && ! boundary "$BR" && rm -r "$BR/systemd/quota-resume.service.d" && boundary "$BR"'
+for ln in "User=root" "Group=root" "  User = root" "DynamicUser=yes" "WantedBy=multi-user.target" "RequiredBy=default.target sysinit.target"; do
+  ok "…and a listed user unit that becomes a system unit is red: $ln" 'boundary "$BR" && cp "$BR/systemd/quota-resume.service" "$BR/keep" && printf "%s\n" "$ln" >> "$BR/systemd/quota-resume.service" && ! boundary "$BR" && cp "$BR/keep" "$BR/systemd/quota-resume.service" && boundary "$BR"'
+done
+ok "…a comment that names User= is not a setting" 'boundary "$BR" && cp "$BR/systemd/quota-resume.service" "$BR/keep" && printf "# User=root would make it a system unit\n" >> "$BR/systemd/quota-resume.service" && boundary "$BR" && cp "$BR/keep" "$BR/systemd/quota-resume.service"'
 ok "…and a SYMLINK in place of an allowed file is red at once (the type is checked, not only the name), green again with the file back" 'boundary "$BR" && mv "$BR/scripts/host/io-shield" "$BR/x" && ln -s "$BR/x" "$BR/scripts/host/io-shield" && ! boundary "$BR" && rm "$BR/scripts/host/io-shield" && ! boundary "$BR" && mv "$BR/x" "$BR/scripts/host/io-shield" && boundary "$BR"'
 ok "…and a FIFO at an allowed name is red too" 'boundary "$BR" && rm "$BR/systemd/system/dreamteam-io-shield.timer" && mkfifo "$BR/systemd/system/dreamteam-io-shield.timer" && ! boundary "$BR"'
 ok "the slice tool itself stays unprivileged: it never names the root helper or sudo" '! grep -qE "io-shield|sudo" "$ROOT/scripts/lane-slice.sh"'
