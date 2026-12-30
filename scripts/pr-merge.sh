@@ -167,7 +167,7 @@ fi
 # stop every merge), and one line on stderr says so. A directory that is there but cannot be listed within 10 s, and a
 # marker that cannot be read whole, refuse (exit 3). Limits: a host without the directory does not see a freeze set on
 # another; a marker set between the last read and the merge call is not seen.
-FZ_RE=$'^train ([A-Za-z0-9][A-Za-z0-9._-]{0,39})\ntip [0-9a-f]{40}(\npr [1-9][0-9]* [0-9a-f]{40})+$'
+FZ_RE=$'^train ([A-Za-z0-9][A-Za-z0-9._-]{0,39})\ntip [0-9a-f]{40}\nset [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z [A-Za-z0-9][A-Za-z0-9._@-]{0,63}(\npr [1-9][0-9]* [0-9a-f]{40})+$'
 freeze_check() {
   [ "$base" = "$default" ] || return 0
   local k names body train prs mine

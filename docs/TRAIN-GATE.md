@@ -70,7 +70,9 @@ and clears it after the last merge:
     scripts/train-freeze.sh clear owner/repo train-N
 
 A train rebuilt with other PRs or heads is cleared and set again. `scripts/train-freeze.sh show owner/repo` says what is
-set. A merge made outside `pr-merge.sh` does not see the marker.
+set, by which session and how long ago. A marker does not expire: one left by a crashed train is cleared by hand, by the
+lead. Only the train owner sets and clears it, by convention; nothing enforces that. A merge made outside `pr-merge.sh`
+does not see the marker.
 
 The marker directory is made once, by hand, on the fleet's shared disk. On a host where it is **absent**, nothing is
 frozen: `pr-merge.sh` prints one line that says so and merges. A directory that is there but **cannot be read**, or a

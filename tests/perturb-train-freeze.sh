@@ -56,5 +56,17 @@ m "F26 a short head taken"              $F '=([0-9a-f]{40})$' '=([0-9a-f]{7,40})
 m "F27 a train with no PR taken"        $F '[ $# -ge 5 ] || usage' '[ $# -ge 4 ] || usage'
 m "F28 any train name taken"            $F '[[ "$train" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$ ]] &&' ''
 m "F29 dot segments taken"              $F 'case "/$repo/" in */./*|*/../*) usage ;; esac' ':'
+m "F30 the setter not recorded"         $F ':%SZ) $by"' ':%SZ) someone"'
+m "F31 a wrong set time recorded"       $F 'set $(date -u +%Y' 'set $(date -u -d "-1 day" +%Y'
+m "F32 show without setter and age"     $F 'cannot read $K"; age; else' 'cannot read $K"; else'
+m "F33 the age's minutes wrong"         $F '$((d % 3600 / 60))' '$((d / 60 % 100))'
+m "F34 the age in days"                 $F '$((d / 3600))' '$((d / 86400))'
+m "F35 a future time given an age"      $F ' && [ "$d" -ge 0 ]; then' '; then'
+m "F36 no name is no obstacle"          $F 'by=$(who) || die 2' 'by=$(who) || by=nobody || die 2'
+m "F37 any name taken"                  $F '[[ "$w" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$ ]]' '[ -n "$w" ]'
+m "F38 ASK_WHO before the own variable" $F '${DREAMTEAM_TRAIN_FREEZE_WHO:-${ASK_WHO:-}}' '${ASK_WHO:-${DREAMTEAM_TRAIN_FREEZE_WHO:-}}'
+m "F39 the tmux session not asked"      $F "tmux display-message -p -t \"\$TMUX_PANE\" '#{session_name}' 2>/dev/null" 'true'
+m "F40 ASK_WHO not read"                $F '${ASK_WHO:-}' ''
+m "F41 a marker without a set line"     $P '\nset [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z [A-Za-z0-9][A-Za-z0-9._@-]{0,63}(' '(\nset [^\n]*)?('
 if [ "$ONLY" = 1 ]; then echo "$n mutants apply-checked, none judged, problems=$problems"; else echo "$n mutants, $red RED, problems=$problems"; fi
 [ "$problems" -eq 0 ]
