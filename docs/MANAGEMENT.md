@@ -222,6 +222,33 @@ then main was merged in, and a new gate line and restamp followed.
 "All comments must be resolved" as its own exit with the open thread ids, so a merge never tries to resolve threads
 itself. Tracked as Flow row 84fb2cfb, due 2026-12-31.
 
+## 11. One merger per repo (2026-12-30)
+
+**Rule (lead, 2026-12-30 07:04 and 07:19):** each repo has exactly one lane that merges into its main. A lead stamp
+on a PR anywhere means "ready for that repo's merger". It never means "merge it" for whichever lane holds the PR.
+
+| Repo | Merger |
+|---|---|
+| dreamteam | teamclaude, in its merge trains only |
+| claude-config | nebula-management |
+| mempalace, palace-daemon | morpheus-palace |
+| any other repo | the lane that owns it |
+
+The merger runs a fresh merge tree against the current main before each merge, checks the PR body for ordering
+words ("merge last", "after #N"), and posts the local-gate status on the new main. An author lane or a sibling that
+holds a stamped PR sends the merger a ready line (the PR, its stamped sha, the gate and mutant evidence) and waits.
+A merge order the lead gives names the merger. A stamp mail that names none still goes to the merger.
+
+**Why.** On 2026-12-30 three PRs were merged by a lane other than their repo's merger: claude-config
+#654 and #711, and dreamteam #867. Each had a valid stamp, so nothing was unsafe at the merge itself. But each one
+moved main under PRs that were already ordered and gated against the old main. #711 landed ahead of #710 and shared
+two test files with it, so #710's gate and mutants had to run again on a tree that included #711. Two lanes that merge
+into one repo cannot both keep the merge order, and the second one finds out only from a moved main.
+
+**Mechanism.** None yet (2026-12-30). The rule is written here, and from now on the lead's stamp mails name the merger. The
+candidate: `scripts/pr-merge.sh` reads a per-repo merger map and refuses, with its own exit and the merger's name,
+when the calling lane is not the repo's merger. Tracked on Flow row 54bd268f.
+
 ## Sources
 
 1. Andrew S. Grove, *High Output Management*, Random House, 1983 (leverage, task-relevant maturity, indicators, one-on-ones).
