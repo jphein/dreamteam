@@ -13,11 +13,8 @@ ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-pgrp.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
 GROUPS_SEEN=()
-cleanup() {
-  local g; for g in "${GROUPS_SEEN[@]}"; do kill -KILL -- "-$g" 2>/dev/null; done
-  [ -z "${OLDPG:-}" ] || pkill -KILL -s "$OLDPG" -f "sleep 7$$" 2>/dev/null
-  rm -rf -- "$T"
-}
+# only in the suite's own shell, on one line: test-heavy-run-cleanup.sh runs it in a child and holds both
+cleanup() { [ "$BASHPID" = "$$" ] || return 0; local g; for g in ${GROUPS_SEEN[@]+"${GROUPS_SEEN[@]}"}; do kill -KILL -- "-$g" 2>/dev/null; done; [ -z "${OLDPG:-}" ] || pkill -KILL -s "$OLDPG" -f "sleep 7$$" 2>/dev/null; rm -rf -- "$T"; }
 trap cleanup EXIT
 unset CLAUDECODE
 
