@@ -116,7 +116,11 @@ plan_chat_loop() {
 export -f plan_chat_loop
 DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c 'plan_chat_loop "$0" "$1"' "${PLAN_CHAT:-$HOME/.local/bin/plan-chat}" "$STATE" &
 PC_PID=$!
-DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "agent-mail watch sen | lineout '[agent-mail] '" &
+# The mailbox is followed FROM WHERE THE LAST WATCH STOPPED (friction 9a9bf5b, 12-19 10:39: `agent-mail watch` starts at the
+# end of the file, so mail appended between two watch-once runs was never printed); lib/mailbox_follow.py writes each
+# line as one write itself, so no lineout here.
+DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- python3 -I "${DWP%/*}/mailbox_follow.py" --state "$STATE/agent-mail.cursor" \
+  --prefix '[agent-mail] ' "${AGENT_MAIL_DIR:-$HOME/.local/state/agent-mail}/sen.md" &
 AM_PID=$!
 ( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then emit_seen "$seen" "$l" "[squire] $l"; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
