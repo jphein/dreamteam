@@ -14,13 +14,16 @@ copy() {
 }
 # the UNMUTATED copy must be green first: a copy that is red for another reason makes every "red" below say nothing
 copy; timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1 || { echo "perturb-friction-row: the unmutated copy is not green: no mutant can be judged"; exit 2; }
-m() {  # m <name> <old literal> <new literal>
+m() {  # m <name> <old literal> <new literal> [<old> <new>]...: more pairs for a rule that several checks hold (all go at once)
   copy
-  OLD="$2" NEW="$3" python3 -I - "$T/t/scripts/friction-row.sh" <<'EOF'
-import os, sys
-p = sys.argv[1]; t = open(p, encoding="utf-8").read(); old = os.environ["OLD"]
-if t.count(old) != 1: sys.exit(3)
-open(p, "w", encoding="utf-8").write(t.replace(old, os.environ["NEW"]))
+  python3 -I - "$T/t/scripts/friction-row.sh" "${@:2}" <<'EOF'
+import sys
+p, pairs = sys.argv[1], sys.argv[2:]; t = open(p, encoding="utf-8").read()
+if not pairs or len(pairs) % 2: sys.exit(3)
+for old, new in zip(pairs[::2], pairs[1::2]):
+    if t.count(old) != 1: sys.exit(3)
+    t = t.replace(old, new)
+open(p, "w", encoding="utf-8").write(t)
 EOF
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
   if timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
@@ -59,7 +62,10 @@ m "the write error shows gh's text" 'die 3 "the write was refused ($(http_status
 # --shipped and --count (Sen 2026-12-17)
 m "shipped: any key count is fine"  '[ "$nh" -eq 1 ] || die 22 "the key matches' '[ "$nh" -ge 1 ] || die 22 "the key matches'
 m "shipped: no row is fine"         '[ "$nh" -ge 1 ] || die 22 "no dated row' 'true || die 22 "no dated row'
-m "shipped: the header is a row"    "grep -nE '^\\| [0-9]{4}-.* \\|\$' \"\$W/cur\" | grep -F" "grep -nE '^\\| .* \\|\$' \"\$W/cur\" | grep -F"
+# three checks keep a mark off the header: this search takes dated lines only, the header is never in the parser's table
+# lines, and the marked row must be a ledger row. Each alone is enough, so all three go
+m "shipped: the header is a row"    "grep -nE '^\\| [0-9]{4}-.* \\|\$' \"\$W/cur\" | grep -F" "grep -nE '^\\| .* \\|\$' \"\$W/cur\" | grep -F" \
+  'if (n in C) print }' 'print }' '[ -z "$why" ] || die 22 "the marked row' 'true || die 22 "the marked row'
 m "shipped: a commit of N rows"     '[ "$na" -eq 1 ] || die 22 "commit' '[ "$na" -ge 1 ] || die 22 "commit'
 m "shipped: a row edited since"     '[ -s "$W/hits.all" ] || die 22 "the row commit' 'true || die 22 "the row commit'
 m "shipped: commit read fails open" '|| die 3 "could not read commit' '|| true "could not read commit'
@@ -186,7 +192,9 @@ m "r4: a fence does not end the table"   '    else if (LP_ST == 2) LP_ST = 3
     return "fence" }' '    return "fence" }'
 m "r4: a mark finds a line outside the ledger" 'if (n in C) print }' 'print }'
 m "r4: the marked row not checked"       '[ -z "$why" ] || die 22 "the marked row' 'true || die 22 "the marked row'
-m "r4: control characters written"       'if LC_ALL=C grep -q '"'"'[[:cntrl:]]'"'"' "$1"; then die' 'if false; then die'
+# no_ctl and the row check (lp_rowcheck, "r5: control bytes pass the row check") read the same lines: both go
+m "r4: control characters written"       'if LC_ALL=C grep -q '"'"'[[:cntrl:]]'"'"' "$1"; then die' 'if false; then die' \
+  'if (has_ctl(t)) return "a control character in the row' 'if (0) return "a control character in the row'
 m "r4: row file rows not normalised"     'awk '"'"'{ sub(/[ \t]+$/, ""); print }'"'"' > "$W/rows"' 'awk '"'"'{ print }'"'"' > "$W/rows"'
 m "r4: the incident key not on cells"    'FNR == NR { kk = key($0);' 'FNR == NR { kk = $0;'
 m "r4: a misfit row not an incident"     'if ((k == "row" || k == "bad") && ucells(t) >= 3' 'if (k == "row" && ucells(t) >= 3'
