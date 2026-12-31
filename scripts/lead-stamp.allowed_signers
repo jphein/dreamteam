@@ -1,0 +1,5 @@
+# dreamteam scripts/lead-stamp.allowed_signers: the PUBLIC half of the lead's stamp key (scripts/lead-stamp; private key on the
+# lead host only, from the vault item "lead-stamp ed25519 (familiar)"). scripts/pr-merge.sh verifies every sen-stamp
+# signature against this file, namespace sen-stamp (Flow 9358f391). The same key line as realmwatch
+# plugins/system-updates/lead-stamp.allowed_signers. Rotation: add the new line, give the old one valid-before.
+lead-stamp@realm namespaces="sen-stamp",valid-after="20261215202000Z" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJBAtG7e4Z0p4bvrk72kpmZetcS1oMMGoHsZlVSjgO3T lead-stamp@familiar

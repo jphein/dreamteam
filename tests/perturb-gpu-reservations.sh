@@ -5,6 +5,7 @@
 # red. The table in the PR body is this script's output at the PR head.
 #
 #   bash tests/perturb-gpu-reservations.sh [tree]     # exit 0 iff every mutation applied and is red
+#   PERTURB_ONLY='<ERE>' bash tests/perturb-gpu-reservations.sh   # only the mutations whose names match
 #
 # Not a test-*.sh: run.sh would run two suites once per mutation. Run it by hand before asking for a review.
 set -u
@@ -25,7 +26,7 @@ MUT=(
   'resv-err-as-zero@scripts/lib/gpu_fleet.py@s/else echo "RESV,ERR"; fi$/else echo "RESV,OK,0"; fi/@tests/test-gpu.sh'
   'probe-started-expires@scripts/lib/gpu_fleet.py@s/if \[ "\$st" != 0 \] || \[ "\$((10#\$exp))" -gt "\$now" \]; then r=\$((r + 10#\$mb)); fi; done/if [ "$((10#$exp))" -gt "$now" ]; then r=$((r + 10#$mb)); fi; done/@tests/test-gpu.sh'
   'probe-mutates@scripts/lib/gpu_fleet.py@s/if \[ "\$st" != 0 \] || \[ "\$((10#\$exp))" -gt "\$now" \]; then r=\$((r + 10#\$mb)); fi; done/if [ "$st" != 0 ] || [ "$((10#$exp))" -gt "$now" ]; then r=$((r + 10#$mb)); else mv -f -- "$f" "$f.expired"; fi; done/@tests/test-gpu.sh'
-  'probe-rule-call-dropped@scripts/lib/gpu_fleet.py@s/record_ok "\${mb:-}" "\${exp:-}" "\${ses:-}" "\${typ:-}" "\${st:-}" "\${rid:--}" "\${rag:--}" "\${extra:-}" || { ok=0; break; };/true;/@tests/test-gpu.sh'
+  'probe-rule-call-dropped@scripts/lib/gpu_fleet.py@s/record_ok "\${mb:-}" "\${exp:-}" "\${ses:-}" "\${typ:-}" "\${st:-}" "\${rid:--}" "\${rag:--}" "\${rpid:--}" "\${rpst:--}" "\${extra:-}" || { ok=0; break; };/true;/@tests/test-gpu.sh'
   'probe-rule-block-dropped@scripts/lib/gpu_fleet.py@s/^    return PROBE.replace("__RULE__", record_rule().rstrip("\\n"))/    return PROBE.replace("__RULE__", "record_ok() { return 0; }")/@tests/test-gpu.sh'
   'probe-tombstones-unvalidated@scripts/lib/gpu_fleet.py@s/case "\$f" in \*.tmp) ok=0; break ;; esac; \[ -f "\$f" \]/case "$f" in *.tmp) ok=0; break ;; *.expired) continue ;; esac; [ -f "$f" ]/@tests/test-gpu.sh'
   'probe-symlink-entry-accepted@scripts/lib/gpu_fleet.py@s/\[ -L "\$f" \] \&\& { ok=0; break; }; stat -c %n -- "\$f"/stat -c %n -- "$f"/@tests/test-gpu.sh'
@@ -35,7 +36,7 @@ MUT=(
   'gate-lock-not-taken@scripts/mem-gate.sh@s/^flock -w "\$HLOCK_WAIT" 9 || invalid/true || invalid/@tests/test-gates.sh'
   'gate-no-reservation@scripts/mem-gate.sh@s/^bash "\$RSV" add "\$PER_AGENT" 90 "\$SESSION" "\$ATYPE" --id "\$RID" --locked >\/dev\/null || invalid/true || invalid/@tests/test-gates.sh'
   'gate-reservations-not-subtracted@scripts/mem-gate.sh@s/^AVAIL=\$(( AVAIL - RESV_MB ))/AVAIL=$(( AVAIL - 0 ))/@tests/test-gates.sh'
-  'gate-reserved-slots-uncounted@scripts/mem-gate.sh@s/^NAGENTS=\$(( NAGENTS + RESV_N ))/NAGENTS=$(( NAGENTS + 0 ))/@tests/test-gates.sh'
+  'gate-reserved-slots-uncounted@scripts/mem-gate.sh@s/^NAGENTS=\$(( 10#\$NAGENTS + RESV_N ))/NAGENTS=$(( 10#$NAGENTS + 0 ))/@tests/test-gates.sh'
   'id-not-random@scripts/mem-gate.sh@s/^RID=\$(od -An -tx1 -N16 \/dev\/urandom | tr -d .*$/RID="r-$$-$RANDOM"/@tests/test-gates.sh'
   'id-length-unchecked@scripts/mem-gate.sh@s/^{ \[ "\${#RID}" -eq 32 \] \&\& case "\$RID" in \*\[!0-9a-f\]\*) false ;; \*) true ;; esac; } || invalid/true || invalid/@tests/test-gates.sh'
   'entropy-status-ignored@scripts/mem-gate.sh@s/^set -uo pipefail$/set -u/@tests/test-gates.sh'
@@ -46,15 +47,15 @@ MUT=(
   'read-unlocked@scripts/reservation.sh@s/^  \[ "\$LOCKED" = 1 \] \&\& return 0$/  return 0/@tests/test-gates.sh'
   'start-ignores-token@scripts/reservation.sh@s/if \[ "\$6" = counting \] \&\& \[ "\$3" = "\$ses" \] \&\& \[ "\$4" = "\$typ" \] \&\& \[ "\$5" = 0 \]; then/if [ "$6" = counting ] \&\& [ "$5" = 0 ]; then/@tests/test-gates.sh'
   'scan-deletes-malformed@scripts/reservation.sh@s/|| { echo "reservation: malformed \$1" >\&2; return 1; }/|| { rm -f -- "$1"; return 1; }/@tests/test-gates.sh'
-  'validation-skipped-in-live@scripts/reservation.sh@s/^    if \[ "\$st" = 0 \]; then validate_all; scan acc; prune$/    if [ "$st" = 0 ]; then enumerate; scan acc; prune/@tests/test-gates.sh'
+  'validation-skipped-in-live@scripts/reservation.sh@s/^    if \[ "\$st" = 0 \]; then validate_all; prune; scan acc   # reap/    if [ "$st" = 0 ]; then enumerate; prune; scan acc   # reap/@tests/test-gates.sh'
   'validation-skips-tombstones@scripts/reservation.sh@s/enumerate; for f in "\${ENT\[.\]}"; do parse "\$f" || exit 1; done; }$/enumerate; for f in "${ENT[*]}"; do case "$f" in *.expired) continue ;; esac; parse "$f" || exit 1; done; }/@tests/test-gates.sh'
-  'prune-before-validation@scripts/reservation.sh@s/^    if \[ "\$st" = 0 \]; then validate_all; scan acc; prune$/    if [ "$st" = 0 ]; then enumerate; prune; validate_all; scan acc/@tests/test-gates.sh'
+  'prune-before-validation@scripts/reservation.sh@s/^    if \[ "\$st" = 0 \]; then validate_all; prune; scan acc   # reap/    if [ "$st" = 0 ]; then enumerate; prune; validate_all; scan acc   # reap/@tests/test-gates.sh'
   'tombstones-read-after-scan@scripts/reservation.sh@0,/^    late_start "\$ses" "\$typ" "\$ag"      # tombstones BEFORE/s//    true   # tombstones BEFORE/@tests/test-gates.sh'
   'unreadable-dir-as-zero@scripts/reservation.sh@s/|| { echo "reservation: \$DIR is not a readable directory" >\&2; return 1; }/|| return 2/@tests/test-gates.sh'
   'eacces-as-never-existed@scripts/reservation.sh@s/^  echo "reservation: cannot reach \$DIR: \$st" >\&2; return 1$/  return 2/@tests/test-gates.sh'
   'started-expires@scripts/reservation.sh@s/^expired() { \[ "\$fst" = 0 \] \&\& /expired() { true \&\& /@tests/test-gates.sh'
-  'tombstone-dropped@scripts/reservation.sh@s/^    if expired; then mv -f -- "\$f" "\$f.expired" || exit 1; fi$/    if expired; then rm -f -- "$f" || exit 1; fi/@tests/test-gates.sh'
-  'tombstone-deleted-before-append@scripts/reservation.sh@s/^      if printf '"'"'%s late start:/      rm -f -- "$f" || exit 1; if printf '"'"'%s late start:/@tests/test-gates.sh'
+  'tombstone-dropped@scripts/reservation.sh@s/^    if expired; then mv -f -- "\$f" "\$f.expired" || exit 1; continue; fi$/    if expired; then rm -f -- "$f" || exit 1; continue; fi/@tests/test-gates.sh'
+  'tombstone-deleted-before-append@scripts/reservation.sh@s/^      printf '"'"'%s late start:/      rm -f -- "$f" || exit 1; printf '"'"'%s late start:/@tests/test-gates.sh'
   'leading-zero-accepted@scripts/reservation.sh@s/^valid() { case "\${1:-}" in '"'"''"'"'|\*\[!0-9\]\*|0\[0-9\]\*) return 1 ;; esac;/valid() { case "${1:-}" in '"'"''"'"'|*[!0-9]*) return 1 ;; esac;/@tests/test-gates.sh'
   'token-not-sanitised@scripts/reservation.sh@s/^san() { local s; s=\$(printf .*$/san() { printf "%s" "${1:--}"; }/@tests/test-gates.sh'
   'id-shape-unchecked-on-add@scripts/reservation.sh@0,/^    valid_id "\$id" || { echo "reservation: an id is 32 hex (or absent)" >\&2; exit 2; }/s//    true/@tests/test-gates.sh'
@@ -72,10 +73,37 @@ MUT=(
   'transcript-line-bound-dropped@scripts/reservation.sh@s/^        if len(line) > 65536:          # a line past the bound/        if False:          # a line past the bound/@tests/test-gates.sh'
   'transcript-byte-search@scripts/reservation.sh@s/^        if not isinstance(content, str) or not content.startswith(MARK):$/        if not isinstance(content, str): content = line.decode("utf-8", "replace")\n        if MARK in content: content = content[content.index(MARK):]\n        if not content.startswith(MARK):/@tests/test-gates.sh'
   'transcript-any-field@scripts/reservation.sh@s/^        if not isinstance(obj, dict) or obj.get("type") != "user":$/        if not isinstance(obj, dict) or obj.get("type") != "user":\n            continue\n        if isinstance(obj.get("note"), str) and obj["note"].startswith(MARK): content = obj["note"]; sys.stdout.write(content[len(MARK):len(MARK) + 32]); sys.exit(0)\n        if False:/@tests/test-gates.sh'
+  'reap-never@scripts/reservation.sh@s/^    reap_check \&\& continue$/    true \&\& continue/@tests/test-gates.sh'
+  'gone-process-kept@scripts/reservation.sh@s/^    2) reason="pid \$fpid is gone: the process ended without a SubagentStop"; return 1 ;;$/    2) return 0 ;;/@tests/test-gates.sh'
+  'reused-pid-kept@scripts/reservation.sh@s/^    0) \[ "\$ps" = "\$fpst" \] \&\& return 0$/    0) return 0/@tests/test-gates.sh'
+  'unreadable-stat-reaped@scripts/reservation.sh@s/^    \*) kept_note "\$f" "the stat of pid \$fpid cannot be read"; return 0 ;;$/    *) reason="unreadable"; return 1 ;;/@tests/test-gates.sh'
+  'no-pid-reaped@scripts/reservation.sh@s/^  if \[ "\$fpid" = - \]; then kept_note "\$f" "no pid recorded/  if [ "$fpid" = - ]; then reason="no pid"; return 1; kept_note "$f" "no pid recorded/@tests/test-gates.sh'
+  'kept-not-reported@scripts/reservation.sh@s/^  printf '"'"'%s %s kept: /  true || printf '"'"'%s %s kept: /@tests/test-gates.sh'
+  'kept-reported-every-read@scripts/reservation.sh@s/^  \[ -f "\$NOTED" \] \&\& grep -qxF -- "\$b" "\$NOTED" 2>\/dev\/null \&\& return 0$/  false \&\& return 0/@tests/test-gates.sh'
+  'reap-after-sum@scripts/reservation.sh@s/^    if \[ "\$st" = 0 \]; then validate_all; prune; scan acc   # reap/    if [ "$st" = 0 ]; then validate_all; scan acc; prune   # reap/@tests/test-gates.sh'
+  'reap-unlogged@scripts/reservation.sh@s/^    if printf '"'"'%s reaped %s: /    if true || printf '"'"'%s reaped %s: /@tests/test-gates.sh'
+  'reap-id-not-seen@scripts/reservation.sh@/^    if printf .%s reaped/,/^      rm -f -- "\$f" || { echo "reservation: cannot reap/s/^      \[ "\$fid" != - \] \&\& seen_add "\$fid"$/      true/@tests/test-gates.sh'
+  'start-records-no-pid@scripts/reservation.sh@s/then PIDF="\$((10#\$OPT_PID)) \$ps0"$/then PIDF=""/@tests/test-gates.sh'
+  'start-time-wrong-field@scripts/reservation.sh@s/\${20/${19/g@tests/test-gates.sh'
+  'comm-first-paren@scripts/reservation.sh@s/^  rest=\${s##\*) }/  rest=${s#*) }/@tests/test-gates.sh'
+  'rule-pid-alone-accepted@scripts/reservation.sh@s/|| { valid "\${8:-}" \&\& valid "\${9:-}"; }; } \\$/|| valid "${8:-}"; } \\/@tests/test-gates.sh'
+  'hook-passes-no-pid@scripts/reservation.sh@s/^      \[ -n "\$apid" \] \&\& sel+=(--pid "\$apid")$/      true/@tests/test-gates.sh'
+  'probe-reads-seven-fields@scripts/lib/gpu_fleet.py@s/read -r mb exp ses typ st rid rag rpid rpst extra/read -r mb exp ses typ st rid rag extra/@tests/test-gpu.sh'
+  'walk-never-matches@scripts/reservation.sh@s/case "\$comm" in claude|/case "$comm" in claude-never|/@tests/test-gates.sh'
+  'reap-rm-before-seen@scripts/reservation.sh@s/^      \[ "\$fid" != - \] \&\& seen_add "\$fid"$/      rm -f -- "$f" || { echo "reservation: cannot reap $f" >\&2; exit 1; }; [ "$fid" != - ] \&\& seen_add "$fid"/@tests/test-gates.sh'
+  'legacy-releases-pid-records@scripts/reservation.sh@s/\[ "\$fst" != 0 \] \&\& \[ "\$fpid" = - \] \&\& \[ "\$((10#\$fst))" -lt/[ "$fst" != 0 ] \&\& [ "$((10#$fst))" -lt/@tests/test-gates.sh'
+  'legacy-releases-unstarted@scripts/reservation.sh@s/\[ "\$fst" != 0 \] \&\& \[ "\$fpid" = - \] \&\& \[ "\$((10#\$fst))" -lt/[ "$fpid" = - ] \&\& [ "$((10#$fst))" -lt/@tests/test-gates.sh'
+  'legacy-ignores-time@scripts/reservation.sh@s/\[ "\$fpid" = - \] \&\& \[ "\$((10#\$fst))" -lt "\$((10#\$cut))" \] || continue/[ "$fpid" = - ] || continue/@tests/test-gates.sh'
+  'legacy-future-time-accepted@scripts/reservation.sh@s/^    \[ "\$((10#\$cut))" -le "\$now" \] ||/    true ||/@tests/test-gates.sh'
+  'legacy-dry-run-releases@scripts/reservation.sh@s/^      if \[ "\$OPT_DRY" = 1 \]; then$/      if false; then/@tests/test-gates.sh'
+  'legacy-release-unlogged@scripts/reservation.sh@s/"\$fst" "\$cut" >> "\$REAPED"/"$fst" "$cut" >> \/dev\/null/@tests/test-gates.sh'
+  'legacy-id-not-seen@scripts/reservation.sh@s/^      \[ "\$fid" != - \] \&\& seen_add "\$fid"   # the id first, then the rm, as in a reap$/      true/@tests/test-gates.sh'
 )
 n=0; bad=0
 for m in "${MUT[@]}"; do
-  IFS='@' read -r name file expr suite <<<"$m"; n=$((n + 1))
+  IFS='@' read -r name file expr suite <<<"$m"
+  [ -z "${PERTURB_ONLY:-}" ] || [[ "$name" =~ $PERTURB_ONLY ]] || continue   # PERTURB_ONLY=<ERE>: only the names it matches
+  n=$((n + 1))
   d="$TMP/$name"; rm -rf "$d"; mkdir -p "$d"; cp -r "$SRC/scripts" "$SRC/tests" "$SRC/gpu" "$SRC/config.json" "$d/" 2>/dev/null
   sed -i -e "$expr" "$d/$file"
   if cmp -s "$SRC/$file" "$d/$file"; then echo "NOT APPLIED $name: the expression changed nothing (the rule moved under it)"; bad=$((bad + 1)); continue; fi

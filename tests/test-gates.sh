@@ -868,9 +868,12 @@ g DREAMTEAM_CONFIG="$OV/config.json" DREAMTEAM_HOST=trunc FAKE_AVAIL=30000 FAKE_
 # turned CHECK dreamteam-audit red on 11-22 with every floor still as accepted.
 # perAgentMB 800 since 2026-12-19 (was 750): the measured teammate maximum is 0.79 GB (docs/MEMORY-BUDGET.md).
 # .memory.maxPerSession (the lead, 2026-12-19: 1 on the fleet host) is the one other .memory key allowed: absent (before the deploy)
-# or exactly 1; a raised per-session cap is refused like a lowered floor
-floors_ok() { jq -e '(.memory | del(.maxPerSession)) == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048}
-         and ((.memory | has("maxPerSession") | not) or .memory.maxPerSession == 1) and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
+# or a whole number from the base policy CAP_BASE (1) up to CAP_CEIL (4). Sen 2026-12-27 08:2x: overlays are host data by design,
+# and the fleet host's lanes run an Oracle and a lucid at once, so its overlay keeps 4; 0 (the cap off), over 4, a fraction or null
+# is refused like a lowered floor (Flow b948ed04)
+CAP_BASE=1; CAP_CEIL=4
+floors_ok() { jq -e --argjson lo "$CAP_BASE" --argjson hi "$CAP_CEIL" '(.memory | del(.maxPerSession)) == {"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048}
+         and ((.memory | has("maxPerSession") | not) or (.memory.maxPerSession | type == "number" and . == floor and . >= $lo and . <= $hi)) and .lane == {"minAvailableMB":6800,"minSwapFreeMB":4096}
          and (.overnight | type == "object" and .min_available_mb == 5500 and .min_swap_free_mb == 4096) and (.memory | has("balloonReserveMB") | not)' "$1" >/dev/null 2>&1; }
 FL='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048},"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096}'
 printf '{%s,"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096,"prune_quarantine":"/srv/q","prune_keep_days":14,"prune_min_free_pct":10}}\n' "$FL" > "$TMP/fl-more.json"
@@ -879,19 +882,174 @@ FLC='"memory":{"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"host
 # shellcheck disable=SC2059  # the format is the fixture
 printf "{$FLC}\n" 1 > "$TMP/fl-cap1.json"; floors_ok "$TMP/fl-cap1.json" && pass "overlay floors: maxPerSession 1 beside the floors passes" || fail "overlay floors: maxPerSession 1 was refused"
 # shellcheck disable=SC2059
-printf "{$FLC}\n" 3 > "$TMP/fl-cap3.json"; floors_ok "$TMP/fl-cap3.json" && fail "overlay floors: a raised maxPerSession (3) passed" || pass "overlay floors: a raised maxPerSession (3) is refused"
+printf "{$FLC}\n" 3 > "$TMP/fl-cap3.json"; floors_ok "$TMP/fl-cap3.json" && pass "overlay floors: maxPerSession 3 (under the ceiling of 4) passes" || fail "overlay floors: maxPerSession 3 was refused under the ceiling"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 4 > "$TMP/fl-cap4.json"; floors_ok "$TMP/fl-cap4.json" && pass "overlay floors: maxPerSession 4 (the ceiling) passes" || fail "overlay floors: maxPerSession 4 (the ceiling) was refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 5 > "$TMP/fl-cap5.json"; floors_ok "$TMP/fl-cap5.json" && fail "overlay floors: maxPerSession 5 (over the ceiling) passed" || pass "overlay floors: maxPerSession 5 (over the ceiling of 4) is refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 0 > "$TMP/fl-cap0.json"; floors_ok "$TMP/fl-cap0.json" && fail "overlay floors: maxPerSession 0 (cap off) passed" || pass "overlay floors: maxPerSession 0 (the cap off) is refused"
+# shellcheck disable=SC2059
+printf "{$FLC}\n" 2.5 > "$TMP/fl-capfrac.json"; floors_ok "$TMP/fl-capfrac.json" && fail "overlay floors: maxPerSession 2.5 passed" || pass "overlay floors: maxPerSession 2.5 (not a whole number) is refused"
 # shellcheck disable=SC2059
 printf "{$FLC}\n" null > "$TMP/fl-capnull.json"; floors_ok "$TMP/fl-capnull.json" && fail "overlay floors: maxPerSession null passed (the gate refuses it)" || pass "overlay floors: maxPerSession null is refused, as the gate refuses it"
 printf '{%s,"overnight":{"min_available_mb":5400,"min_swap_free_mb":4096}}\n' "$FL" > "$TMP/fl-low.json"
 floors_ok "$TMP/fl-low.json" && fail "overlay floors: a lowered overnight floor (5400) passed" || pass "overlay floors: a lowered overnight floor is still refused"
 printf '{%s}\n' "$FL" > "$TMP/fl-none.json"
 floors_ok "$TMP/fl-none.json" && fail "overlay floors: no .overnight section passed" || pass "overlay floors: a missing .overnight section is refused"
-if [ -f "$ROOT/config.familiar.json" ]; then
-  floors_ok "$ROOT/config.familiar.json" \
-    && pass "config.familiar.json (synced tree): the accepted floors, balloonReserveMB left to the base" || fail "config.familiar.json content"
-else
-  pass "config.familiar.json is not in this tree (host data, untracked): nothing to check"
+# the base policy and the ceiling are pinned where the config documents them
+grep -qF "base 1, a host overlay may raise it to a ceiling of 4" "$ROOT/config.json" \
+  && pass "config.json documents maxPerSession's base policy (1) and ceiling (4), as floors_ok checks them" \
+  || fail "config.json does not document maxPerSession's base 1 and ceiling 4"
+# familiar's overlay (config.familiar.json beside the root) is host data: a suite never reads the host it runs on (Sen
+# 2026-12-27 04:2x). Its accepted floors and maxPerSession 1 to 4 are a fact of the weekly audit, scripts/self-audit.sh
+# step 5, tested in tests/test-self-audit.sh section 9.
+
+# ── a STARTED reservation expires with its process (Flow 8b609761, Sen 2026-12-29 09:29) ─────────────────────────
+# A started record had no expiry, and the file name's pid is the gate hook's own (gone at once): serialhub refused every
+# spawn on 12-29 over 18 started records of 12-24/12-25 (13500 MiB). `start --pid P` records P and P's start time
+# (/proc/P/stat field 22); the next gate run (outstanding → prune) reaps a started record whose pid is gone, or whose
+# start time differs (a reused pid), one log line each in <dir>/../reaped.log. Unknown or unreadable: kept, counted,
+# reported, never a silent zero. DREAMTEAM_RESV_PROC is the /proc seam.
+RESV="$TMP/resvP"; fresh_resv; rm -f "$TMP/reaped.log" "$TMP/kept.log"; HL="$TMP/hostP.lock"; FP="$TMP/fakeproc"; rm -rf "$FP"
+RP() { DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HL" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" "$@"; }
+RPF() { DREAMTEAM_RESV_PROC="$FP" DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HL" DREAMTEAM_HOST_LOCK_WAIT=1 bash "$RS" "$@"; }
+st22() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; s=${s##*) }; set -- $s; printf '%s' "${20}"; }   # field 22 = the 20th after "comm) "
+fakestat() { mkdir -p "$FP/$1"; printf '%s (claude x) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 %s 1000 100 18446744073709551615\n' "$1" "$2" > "$FP/$1/stat"; }
+sleep 600 & LIVE=$!; sleep 600 & DEAD=$!
+# P1 start --pid records the pid and its start time as fields 8 and 9
+a=$(RP add 300 90 s-p luna --id a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1); RP start s-p luna --agent ag-p1 --pid "$LIVE" >/dev/null 2>&1
+read -r _m _e _s _t pst _i _a ppid pstart pextra < "$a" 2>/dev/null
+[ "${pst:-0}" != 0 ] && [ "${ppid:-}" = "$LIVE" ] && [ -n "${pstart:-}" ] && [ "$pstart" = "$(st22 "$LIVE")" ] && [ -z "${pextra:-}" ] \
+  && pass "P1: start --pid records the agent's pid and its start time (/proc stat field 22) as fields 8 and 9" || fail "P1 record: [$(cat "$a" 2>/dev/null)] live=$LIVE st=$(st22 "$LIVE")"
+# P2 a live process: kept and counted by the next gate read
+o=$(RP outstanding 2>/dev/null); [ -e "$a" ] && [ "$o" = "300 1" ] && pass "P2: a started record of a live process is kept and counts ($o)" || fail "P2 live: out=[$o] file=$([ -e "$a" ] && echo y || echo n)"
+# P3 the process ends: the next gate read reaps it, says so in one log line, and counts nothing
+b=$(RP add 200 90 s-p luna --id b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2); RP start s-p luna --agent ag-p3 --pid "$DEAD" >/dev/null 2>&1
+kill "$DEAD" 2>/dev/null; wait "$DEAD" 2>/dev/null
+o=$(RP outstanding 2>/dev/null); n=$(grep -c "$(basename "$b")" "$TMP/reaped.log" 2>/dev/null)
+[ ! -e "$b" ] && [ -e "$a" ] && [ "$o" = "300 1" ] && [ "$n" = 1 ] && grep -q "pid $DEAD.*gone" "$TMP/reaped.log" \
+  && pass "P3: a started record whose process is gone is reaped by the next gate read, with one log line naming it" || fail "P3 dead: out=[$o] file=$([ -e "$b" ] && echo y || echo n) lines=$n log=[$(tail -2 "$TMP/reaped.log" 2>/dev/null)]"
+o=$(RP outstanding 2>/dev/null); n=$(grep -c "$(basename "$b")" "$TMP/reaped.log" 2>/dev/null)
+[ "$n" = 1 ] && pass "P3b: one line per reaped record (a second read adds none)" || fail "P3b lines=$n"
+RP add 200 90 s-p luna --id b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 >/dev/null 2>&1 && fail "P3c: a reaped record's id should not be added again" || pass "P3c: a reaped record's id goes into the seen-set, like a release (a replayed add is refused)"
+kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+# P4 a pid reused by another process (a different start time): reaped, the reason named
+fresh_resv; rm -f "$TMP/reaped.log"; fakestat 4242 777777
+c=$(RPF add 250 90 s-p luna --id c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3); RPF start s-p luna --agent ag-p4 --pid 4242 >/dev/null 2>&1
+read -r _m _e _s _t _st _i _a cpid cstart _x < "$c" 2>/dev/null
+fakestat 4242 888888
+o=$(RPF outstanding 2>/dev/null)
+[ "${cpid:-}" = 4242 ] && [ "${cstart:-}" = 777777 ] && [ ! -e "$c" ] && [ "$o" = "0 0" ] && grep -q "pid 4242.*start time" "$TMP/reaped.log" \
+  && pass "P4: a pid reused by another process (start time 888888, recorded 777777) is reaped, the reason named" || fail "P4 reuse: rec=[$cpid $cstart] out=[$o] log=[$(tail -1 "$TMP/reaped.log" 2>/dev/null)]"
+# P5 the same pid and start time in the fake proc: kept
+fresh_resv; fakestat 4343 5555
+d=$(RPF add 250 90 s-p luna --id d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4); RPF start s-p luna --agent ag-p5 --pid 4343 >/dev/null 2>&1
+o=$(RPF outstanding 2>/dev/null); [ -e "$d" ] && [ "$o" = "250 1" ] && pass "P5: the same pid with the same start time is kept" || fail "P5: out=[$o]"
+# P5b a comm holding ") " cannot shift the fields: the start time is read after the LAST ")"
+fakestat 4646 3141; printf '4646 (a) b) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 3141 1000 100 18446744073709551615\n' > "$FP/4646/stat"
+k=$(RPF add 250 90 s-p nyx --id 9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a); RPF start s-p nyx --agent ag-p5b --pid 4646 >/dev/null 2>&1
+read -r _m _e _s _t _st _i _a kpid kstart _x < "$k" 2>/dev/null; RPF outstanding >/dev/null 2>&1
+[ "${kstart:-}" = 3141 ] && [ -e "$k" ] && pass "P5b: a comm with \") \" in it: the start time is read after the last \")\" (3141), the record kept" || fail "P5b comm: rec=[$kpid $kstart] file=$([ -e "$k" ] && echo y || echo n)"
+RPF stop s-p nyx --agent ag-p5b >/dev/null 2>&1
+# P6 an unreadable stat (the pid's entry is there, its stat cannot be read): kept, counted, reported
+chmod 000 "$FP/4343/stat"; rm -f "$TMP/kept.log"
+if [ "$(id -u)" != 0 ]; then
+  o=$(RPF outstanding 2>"$TMP/p6.err"); rc=$?
+  [ "$rc" = 0 ] && [ -e "$d" ] && [ "$o" = "250 1" ] && grep -q "$(basename "$d").*kept" "$TMP/kept.log" 2>/dev/null \
+    && pass "P6: an unreadable stat keeps the record, counts it and reports it (never a silent zero)" || fail "P6: rc=$rc out=[$o] kept=[$(cat "$TMP/kept.log" 2>/dev/null)]"
 fi
+chmod 644 "$FP/4343/stat"
+# P7 legacy records: 5 fields (PR A) and 7 fields (no pid), started: kept, counted, reported once
+fresh_resv; rm -f "$TMP/kept.log"; mkdir -p "$RESV"; e5=$(( $(date +%s) - 400000 ))
+printf '300 %s s-old luna %s\n' "$e5" "$e5" > "$RESV/111-1-1"; printf '400 %s s-old luna %s - ag-old\n' "$e5" "$e5" > "$RESV/222-2-2"
+o=$(RP outstanding 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ "$o" = "700 2" ] && [ -e "$RESV/111-1-1" ] && [ -e "$RESV/222-2-2" ] \
+  && pass "P7: legacy started records (5 and 7 fields, no pid) are read, kept and counted" || fail "P7 legacy: rc=$rc out=[$o]"
+grep -q "111-1-1.*no pid" "$TMP/kept.log" 2>/dev/null && grep -q "222-2-2.*no pid" "$TMP/kept.log" 2>/dev/null \
+  && pass "P7b: each legacy started record is reported (no pid recorded: kept, release by hand)" || fail "P7b report: [$(cat "$TMP/kept.log" 2>/dev/null)]"
+RP outstanding >/dev/null 2>&1; [ "$(grep -c '111-1-1' "$TMP/kept.log" 2>/dev/null)" = 1 ] && pass "P7c: reported once per record, not on every read" || fail "P7c lines=$(grep -c '111-1-1' "$TMP/kept.log" 2>/dev/null)"
+# P8 a 9-field record is a record everywhere: session, start, stop read it; a malformed pid field is malformed
+fresh_resv; fakestat 4444 99
+f=$(RPF add 100 90 s-q luna --id e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5); RPF start s-q luna --agent ag-p8 --pid 4444 >/dev/null 2>&1
+[ "$(RPF session s-q 2>/dev/null)" = "1 0" ] && RPF stop s-q luna --agent ag-p8 >/dev/null 2>&1 && [ ! -e "$f" ] \
+  && pass "P8: a 9-field record is counted by session and released by stop" || fail "P8 9-field verbs"
+fresh_resv; mkdir -p "$RESV"; printf '100 %s s-q luna %s - ag x1 5\n' "$(date +%s)" "$(date +%s)" > "$RESV/333-3-3"
+RP outstanding >/dev/null 2>&1 && fail "P8b: a non-numeric pid field should fail the read" || pass "P8b: a non-numeric pid field is malformed (the read fails, nothing counted)"
+fresh_resv; mkdir -p "$RESV"; printf '100 %s s-q luna %s - ag 77 -\n' "$(date +%s)" "$(date +%s)" > "$RESV/444-4-4"
+RP outstanding >/dev/null 2>&1 && fail "P8c: a pid without its start time should fail the read" || pass "P8c: a pid without its start time is malformed"
+# P9 start-hook records the agent process: the nearest claude ancestor of the hook (seam DREAMTEAM_RESV_AGENT_PID)
+fresh_resv; fakestat 4545 1234
+g=$(RPF add 100 90 s-h luna --id f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6)
+printf '{"hook_event_name":"SubagentStart","session_id":"s-h","agent_type":"luna","agent_id":"ag-h"}' | DREAMTEAM_RESV_AGENT_PID=4545 RPF start-hook >/dev/null 2>&1
+read -r _m _e _s _t gst _i gag gpid gstart _x < "$g" 2>/dev/null
+[ "${gst:-0}" != 0 ] && [ "${gag:-}" = ag-h ] && [ "${gpid:-}" = 4545 ] && [ "${gstart:-}" = 1234 ] \
+  && pass "P9: start-hook records the agent process's pid and start time" || fail "P9 hook: [$(cat "$g" 2>/dev/null)]"
+# P10 the mem-gate run is the reaper: a dead started record no longer holds the session at its cap
+fresh_resv; rm -f "$TMP/reaped.log"; sleep 600 & GONE=$!
+h=$(RP add 300 90 s-g morpheus --id 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a); RP start s-g morpheus --agent ag-g --pid "$GONE" >/dev/null 2>&1
+kill "$GONE" 2>/dev/null; wait "$GONE" 2>/dev/null
+FAKE_AVAIL=60000 FAKE_SWAP_USED=0 FAKE_PGREP_COUNT=0 DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HL" \
+  run_gate "$MEM_GATE" '{"session_id":"s-g","tool_name":"Agent","tool_input":{"prompt":"next","subagent_type":"morpheus"}}'
+[ "$GRC" -eq 0 ] && [ ! -e "$h" ] && grep -q "$(basename "$h")" "$TMP/reaped.log" 2>/dev/null \
+  && pass "P10: the next mem-gate run reaps the dead lane's started record and admits the session's next spawn" || fail "P10 gate: rc=$GRC file=$([ -e "$h" ] && echo y || echo n) err=[$(head -c 200 "$TMP/err")]"
+# P11 the real walk, NO seam (#857 Oracle r1): a process named claude above the hook (a copy of bash, through /bin/sh -c)
+# is the one recorded, and when it ends the next gate read reaps the record. A walk that never matches leaves every
+# real record without a pid, so nothing would ever expire.
+fresh_resv; rm -f "$TMP/reaped.log"; cp /bin/bash "$TMP/claude"
+w=$(RP add 100 90 s-w luna --id 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b)
+printf '{"hook_event_name":"SubagentStart","session_id":"s-w","agent_type":"luna","agent_id":"ag-w"}' > "$TMP/p11.json"
+env -u DREAMTEAM_RESV_AGENT_PID -u DREAMTEAM_RESV_PROC DREAMTEAM_RESERVATIONS="$RESV" DREAMTEAM_HOST_LOCK="$HL" DREAMTEAM_HOST_LOCK_WAIT=1 \
+  "$TMP/claude" -c '/bin/sh -c "bash \"\$0\" start-hook < \"\$1\"" "$0" "$1"; exec sleep 600' "$RS" "$TMP/p11.json" >/dev/null 2>&1 &
+CL=$!; wst=0
+for _ in $(seq 1 100); do read -r _m _e _s _t wst _i _a _p _q _x < "$w" 2>/dev/null; [ "${wst:-0}" != 0 ] && break; sleep 0.1; done
+read -r _m _e _s _t wst _i wag wpid wstart _x < "$w" 2>/dev/null
+[ "${wst:-0}" != 0 ] && [ "${wag:-}" = ag-w ] && [ "${wpid:-}" = "$CL" ] && [ -n "${wstart:-}" ] && [ "$wstart" = "$(st22 "$CL")" ] \
+  && pass "P11: start-hook with no seam walks to the claude process above it and records that pid and its start time" || fail "P11 walk: [$(cat "$w" 2>/dev/null)] claude=$CL st=$(st22 "$CL")"
+kill "$CL" 2>/dev/null; wait "$CL" 2>/dev/null
+o=$(RP outstanding 2>/dev/null)
+[ ! -e "$w" ] && [ "$o" = "0 0" ] && grep -q "pid $CL is gone" "$TMP/reaped.log" 2>/dev/null \
+  && pass "P11b: that claude process ends: the next gate read reaps its record" || fail "P11b: out=[$o] file=$([ -e "$w" ] && echo y || echo n) log=[$(tail -1 "$TMP/reaped.log" 2>/dev/null)]"
+# P12 inside a reap the id goes into the seen-set BEFORE the rm (#857 Oracle r1): a reap whose rm fails (the records
+# directory read-only) has already remembered the id; with the two lines the other way round a crash between them
+# would lose it
+if [ "$(id -u)" != 0 ]; then
+  fresh_resv; rm -f "$TMP/reaped.log"; sleep 600 & GONE2=$!
+  x=$(RP add 100 90 s-x luna --id 2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c); RP start s-x luna --agent ag-x --pid "$GONE2" >/dev/null 2>&1
+  kill "$GONE2" 2>/dev/null; wait "$GONE2" 2>/dev/null
+  chmod 555 "$RESV"; RP outstanding >/dev/null 2>&1; rc=$?; chmod 755 "$RESV"
+  [ "$rc" != 0 ] && [ -e "$x" ] && grep -q '^2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c ' "$TMP/released-ids" 2>/dev/null \
+    && pass "P12: a reap whose rm fails has already put the id into the seen-set (the id first, then the rm)" || fail "P12 order: rc=$rc file=$([ -e "$x" ] && echo y || echo n) seen=[$(cat "$TMP/released-ids" 2>/dev/null)]"
+fi
+# P13 release-legacy <epoch> (#857 Oracle r1): records written before this change carry no pid, so the rule above KEEPS
+# them, and the 18 stuck records of 12-24/12-25 would go on refusing spawns after the deploy. One verb, run by hand once
+# at the deploy, releases STARTED records with no pid that started before the given time: one line each in reaped.log,
+# the id into the seen-set, then the rm. Never a record with a pid, an unstarted one, a tombstone, or one started at or
+# after the time; a time in the future, a missing or malformed time is refused (2) and nothing changes.
+fresh_resv; rm -f "$TMP/reaped.log"; mkdir -p "$RESV"; nowP=$(date +%s); old=$(( nowP - 400000 )); cut=$(( nowP - 60 )); sleep 600 & LIVE2=$!
+printf '300 %s s-old luna %s\n' "$old" "$old" > "$RESV/111-1-1"
+printf '400 %s s-old luna %s 3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d ag-old\n' "$old" "$old" > "$RESV/222-2-2"
+printf '500 %s s-new luna %s - ag-new\n' "$old" "$(( nowP - 5 ))" > "$RESV/333-3-3"
+printf '600 %s s-pid luna %s - ag-pid %s %s\n' "$old" "$old" "$LIVE2" "$(st22 "$LIVE2")" > "$RESV/444-4-4"
+printf '700 %s s-un luna 0 -\n' "$(( nowP + 90 ))" > "$RESV/555-5-5"
+keep4() { [ -e "$RESV/333-3-3" ] && [ -e "$RESV/444-4-4" ] && [ -e "$RESV/555-5-5" ]; }
+d=$(RP release-legacy "$cut" --dry-run 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ -e "$RESV/111-1-1" ] && [ -e "$RESV/222-2-2" ] && keep4 && printf '%s\n' "$d" | grep -q '111-1-1' && printf '%s\n' "$d" | grep -q '222-2-2' \
+  && ! printf '%s\n' "$d" | grep -qE '333-3-3|444-4-4|555-5-5' && [ ! -s "$TMP/reaped.log" ] \
+  && pass "P13: release-legacy --dry-run names the two old pid-less started records and changes nothing" || fail "P13 dry: rc=$rc out=[$d]"
+r=$(RP release-legacy "$cut" 2>"$TMP/p13.err"); rc=$?
+[ "$rc" = 0 ] && [ ! -e "$RESV/111-1-1" ] && [ ! -e "$RESV/222-2-2" ] && keep4 \
+  && [ "$(grep -c 'release-legacy' "$TMP/reaped.log" 2>/dev/null)" = 2 ] && grep -q '111-1-1.*no pid' "$TMP/reaped.log" \
+  && grep -q '^3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d ' "$TMP/released-ids" 2>/dev/null \
+  && pass "P13b: release-legacy releases ONLY started records with no pid that started before the time: one reaped.log line each, the id into the seen-set" || fail "P13b: rc=$rc out=[$r] err=[$(head -c 200 "$TMP/p13.err")] log=[$(cat "$TMP/reaped.log" 2>/dev/null)] left=[$(ls "$RESV")]"
+r=$(RP release-legacy "$cut" 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && keep4 && [ "$(grep -c 'release-legacy' "$TMP/reaped.log")" = 2 ] && pass "P13c: a second run releases nothing more" || fail "P13c: rc=$rc out=[$r]"
+o=$(RP outstanding 2>/dev/null); [ "$o" = "1800 3" ] && pass "P13d: afterwards the gate counts the three it kept ($o)" || fail "P13d: out=[$o]"
+for bad in "$(( nowP + 3600 ))" "" "12x" "-5"; do
+  RP release-legacy $bad >/dev/null 2>&1; rc=$?
+  [ "$rc" = 2 ] && keep4 && pass "P13e: release-legacy refuses the time [$bad] (2), nothing released" || fail "P13e [$bad]: rc=$rc"
+done
+kill "$LIVE2" 2>/dev/null; wait "$LIVE2" 2>/dev/null
 
 grep -q 'DREAMTEAM_HOST=dreamteam-test' "$ROOT/tests/run.sh" && pass "tests/run.sh pins DREAMTEAM_HOST, so no real host's overlay reaches a suite" || fail "run.sh does not pin DREAMTEAM_HOST"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

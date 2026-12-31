@@ -37,6 +37,10 @@ NOW = int(os.environ.get("OPEN_WORK_NOW") or time.time())
 HOME = os.path.expanduser("~")
 HANDOFF_DEPTH = os.environ.get("OPEN_WORK_HANDOFF_DEPTH", "8")   # the measured scope: find -maxdepth, plus the pruned names below
 TIMEOUT = int(os.environ.get("OPEN_WORK_TIMEOUT", "120"))
+# The two tree walks (branches: every repo under the roots; handoffs: find over them) have their own budget, not 3 x the
+# per-call TIMEOUT: on 12-29 both were cut at 360 s walking the worktree root (3926 entries) at idle I/O class under disk
+# pressure, inside a unit given 40 min the same morning (#831). Two walks at 900 s plus the other readers (~3 min) fit in 40.
+WALK_TIMEOUT = int(os.environ.get("OPEN_WORK_WALK_TIMEOUT", "900"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -517,10 +521,60 @@ def unfinished_anywhere(text):
                 or STRONG_UNFINISHED.search(text) or NOT_DONE_WORDS.search(text))
 
 
+# the two terminal marks as friction-row.sh reads them. --shipped: its MARK, unanchored at the end ("... (#310)" is a
+# mark). --closed: a reason and a date that end the part.
+FIXED_MARK = re.compile(r"fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}")
+CLOSED_MARK = re.compile(r"closed: .+ \d{4}-\d{2}-\d{2}\s*")
+
+
+MARK_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*$")
+FIX_UNDONE = re.compile(r"\b(did ?n[o']t|does ?n[o']t|do ?n[o']t) (fix|work|help|hold)|\bnot (fixed|resolved|working)\b"
+                        r"|\bstill (fail\w*|broken|open|red|block\w*|happen\w*)\b|\b(fail\w*|broken|block\w*) again\b"
+                        r"|\bcame back\b|\bregressed\b|\breopen(ed|s)\b", re.I)
+# phrases that say a fix did not hold (Oracle r2 on #711: "no longer fails" is a fix, so words alone are not enough;
+# r3: not a bare "reopen" or "regression": "reopen with the exact blocked text if it recurs" closes 23 ledger rows)
+
+
+def _mark_date_ok(d):
+    """A mark's date is a real day and not later than tomorrow (a day of slack for time zones): a hand-edited closed
+    mark dated ahead ("once #712 lands 2027-01-15") is a plan, not a close (Oracle on #711)."""
+    try:
+        return dt.date.fromisoformat(d) <= dt.date.today() + dt.timedelta(days=1)
+    except ValueError:
+        return False
+
+
+def final_mark(fix):
+    """True when the cell carries a closed or fixed mark with no reopened mark after it (the last one wins). The mark is
+    the ruling: what the cell said before it, and the words of a closed reason, do not reopen the row. Not a mark
+    (Oracle rows on #711, 12-29, each a hand edit friction-row.sh never writes): one dated later than tomorrow; a
+    fixed mark whose own part goes on to say the fix did not hold. A later part that says the fix did not hold
+    (FIX_UNDONE, which takes the ledger's STILL OPEN re-verification line too) reopens the row, as reopened: does. Quotes are not judged: the
+    ledger quotes freely before real marks (r2: line 282 has 7)."""
+    final = False
+    parts = fix.split("; ")
+    for i, part in enumerate(parts[1:], 1):
+        m = FIXED_MARK.match(part)
+        if m:
+            if FIX_UNDONE.search(part[m.end():]):
+                final = False   # a later fixed mark that says it failed reopens (Oracle r3 on #711)
+            elif _mark_date_ok(part[m.end() - 10:m.end()]):
+                final = True
+        elif CLOSED_MARK.fullmatch(part):
+            if _mark_date_ok(MARK_DATE.search(part).group(1)):
+                final = True
+        elif part.startswith("reopened: ") or FIX_UNDONE.search(part):
+            final = False
+    return final
+
+
 def tf_open(fix):
     """TOOLING-FRICTION: OPEN unless the Fix cell begins with an explicit terminal marker (closed, fixed, done, merged,
     shipped, resolved, declined, moot, a commit sha or a PR link) AND names no unfinished work anywhere. An empty cell,
-    "Open...", or anything unrecognised is open. (257 of 562 rows start with "Open", the number STRATEGY.md counted.)"""
+    "Open...", or anything unrecognised is open. (257 of 562 rows start with "Open", the number STRATEGY.md counted.)
+    A --closed or --shipped mark closes the row whatever the cell begins with."""
+    if final_mark(fix):
+        return False
     if not fix.strip() or re.match(r"^\W*open\b", fix, re.I):
         return True
     if not EXPLICIT_TERMINAL.match(fix):
@@ -777,7 +831,7 @@ def read_branches():
     pre = ["ionice", "-c3", "nice", "-n", "15"] if os.environ.get("OPEN_WORK_NO_IONICE") != "1" else []
     argv = pre + ["python3", "-I", os.path.join(HERE, "unpushed_commits.py"), str(NOW), "0"] + rs
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=WALK_TIMEOUT, stdin=subprocess.DEVNULL)
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         raise SourceError(f"unpushed_commits: {e}")
     if p.returncode != 0 or not re.search(r"^RESULT repos=(\d+) ", p.stdout, re.M):
@@ -808,7 +862,7 @@ def read_handoffs():
     for r in rs:
         argv = pre + ["find", "-H", r, "-maxdepth", HANDOFF_DEPTH] + prune + ["-name", "HANDOFF*.md", "-type", "f", "-printf", "%T@\t%p\n"]
         try:
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT * 3, stdin=subprocess.DEVNULL)
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=WALK_TIMEOUT, stdin=subprocess.DEVNULL)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
             raise SourceError(f"handoffs: {e}")
         errs = [ln for ln in p.stderr.splitlines() if ln.strip()]

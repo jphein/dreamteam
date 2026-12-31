@@ -45,7 +45,7 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
   cp -p -- "$orig" "$S"
   [ "$(sha256sum < "$S")" = "$h0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
-mutant "no preflight at all"            'if [ "$MINFREE" -gt 0 ]; then'                    'if false; then'
+mutant "no preflight at all"            'if [ "$NEXTSET" = 0 ] && [ "$MINFREE" -gt 0 ]; then' 'if false; then'
 mutant "default floor 0"                'MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}'            'MINFREE=${HEAVY_RUN_MIN_FREE_GB:-0}'
 mutant "env ignored"                    'MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}'            'MINFREE=10'
 mutant "flag ignored"                   '[ "$MINFREESET" = 1 ] || MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}' 'MINFREE=${HEAVY_RUN_MIN_FREE_GB:-10}'
@@ -55,11 +55,11 @@ mutant "overlay may lower"              '[ "$((10#$ov))" -gt "$MINFREE" ]'      
 mutant "unknown is plenty"              $'  if ! [[ "$fkb" =~ ^[0-9]{1,15}$ ]]; then\n    if [ "$PROBE" = 1 ]' $'  if false; then\n    if [ "$PROBE" = 1 ]'
 mutant "under the floor runs"           'if [ "$fkb" -lt "$((MINFREE * 1048576))" ]; then' 'if false; then'
 mutant "floor off by GB/GiB"            'if [ "$fkb" -lt "$((MINFREE * 1048576))" ]; then' 'if [ "$fkb" -lt "$((MINFREE * 1000))" ]; then'
-mutant "wrong directory asked"          '-Pk -- "$PWD" 2>/dev/null'                       '-Pk -- / 2>/dev/null'
+mutant "wrong directory asked"          'fkb=$(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- "$PWD"' 'fkb=$(timeout -k 2 10 "${HEAVY_RUN_DF:-df}" -Pk -- /'
 mutant "probe says free when low"       'under the $MINFREE GB floor"; exit 5; fi'          'under the $MINFREE GB floor"; exit 0; fi'
 mutant "auto picks a low host"          '      5) seen+=("$h low on disk") ;;'             '      5) seen+=("$h low on disk"); [ -n "$busy" ] || busy=$h ;;'
 mutant "line names no host"             'not started: ${MYID:-this host} has $fgb GB free' 'not started: has $fgb GB free'
-mutant "the long class skips it"        'if [ "$MINFREE" -gt 0 ]; then'                    'if [ "$MINFREE" -gt 0 ] && [ "$CLASS" != long ]; then'
+mutant "the long class skips it"        'if [ "$NEXTSET" = 0 ] && [ "$MINFREE" -gt 0 ]; then' 'if [ "$NEXTSET" = 0 ] && [ "$MINFREE" -gt 0 ] && [ "$CLASS" != long ]; then'
 echo "mutants: $n, problems: $problems"
 [ "$problems" -eq 0 ] && echo "ALL MUTANTS RED" || echo "SOME MUTANTS NOT RED"
 [ "$problems" -eq 0 ]

@@ -64,9 +64,65 @@ HB_PID=$!
 # 12-17 (one 42 h, holding the follower lock). DIE_WITH_PARENT_PPID=$$ names this shell as the parent to watch.
 # The timer loops below are this shell's own subshells: under watch-once.sh (the lead's way) its wrapper sweeps them.
 DWP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/die-with-parent.py"
-DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "\"\$0\" watch 2>&1 | grep --line-buffered -v '^plan-chat watch: listening' | lineout '[plan-chat] '" "$HOME/.local/bin/plan-chat" &
+# RELAUNCH (friction row 361; Flow 2f2ca743): a plan-chat watch that ended left the messages unwatched until the next
+# event restarted this whole script. plan_chat_loop <plan-chat> <state dir> runs it again for as long as this watch lives
+# (its die-with-parent wrapper ends the loop with the watch):
+#   * it ended, whatever its exit: run again after PC_RESTART_MIN s (5), doubling to PC_RESTART_MAX (60) while each run
+#     lasts under PC_RESTART_QUICK s (60), so a dead one is back within a minute;
+#   * another watch holds watch.lock (plan-chat waits 30 s for it first): asked again every PC_LOCK_RETRY s (5), and
+#     "listening again" says when it was taken, only if this run said that it was held;
+#   * the watch is ended (TERM): the loop and plan-chat die, the two stages behind plan-chat ignore the TERM and end at the
+#     end of their input, because plan-chat has marked what it wrote as seen (Flow eca2f44a: 2 waiting messages were lost);
+#   * nobody reads the output any more (lineout failed): the loop ends. Running plan-chat again would tell the plan that
+#     someone is listening, and mark messages as seen that nobody got.
+# Each of the two is said once per PC_TELL_EVERY s (3600), by a stamp file in the state dir and not a variable: the
+# line ends watch-once.sh, whose next run would say it again, so a plan-chat that dies at every start would be an event
+# every few seconds. The "listening" line stays dropped. Seams for the test only: PLAN_CHAT and the PC_* numbers.
+plan_chat_loop() {
+  local pc=$1 stamps=$2 told="" delay=${PC_RESTART_MIN:-5} t0 st
+  tell() {   # tell <stamp> <line>: 0 printed, 1 the reader is gone, 2 the same kind was said within PC_TELL_EVERY s
+    local f="$stamps/plan-chat-$1.said" at
+    at=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+    [ $(($(date +%s) - at)) -ge "${PC_TELL_EVERY:-3600}" ] || return 2
+    printf '%s\n' "$2" | lineout '[plan-chat] ' || return 1
+    { : > "$f"; } 2>/dev/null || true
+  }
+  while true; do
+    t0=$(date +%s)
+    "$pc" watch 2>&1 | {   # a bash read passes each line on at once; mawk keeps a pipe's lines until the writer ends
+      trap '' TERM; held=0
+      while IFS= read -r l || [ -n "$l" ]; do
+        case $l in
+          "plan-chat watch: another watch is already running"*) held=1 ;;
+          "plan-chat watch: listening"*) [ -z "$told" ] || printf '%s\n' "watch.lock taken; listening again" || exit 1 ;;
+          *) printf '%s\n' "$l" || exit 1 ;;
+        esac
+      done
+      [ "$held" -eq 0 ] || exit 3
+    } | { trap '' TERM; lineout '[plan-chat] '; }
+    st=("${PIPESTATUS[@]}")   # one copy: the next command resets it
+    [ "${st[2]}" -eq 0 ] || return 1
+    if [ "${st[1]}" -eq 3 ]; then
+      tell held "watch.lock is still held by another watch; asking again every ${PC_LOCK_RETRY:-5} s"
+      case $? in 0) told=1 ;; 1) return 1 ;; esac
+      sleep "${PC_LOCK_RETRY:-5}"; continue
+    fi
+    told=""
+    [ $(($(date +%s) - t0)) -lt "${PC_RESTART_QUICK:-60}" ] || delay=${PC_RESTART_MIN:-5}
+    tell ended "watch ended (rc ${st[0]}); running it again in $delay s (said at most once an hour)"
+    [ $? -ne 1 ] || return 1
+    sleep "$delay"
+    delay=$((delay * 2)); [ "$delay" -le "${PC_RESTART_MAX:-60}" ] || delay=${PC_RESTART_MAX:-60}
+  done
+}
+export -f plan_chat_loop
+DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c 'plan_chat_loop "$0" "$1"' "${PLAN_CHAT:-$HOME/.local/bin/plan-chat}" "$STATE" &
 PC_PID=$!
-DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- bash -c "agent-mail watch sen | lineout '[agent-mail] '" &
+# The mailbox is followed FROM WHERE THE LAST WATCH STOPPED (friction 9a9bf5b, 12-19 10:39: `agent-mail watch` starts at the
+# end of the file, so mail appended between two watch-once runs was never printed); lib/mailbox_follow.py writes each
+# line as one write itself, so no lineout here.
+DIE_WITH_PARENT_PPID=$$ python3 -I "$DWP" -- python3 -I "${DWP%/*}/mailbox_follow.py" --state "$STATE/agent-mail.cursor" \
+  --prefix '[agent-mail] ' "${AGENT_MAIL_DIR:-$HOME/.local/state/agent-mail}/sen.md" &
 AM_PID=$!
 ( while true; do out=$(ssh -o ConnectTimeout=8 katana 'tail -n 10 ~/Projects/money/scratch/webagent-queue/dispatch.log 2>/dev/null | grep -E "DONE|CLAIM|ASK|FAIL|NEEDS|READY|NOTE|SIGNED-OUT|BLOCKED|ABSENT|CANCEL|BAD|SWEPT|VERDICT"; p=$(tmux capture-pane -pt ember 2>/dev/null); printf "%s\n" "$p" | grep -vE "^\s*$" | tail -3 | grep -E "ASK|JP|needs you|blocked|NEEDS-JP|READY-FOR-JP|VERDICT" | sed "s/^/Squire: /"' 2>/dev/null || echo "squire-watch: ssh katana failed $(date +%H:%M)"); printf '%s\n' "$out" | while IFS= read -r l; do [ -z "$l" ] && continue; if ! grep -qxF -- "$l" "$seen"; then emit_seen "$seen" "$l" "[squire] $l"; fi; done; sleep 60; done ) &
 # Gmail Sent watcher (JP 2026-11-07 12:29 "you really are stale": his own sends must reach the lead within minutes, not at the hourly pass)
@@ -75,8 +131,10 @@ import sys,json
 try: d=json.load(sys.stdin)
 except Exception: d={}
 for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '->', (m.get('to') or '')[:40], '|', (m.get('subject') or '')[:60])" | while IFS= read -r l; do [ -z "$l" ] && continue; id=${l%% *}; if ! grep -qxF -- "$id" "$sentseen"; then emit_seen "$sentseen" "$id" "[sent] $l"; fi; done; sleep 120; done ) &
-# Dispatcher liveness (2026-11-10, money: "alive" = the wz-dispatch.sh process is running; STATE DOWN [Steward] is the held wakizashi lane, expected while .hold-1 exists; the log is event-only, so its age means nothing overnight): once an hour, 07–22, say so if the process is gone.
-( lastwarn=""; while true; do h=$(date +%H); if [ "$h" -ge 7 ] && [ "$h" -le 22 ]; then n=$(ps -C bash -o args= 2>/dev/null | grep -c 'wz-dispatch.sh'); if [ "$n" -eq 0 ] && [ "$lastwarn" != "$h" ]; then lastwarn=$h; printf '[dispatch] DOWN: no wz-dispatch.sh process on familiar (money owns it; tmux wz-dispatch)\n'; fi; fi; sleep 600; done ) &
+# Dispatcher liveness: since the Squire switch (2026-12-30 16:52) the dispatcher runs inside the oneshot squire-sweep.service
+# (squire-sweep.timer, every 60 s), so a long-lived wz-dispatch.sh process no longer exists and the old process count read DOWN
+# every pass. The live instrument is money's CHECK squire-dispatch (the sweep beat: ~/.local/state/webagent-queue/.dispatch-alive
+# older than 180 s warns; every 5 min around the clock), which reaches the lead through status.realm.watch; nothing here.
 # sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
 # Its stderr is the instrument itself failing, never noise: 2026-11-12→12-05 three SyntaxErrors in the sweep's inline
 # python went to /dev/null here and 23 days of silence read as "no mail, no languishing ask" (Flow 16c8a7f9, friction
@@ -162,7 +220,8 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
 }
 ( sleep 30; while true; do lanes_emit "$(lane_requests_once)"; sleep 60; done ) &
 # CHECK fail watcher (friction a30cd43/3e8416e: a lane-liveness fail ran 17 h unseen). Follows THIS host's user journal
-# only (other hosts' fails are out of scope) and prints each NEW `CHECK <name> fail` state once as "[check-fail] ...";
+# and, over ssh, that of each host in ~/.config/dreamteam/check-fail-hosts (SEN_WATCH_CHECK_HOSTS_FILE; one name per line,
+# "#" starts a comment; no file, no other host), one follower and one state dir per host, and prints each NEW `CHECK <name> fail` state once as "[check-fail] ...";
 # state in $STATE/check-fail-state.json survives a restart (scripts/lib/check-fail-dedupe.py). Own session, so the EXIT
 # trap kills the whole pipeline (journalctl included), not just a subshell.
 # A bash EXIT trap does not run on a fatal signal, so TERM/INT/HUP are routed to `exit` (status kept: 128+n) and
@@ -170,18 +229,32 @@ lanes_emit() {           # $1: one run's output. Its "took" lines always print (
 # CF-BEGIN
 export -f lineout
 CF_DIR="${CF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
+unset CHECK_FAIL_HOST CHECK_FAIL_READ_MARKS      # set per follower below, never taken from the caller
 # The follower's test seams are honoured only with CHECK_FAIL_TEST_MODE=1; without it they are removed here too.
-[ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF
+[ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || unset SEN_WATCH_CHECK_SRC CHECK_FAIL_PRINT_CMD CHECK_FAIL_FAULT_AFTER_PRINT CHECK_FAIL_ONCE CHECK_FAIL_BACKOFF CHECK_FAIL_UNREAD_AFTER CHECK_FAIL_FIRST_LINE
 # CHECK_FAIL_SETSID_DELAY=N (test mode only) holds the child N s before it becomes a session leader, to test a shutdown in that window.
 # The follower runs under die-with-parent.py, which makes its own session (as setsid did) and ends that session when
 # this shell dies, SIGKILL included (the EXIT trap below covers only the signals a trap can catch).
 CF_PARENT=$$
+# The deduper records a fail once it is written to this pipe, so lineout must pass it on although the watch is ended: it
+# ignores TERM and ends at the end of its input, which the follower's own TERM brings (die-with-parent.py KILLs after 1 s).
+CF_RUN='bash "$0" | { trap "" TERM; lineout ""; }'
 if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ -n "${CHECK_FAIL_SETSID_DELAY:-}" ]; then
-  ( sleep "$CHECK_FAIL_SETSID_DELAY"; DIE_WITH_PARENT_PPID=$CF_PARENT exec python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" ) &
+  ( sleep "$CHECK_FAIL_SETSID_DELAY"; DIE_WITH_PARENT_PPID=$CF_PARENT exec python3 -I "$CF_DIR/die-with-parent.py" -- bash -c "$CF_RUN" "$CF_DIR/check-fail-follow.sh" ) &
 else
-  DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c 'bash "$0" | lineout ""' "$CF_DIR/check-fail-follow.sh" &
+  DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c "$CF_RUN" "$CF_DIR/check-fail-follow.sh" &
 fi
 CF_PID=$!
+CFH_PIDS=(); cf_hosts=" $(hostname -s 2>/dev/null || hostname) "      # the names that need no follower (more): this host first
+while read -r h _ || [ -n "$h" ]; do
+  h=${h%%#*}
+  case "$cf_hosts" in *" $h "*) continue;; esac
+  [ -n "$h" ] || continue
+  [[ $h =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "check-fail-hosts: not a host name: $h" >&2; continue; }
+  cf_hosts="$cf_hosts$h "
+  CHECK_FAIL_HOST=$h DIE_WITH_PARENT_PPID=$CF_PARENT python3 -I "$CF_DIR/die-with-parent.py" -- bash -c "$CF_RUN" "$CF_DIR/check-fail-follow.sh" < /dev/null &
+  CFH_PIDS+=("$!")
+done < <(cat "${SEN_WATCH_CHECK_HOSTS_FILE:-$HOME/.config/dreamteam/check-fail-hosts}" 2>/dev/null)
 # CF_PID is the wrapper (its TERM ends the follower's session); -$CF_PID is kept for a follower that leads its own
 # group. The PID itself is signalled too; then wait (bounded, 2 s) for it to go, so the lock is free when this returns.
 # Everything is TOLD FIRST, then the follower is waited for (Flow 8876a395): waiting on the follower before telling the
@@ -196,11 +269,12 @@ cf_cleanup() {
   [ -z "${PC_PID:-}" ] || { kill -TERM "$PC_PID" 2>/dev/null; PC_PID=; }
   [ -z "${AM_PID:-}" ] || { kill -TERM "$AM_PID" 2>/dev/null; AM_PID=; }
   if [ "$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')" = "$$" ]; then trap '' TERM; kill -TERM -- "-$$" 2>/dev/null; fi
+  local p; for p in "${CFH_PIDS[@]}"; do kill -TERM -- "-$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; done
   [ -n "${CF_PID:-}" ] || return 0
   kill -TERM -- "-$CF_PID" 2>/dev/null; kill -TERM "$CF_PID" 2>/dev/null
-  # then wait (bounded, 2 s) for the follower, so the lock is free when this returns
-  local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$CF_PID" 2>/dev/null); case "$st" in ""|Z*) break;; esac; sleep 0.1; done
-  CF_PID=
+  # then wait (bounded, 2 s) for the followers, so their locks are free when this returns
+  local i st; for i in $(seq 1 20); do st=$(ps -o stat= -p "$(IFS=,; echo "$CF_PID${CFH_PIDS[*]:+,${CFH_PIDS[*]}}")" 2>/dev/null | grep -v '^Z'); [ -n "$st" ] || break; sleep 0.1; done
+  CF_PID=; CFH_PIDS=()
 }
 trap cf_cleanup EXIT
 trap 'exit 143' TERM

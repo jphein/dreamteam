@@ -389,5 +389,50 @@ check "deferrals: a bullet without a Flow id gets a stable id" '[ "$(src deferra
 printf '# Deferrals\nnothing in either shape here\n' > "$TMP/def/roll/DEFERRALS-2026-12-15.md"; run
 check "deferrals: neither a table nor bullets is still an error" '[ "$(src deferrals "s[\"status\"]")" = error ]'
 
+# 22. the mark friction-row.sh --closed writes: '; closed: <reason> <date>' after whatever the cell already said
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open [STILL OPEN verified 2026-12-15]: add the guard; due: 2026-12-27 lane-a; closed: status quo, still open elsewhere 2026-12-25 |' '| 2026-12-15 | b | x | open; closed: duplicate of the newer row 2026-12-25 |' >> "$TMP/def/TF.md"; run
+check "closed mark: a cell beginning 'open' with a --closed mark is closed, its old words and the reason's notwithstanding (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; closed: soon |' '| 2026-12-15 | b | x | open; the gate closed 2026-12-25 |' '| 2026-12-15 | c | x | open; closed: by design 2026-12-01; reopened: ruled back in 2026-12-02 |' >> "$TMP/def/TF.md"; run
+check "closed mark: no date, no mark shape, or a later reopened mark stays open (1 base + 3)" '[ "$(src tooling_friction "s[\"count\"]")" = 4 ]'
+
+# 23. the mark friction-row.sh --shipped writes: '; fixed: <sha or owner/repo@sha> <date>'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open [STILL OPEN verified 2026-12-15]: add it; due: 2026-12-27 lane-a; fixed: abc1234 2026-12-25 |' '| 2026-12-15 | b | x | open; fixed: example-org/example-repo@7b77d58aa 2026-12-25 |' '| 2026-12-15 | c | x | open; fixed: abc1234 2026-12-20; due: 2026-12-27 lane-a |' >> "$TMP/def/TF.md"; run
+check "shipped mark: a cell beginning 'open' with a --shipped mark is closed (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: the parser 2026-12-25 |' '| 2026-12-15 | b | x | open; fixed: abc1234 |' '| 2026-12-15 | c | x | open; not fixed: abc1234 2026-12-25 |' '| 2026-12-15 | d | x | open; fixed: abc1234 2026-12-20; reopened: it came back 2026-12-26 |' >> "$TMP/def/TF.md"; run
+check "shipped mark: no sha, no date, other words or a later reopened mark stays open (1 base + 4)" '[ "$(src tooling_friction "s[\"count\"]")" = 5 ]'
+
+# 24. friction-row.sh counts a fixed mark with text after its date (rows carry "(#310)"); open-work uses the same pattern
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: example-org/example-repo@7b77d58aa 2026-12-25 (#310) |' '| 2026-12-15 | b | x | open; fixed: abc1234 2026-12-25 (#460); due: 2026-12-27 lane-a |' >> "$TMP/def/TF.md"; run
+check "shipped mark: text after the date still closes (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+# 25. Oracle rows on #711 (12-29): a hand-edited cell must not read an open row as closed
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; fixed: abc1234 2026-12-20 did not fix it, still failing |' '| 2026-12-15 | b | x | open; closed: once #712 lands 2099-01-15 |' '| 2026-12-15 | c | x | open; closed: dup 2026-12-25; STILL OPEN verified 2026-12-28: still broken |' '| 2026-12-15 | e | x | open; fixed: abc1234 2099-01-01 |' '| 2026-12-15 | f | x | open; fixed: abc1234 2026-12-20; did not work, still failing |' '| 2026-12-15 | g | x | x; fixed: abc1234 2026-12-20 (12" panel); reopened: regressed 2026-12-28 |' '| 2026-12-15 | h | x | open; closed: dup 2026-12-25; STILL OPEN verified 2026-12-28 (nebula, read-only replay) |' '| 2026-12-15 | i | x | open; fixed: abc1234 2026-12-20; fixed: def5678 2026-12-22 did not fix it on gpu0 |' '| 2026-12-15 | j | x | open; fixed: abc1234 2026-12-20; fails again on katana |' '| 2026-12-15 | k | x | open; fixed: abc1234 2026-12-20; the fix did not hold |' >> "$TMP/def/TF.md"; run
+check "marks: unfinished words after a fixed mark, a future date, a later STILL OPEN, a later part that undoes it, a reopened: after a quote, a bare STILL OPEN line, a later fixed mark that says it failed, fails again, or did not hold stays open (1 base + 10)" '[ "$(src tooling_friction "s[\"count\"]")" = 11 ]'
+reset_fixtures; printf '%s\n' '| 2026-12-15 | a | x | open; closed: dup 2026-12-25; the "x" test passes again |' '| 2026-12-15 | b | x | open: users said "slow"; fixed: abc1234 2026-12-25 |' '| 2026-12-15 | c | x | open; closed: dup 2026-12-25; STILL OPEN verified 2026-12-28; closed: really moot 2026-12-28 |' '| 2026-12-15 | d | x | open [STILL OPEN verified 2026-12-15]: x; fixed: abc1234 2026-12-20; due: 2026-12-27 lane-a |' '| 2026-12-15 | e | x | saw a 12" gap, "a" "b" "c"; fixed: abc1234 2026-12-20 |' '| 2026-12-15 | f | x | open; fixed: abc1234 2026-12-20 (#310: the guard no longer fails) |' '| 2026-12-15 | g | x | open; fixed: abc1234 2026-12-20 (#310, no regression in the suite) |' '| 2026-12-15 | h | x | open; fixed: abc1234 2026-12-20 (#310); reopen with the exact blocked text if it recurs |' >> "$TMP/def/TF.md"; run
+check "marks: a quote that closes before the mark, words after a closed reason, a closed mark after a STILL OPEN line, a STILL OPEN before the mark, quotes before a mark, no longer fails, no regression, and the ledger's reopen-if-it-recurs line still close (the base 1 open only)" '[ "$(src tooling_friction "s[\"count\"]")" = 1 ]'
+MARK_SH=$(sed -n "s/^MARK='\(.*\)'$/\1/p" "$ROOT/scripts/friction-row.sh")
+check "the fixed pattern is friction-row.sh's MARK, character for character" '[ -n "$MARK_SH" ] && grep -qF -- "r\"$MARK_SH\"" "$ROOT/scripts/lib/open_work.py"'
+# 26. the tree walks have their own budget (12-29 08:09: both walks, branches and handoffs, were cut at 360 s, three times the
+# per-call TIMEOUT, inside a unit given 40 min the same morning). Slow stubs stand in for a busy disk: the handoffs find and
+# the unpushed-commits walker each take 8 s while the per-call timeout is 2 s.
+SLOW="$TMP/slow"; mkdir -p "$SLOW"
+cat > "$SLOW/find" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *"HANDOFF*.md"*) sleep 8 ;; esac
+exec $(command -v find) "\$@"
+EOF
+cat > "$SLOW/python3" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *unpushed_commits.py*) sleep 8 ;; esac
+exec $(command -v python3) "\$@"
+EOF
+chmod +x "$SLOW/find" "$SLOW/python3"
+reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 run
+check "walk budget: an 8 s handoffs walk is read when the per-call timeout is 2 s (the walk is not capped at 3 x 2 s)" '[ "$(src handoffs "s[\"status\"]")" = ok ]'
+check "walk budget: an 8 s unpushed-commits walk is read when the per-call timeout is 2 s" '[ "$(src branches "s[\"status\"]")" = ok ]'
+# The check name carries the host off familiar (check_name: open-work-<host>), and lane hosts have digits in their names:
+# pin one here so the line is matched the same way on every host (the merge-result gate on a lane host failed 106/1).
+reset_fixtures; PATH="$SLOW:$PATH" OPEN_WORK_TIMEOUT=2 OPEN_WORK_WALK_TIMEOUT=3 DREAMTEAM_CHECK_HOST=lanehost1 run
+check "walk budget: a walk past OPEN_WORK_WALK_TIMEOUT is still an error, never a zero (handoffs and branches)" '[ "$(src handoffs "s[\"status\"]")" = error ] && [ "$(src branches "s[\"status\"]")" = error ] && echo "$LINE" | grep -q "^CHECK [a-z0-9-]* fail"'
+
 echo "open-work tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

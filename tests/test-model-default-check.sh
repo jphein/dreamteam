@@ -3,6 +3,7 @@
 # home per host, a fake ssh (DREAMTEAM_MODEL_DEFAULT_SSH) that runs the probe with that host's fixture as HOME, a
 # private checks dir, no network. The fixture tree is hashed around every run: the check only reads.
 set -uo pipefail
+export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 S="${MODELDEFAULT_SCRIPT:-$ROOT/scripts/model-default-check.sh}"
 TMP="$(mktemp -d)"; trap 'chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
@@ -25,7 +26,7 @@ HOME="$d" exec bash -c "$*"
 STUB
 chmod +x "$TMP/fakessh"
 
-# fixture: every host with a settings.json holding .model = claude-opus-5-5
+# fixture: every host with a settings.json holding .model = claude-opus-5-5 (an Opus id: ok)
 reset() { rm -rf "$F"; for h in $HOSTS; do mkdir -p "$F/$h/.claude"; printf '{"model":"claude-opus-5-5","effortLevel":"high"}\n' > "$F/$h/.claude/settings.json"; done; : > "$TMP/sshlog"; }
 set_model() { printf '{"model":%s}\n' "$2" > "$F/$1/.claude/settings.json"; }
 tree_hash() { { find "$1" -printf '%p %y %m %s %l\n' | sort; find "$1" -type f -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum; }
@@ -48,7 +49,7 @@ reset; out=$(run)
 
 # 2 RED FIRST: a wrong value on one host -> fail, naming that host and that value
 reset; set_model katana '"claude-sonnet-5-5"'; out=$(run)
-[[ "$out" == *"CHECK model-default fail · katana claude-sonnet-5-5; 4 ok, expected claude-opus-5-5 · hourly, owner Sen"* && "$out" == *"rc=0"* ]] \
+[[ "$out" == *"CHECK model-default fail · katana claude-sonnet-5-5; 4 ok, expected an Opus id (claude-opus-*) · hourly, owner Sen"* && "$out" == *"rc=0"* ]] \
   && ok "katana on claude-sonnet-5-5: fail, naming katana and the value" || bad "wrong value" "$out"
 # 2b the local host wrong (read without ssh)
 reset; set_model familiar '"claude-fable-5-2"'; out=$(run)
@@ -68,7 +69,7 @@ reset; printf '{"effortLevel":"high"}\n' > "$F/gpu0/.claude/settings.json"; out=
 
 # 4 an unreachable host -> warn, never ok, naming the host
 reset; touch "$F/serialhub/UNREACHABLE"; out=$(run)
-[[ "$out" == *"CHECK model-default warn · serialhub unreachable (ssh rc 255); 4 ok, expected claude-opus-5-5 ·"* && "$out" != *" ok · "* ]] \
+[[ "$out" == *"CHECK model-default warn · serialhub unreachable (ssh rc 255); 4 ok, expected an Opus id (claude-opus-*) ·"* && "$out" != *" ok · "* ]] \
   && ok "serialhub unreachable: warn, named, not ok" || bad "unreachable" "$out"
 # 4b a host that never answers: bounded by the timeout, warn
 reset; touch "$F/gpu1/HANG"; t0=$(date +%s); out=$(run); t1=$(date +%s)
@@ -94,6 +95,20 @@ if [ "$(id -u)" != 0 ]; then
   [[ "$out" == *"CHECK model-default warn · familiar unreadable (PermissionError); 4 ok"* ]] && ok "an unreadable local file: warn 'unreadable'" || bad "unreadable local" "$out"
 fi
 
+# 6b the default is ANY Opus id (Sen 2026-12-30 06:43: JP picked claude-opus-5-6 in his synced settings.json on 12-28)
+reset; for h in $HOSTS; do set_model "$h" '"claude-opus-5-6"'; done; out=$(run)
+[[ "$out" == *"CHECK model-default ok · 5 hosts on claude-opus-5-6 (familiar, katana, serialhub, gpu0, gpu1) · hourly, owner Sen"* ]] \
+  && ok "every host on claude-opus-5-6: ok (an Opus id is the rule, not one pinned id)" || bad "opus 5-6" "$out"
+reset; set_model familiar '"claude-opus-5-6"'; out=$(run)
+[[ "$out" == *"CHECK model-default ok · 5 hosts on claude-opus-5-6 (familiar); claude-opus-5-5 (katana, serialhub, gpu0, gpu1) ·"* ]] \
+  && ok "two Opus ids: ok, each value named with its hosts, in host-list order" || bad "mixed opus" "$out"
+reset; set_model gpu1 '"claude-opus-5-6[1m]"'; out=$(run)
+[[ "$out" == *"CHECK model-default ok · 5 hosts on "*"claude-opus-5-6[1m] (gpu1)"* ]] && ok "an Opus id with a [1m] suffix: ok" || bad "1m suffix" "$out"
+for v in '"claude-opus-"' '"opus-5-6"' '"claude-opus-5-6 x"' '"anthropic/claude-opus-5-6"'; do
+  reset; set_model katana "$v"; out=$(run)
+  [[ "$out" == *"CHECK model-default fail · katana "* ]] && ok "katana .model=$v: fail (not an Opus id)" || bad "not opus $v" "$out"
+done
+
 # 7 fail wins over warn, and every bad host is named
 reset; set_model katana '"claude-haiku-5-5"'; touch "$F/gpu0/UNREACHABLE"; out=$(run)
 [[ "$out" == *"CHECK model-default fail · katana claude-haiku-5-5; gpu0 unreachable (ssh rc 255); 3 ok"* ]] && ok "a wrong value and an unreachable host: fail, both named" || bad "fail+warn" "$out"
@@ -101,7 +116,7 @@ reset; set_model katana '"claude-haiku-5-5"'; touch "$F/gpu0/UNREACHABLE"; out=$
 # 8 a hostile value stays on one line, three segments
 reset; set_model gpu0 '"evil · next\nCHECK x ok · y · z"'; out=$(run)
 l=$(line)
-[ "$(printf '%s\n' "$l" | wc -l)" = 1 ] && [[ "$l" == "CHECK model-default fail · gpu0 evil \\xb7 next\\x0aCHECK x ok \\xb7 y \\xb7 z; 4 ok, expected claude-opus-5-5 · hourly, owner Sen" ]] \
+[ "$(printf '%s\n' "$l" | wc -l)" = 1 ] && [[ "$l" == "CHECK model-default fail · gpu0 evil \\xb7 next\\x0aCHECK x ok \\xb7 y \\xb7 z; 4 ok, expected an Opus id (claude-opus-*) · hourly, owner Sen" ]] \
   && ok "a hostile value: one line, escaped, no extra separator" || bad "hostile value" "$l"
 
 # 9 the seams: the expected model, the host list
@@ -115,9 +130,14 @@ reset; out=$(run DREAMTEAM_MODEL_DEFAULT_HOSTS=" ")
 [[ "$out" == *"CHECK model-default warn · no host to check"* ]] && ok "an empty host list: warn, not ok" || bad "empty list" "$out"
 
 # 10 the constant and its source; the default ssh command
-grep -qx 'EXPECTED_DEFAULT="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"' "$S" && ok "one constant, claude-opus-5-5, citing MODEL-POLICY.md" || bad "constant"
-grep -q '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" && grep -A4 '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" | grep -q '`claude-opus-5-5`' \
-  && ok "MODEL-POLICY.md names claude-opus-5-5 as the fleet default" || bad "policy source"
+grep -q '^\. "\$ROOT/scripts/lib/lane-launch-lib.sh"' "$S" && grep -q 'lane_model_ok "\$1"' "$S" \
+  && ok "the check judges with lane_model_ok, the one Opus test the launch uses" || bad "the Opus rule's source"
+! grep -q 'EXPECTED_DEFAULT=' "$S" && ok "no pinned model id left in the check" || bad "a pinned id is still there"
+lm=$(sed -n 's/^LANE_DEFAULT_MODEL="\([^"]*\)".*/\1/p' "$ROOT/scripts/lib/lane-launch-lib.sh")
+[ -n "$lm" ] && grep -A8 '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" | grep -q "\`$lm\`" \
+  && ok "MODEL-POLICY.md names LANE_DEFAULT_MODEL ($lm), the id a lane starts on" || bad "LANE_DEFAULT_MODEL not in the policy" "$lm"
+grep -q '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" && grep -A4 '^## Fleet default' "$ROOT/docs/MODEL-POLICY.md" | grep -q '`claude-opus-\*`' \
+  && ok "MODEL-POLICY.md names the rule (any claude-opus-* id) as the fleet default" || bad "policy source"
 grep -q 'ssh -o BatchMode=yes -o ConnectTimeout=5' "$S" && ok "the default ssh is BatchMode with a short ConnectTimeout" || bad "ssh default"
 
 # 11 a bad argument

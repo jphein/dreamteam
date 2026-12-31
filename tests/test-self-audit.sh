@@ -147,6 +147,15 @@ unreadable noname 'echo "FAILED: 1/40 suites — "; exit 1'
 unreadable punctname 'echo "FAILED: 1/40 suites — ;;;"; exit 1'
 unreadable namecount 'echo "FAILED: 2/40 suites — test-a.sh"; exit 1'
 unreadable hugecount 'echo "FAILED: 1/9999999999999999999999 suites — test-x.sh"; exit 1'
+# a shard of the gate is never the suite result (Oracle r1 on dreamteam#802): its own last line is fail, named as a shard,
+# never "suites n/n"; and a caller's RUN_SHARD never reaches the audit's run.sh (the stub below plays the old run.sh, which
+# ended a shard with the full gate's line)
+R=$(mkroot shardline 'echo "SHARD a-g PASS (21/21 of 157 suites)"; exit 0'); audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit fail · suites: shard a-g only (21/21 of 157), not the full gate, "* ]] \
+  && ok "a shard's line: fail, named as shard a-g only, not the full gate" || bad "shard line: '$L'"
+R=$(mkroot shardenv 'if [ -n "${RUN_SHARD+x}" ]; then echo "ALL SUITES PASS (1/1)"; else echo "ALL SUITES PASS (40/40)"; fi; exit 0')
+RUN_SHARD=q audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "* ]] && ok "a caller's RUN_SHARD never reaches the audit's run.sh (suites 40/40)" || bad "RUN_SHARD passed through: '$L'"
 # leading zeros are decimal, never a shell octal abort: published, exit 0
 R=$(mkroot octal 'echo "FAILED: 1/09 suites — test-x.sh"; exit 1'); audit "$R"; L=$(line "$R")
 [ "$(cat "$R/rc")" = 0 ] && [[ "$L" == "CHECK dreamteam-audit fail · suites 8/9, failing test-x.sh, "* ]] \
@@ -229,6 +238,75 @@ XD="$TMP/decoy-xdg"; mkdir -p "$XD"; echo KEEP > "$XD/sentinel"
 printf '%s\n' '#!/usr/bin/env bash' 'for v in XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME; do d="${!v}"; [ "${d#"$HOME"/}" != "$d" ] || { echo "FAIL: $v=$d"; exit 1; }; done; echo "PASS: xdg private"' > "$H2/tests/test-probe.sh"
 XDG_CONFIG_HOME="$XD" XDG_STATE_HOME="$XD" XDG_DATA_HOME="$XD" XDG_CACHE_HOME="$XD" bash "$H2/tests/run.sh" > "$H2/out5" 2>&1 \
   && [ "$(cat "$XD/sentinel")" = KEEP ] && ok "run.sh: inherited XDG dirs are replaced by private ones (decoy untouched)" || bad "run.sh XDG: $(grep -m1 FAIL "$H2/out5")"
+
+# 9. the fleet host's overlay, config.familiar.json beside the plugin root, is a HOST fact the audit reports (Sen 12-27
+# 04:2x). It was a test-gates.sh case that read the overlay of the host it ran on, which a hermetic suite must not do;
+# on 12-27 it failed the suite because the lead had raised .memory.maxPerSession to 4 on 12-24. The audit checks the
+# accepted floors (memory 3000/2048/800/2048, lane 6800/4096, overnight 5500/4096; extra .overnight keys allowed, no
+# balloonReserveMB), and .memory.maxPerSession absent or a whole number 1 to 4. A bad overlay fails the audit and names
+# the key; no overlay is said and changes nothing.
+OV_MEM='"minAvailableMB":3000,"minSwapFreeMB":2048,"perAgentMB":800,"hostReserveMB":2048'
+OV_REST='"lane":{"minAvailableMB":6800,"minSwapFreeMB":4096},"overnight":{"min_available_mb":5500,"min_swap_free_mb":4096,"prune_keep_days":14}'
+ovl() {  # ovl <name> <overlay text or "-" for none> → runs the audit on green suites, sets L
+  local r; r=$(mkroot "$1" "$GREEN"); [ "$2" = - ] || printf '%s\n' "$2" > "$r/config.familiar.json"; audit "$r"; L=$(line "$r")
+}
+ovl ov-none -
+[[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "*", familiar overlay absent (run "* ]] && ok "overlay: none is said, and the line stays ok" || bad "overlay none: '$L'"
+for c in 1 4; do
+  ovl "ov-cap$c" "{\"memory\":{$OV_MEM,\"maxPerSession\":$c},$OV_REST}"
+  [[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit ok · suites 40/40, "*", familiar overlay ok (maxPerSession $c) (run "* ]] && ok "overlay: the accepted floors with maxPerSession $c are ok, the cap named" || bad "overlay cap $c: '$L'"
+done
+ovl ov-nocap "{\"memory\":{$OV_MEM},$OV_REST}"
+[[ "$L" == "CHECK dreamteam-audit ok · "*"familiar overlay ok (maxPerSession absent) (run "* ]] && ok "overlay: maxPerSession absent is ok" || bad "overlay no cap: '$L'"
+ovbad() {  # ovbad <name> <overlay text> <reason text the fact must hold> <what>
+  ovl "$1" "$2"
+  [[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit fail · suites 40/40, "*"familiar overlay off ($3"* ]] && [[ "$L" == *" · fix config.familiar.json ($3"*", owner Sen" ]] \
+    && ok "overlay: $4 fails the audit and names it" || bad "overlay $4: '$L'"
+}
+ovbad ov-cap5 "{\"memory\":{$OV_MEM,\"maxPerSession\":5},$OV_REST}" "memory.maxPerSession is 5, want 1 to 4" "maxPerSession 5"
+ovbad ov-cap0 "{\"memory\":{$OV_MEM,\"maxPerSession\":0},$OV_REST}" "memory.maxPerSession is 0, want 1 to 4" "maxPerSession 0"
+ovbad ov-capnull "{\"memory\":{$OV_MEM,\"maxPerSession\":null},$OV_REST}" "memory.maxPerSession is null, want 1 to 4" "maxPerSession null"
+ovbad ov-capstr "{\"memory\":{$OV_MEM,\"maxPerSession\":\"4\"},$OV_REST}" 'memory.maxPerSession is "4", want 1 to 4' "maxPerSession as a string"
+ovbad ov-capfrac "{\"memory\":{$OV_MEM,\"maxPerSession\":2.5},$OV_REST}" "memory.maxPerSession is 2.5, want 1 to 4" "a fractional maxPerSession"
+ovbad ov-lowmem "{\"memory\":{\"minAvailableMB\":2500,\"minSwapFreeMB\":2048,\"perAgentMB\":800,\"hostReserveMB\":2048},$OV_REST}" "memory.minAvailableMB is 2500, want 3000" "a lowered memory floor"
+ovbad ov-balloon "{\"memory\":{$OV_MEM,\"balloonReserveMB\":1000},$OV_REST}" 'memory."balloonReserveMB" is not an accepted key' "a balloonReserveMB"
+ovbad ov-lownight "{\"memory\":{$OV_MEM},\"lane\":{\"minAvailableMB\":6800,\"minSwapFreeMB\":4096},\"overnight\":{\"min_available_mb\":5400,\"min_swap_free_mb\":4096}}" "overnight.min_available_mb is 5400, want 5500" "a lowered overnight floor"
+ovbad ov-nonight "{\"memory\":{$OV_MEM},\"lane\":{\"minAvailableMB\":6800,\"minSwapFreeMB\":4096}}" "overnight is null, want an object" "a missing .overnight"
+ovbad ov-lane "{\"memory\":{$OV_MEM},\"lane\":{\"minAvailableMB\":6000,\"minSwapFreeMB\":4096},\"overnight\":{\"min_available_mb\":5500,\"min_swap_free_mb\":4096}}" "lane.minAvailableMB is 6000, want 6800" "a lowered lane floor"
+ovbad ov-junk 'not json {' "not one JSON object" "an overlay that is not JSON"
+ovbad ov-two "{\"memory\":{$OV_MEM},$OV_REST} {}" "not one JSON object" "an overlay holding two JSON values"
+ovbad ov-dot "{\"memory\":{$OV_MEM,\"a · b\":1},$OV_REST}" 'memory."a . b" is not an accepted key' "a key holding the segment separator (kept out of the line)"
+ovl ov-many "{\"memory\":{\"minAvailableMB\":1,\"minSwapFreeMB\":1,\"perAgentMB\":1,\"hostReserveMB\":1},$OV_REST}"
+[[ "$L" == *"familiar overlay off (memory.minAvailableMB is 1, want 3000, and 3 more)"* ]] && ok "overlay: several problems: the first named, the rest counted" || bad "overlay many: '$L'"
+# a red suite run AND a bad overlay: still fail, both named in the next step
+R=$(mkroot ov-redboth 'echo "━━━ test-a.sh"; echo "FAIL: x"; echo "═══"; echo "FAILED: 1/40 suites — test-a.sh"; exit 1')
+printf '%s\n' "{\"memory\":{$OV_MEM,\"maxPerSession\":9},$OV_REST}" > "$R/config.familiar.json"; audit "$R"; L=$(line "$R")
+[[ "$L" == "CHECK dreamteam-audit fail · suites 39/40, failing test-a.sh, "*"familiar overlay off (memory.maxPerSession is 9"*" · fix test-a.sh and config.familiar.json (memory.maxPerSession is 9, want 1 to 4), owner Sen" ]] \
+  && ok "overlay: a red suite and a bad overlay: fail, both in the next step" || bad "overlay + red: '$L'"
+# the overlay check never writes the overlay
+R=$(mkroot ov-ro "$GREEN"); printf '%s\n' "{\"memory\":{$OV_MEM,\"maxPerSession\":4},$OV_REST}" > "$R/config.familiar.json"; S0=$(sha256sum < "$R/config.familiar.json"); audit "$R"
+[ "$(sha256sum < "$R/config.familiar.json")" = "$S0" ] && ok "overlay: the audit leaves the overlay as it found it" || bad "overlay changed"
+# Oracle row on #788 (12-29): an overlay the audit cannot read, or that is not a regular file (a directory, a named pipe
+# that would block jq), is "unreadable", not "not one JSON object", and never hangs the audit
+ovsp() {  # ovsp <name> <make: a command run with $1 = the overlay path> <what>
+  local r; r=$(mkroot "$1" "$GREEN"); "$2" "$r/config.familiar.json"
+  HOME="$r/home" PATH="$TMP/bin:$PATH" CLAUDE_PLUGIN_ROOT="$r" DREAMTEAM_STATE="$r/state" DREAMTEAM_CHECKS_DIR="$r/checks" \
+    DREAMTEAM_CHECK_NAME=dreamteam-audit timeout -k 2 20 bash "$r/scripts/self-audit.sh" > "$r/out" 2>&1; echo $? > "$r/rc"; L=$(line "$r")
+  [[ "$L" =~ $SHAPE ]] && [[ "$L" == "CHECK dreamteam-audit fail · "*"familiar overlay off (unreadable"* ]] \
+    && ok "overlay: $3 is unreadable, fails the audit, no hang (rc $(cat "$r/rc"))" || bad "overlay $3: rc $(cat "$r/rc") '$L'"
+}
+mk_dir() { mkdir -p "$1"; }
+mk_fifo() { mkfifo "$1"; }
+mk_noread() { printf '{}\n' > "$1"; chmod 000 "$1"; }
+ovsp ov-dir mk_dir "a directory"
+ovsp ov-fifo mk_fifo "a named pipe"
+mk_dangle() { ln -s "$1.gone" "$1"; }
+ovsp ov-dangle mk_dangle "a link to nothing"
+if [ "$(id -u)" != 0 ]; then ovsp ov-noread mk_noread "a file with no read permission"
+else echo "  SKIP: overlay with no read permission (root reads it anyway)"; fi
+# the hermetic half: test-gates.sh no longer reads the plugin root's overlay
+# (its own fixtures under a temp root may still be called config.familiar.json: only the plugin root's is the host's)
+grep -qE '\$\{?ROOT\}?/config\.familiar\.json' "$ROOT/tests/test-gates.sh" && bad "test-gates.sh still reads \$ROOT/config.familiar.json (a suite reading the host it runs on)" || ok "test-gates.sh does not read the host overlay"
 
 echo "─────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

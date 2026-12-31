@@ -14,13 +14,16 @@ copy() {
 }
 # the UNMUTATED copy must be green first: a copy that is red for another reason makes every "red" below say nothing
 copy; timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1 || { echo "perturb-friction-row: the unmutated copy is not green: no mutant can be judged"; exit 2; }
-m() {  # m <name> <old literal> <new literal>
+m() {  # m <name> <old literal> <new literal> [<old> <new>]...: more pairs for a rule that several checks hold (all go at once)
   copy
-  OLD="$2" NEW="$3" python3 -I - "$T/t/scripts/friction-row.sh" <<'EOF'
-import os, sys
-p = sys.argv[1]; t = open(p, encoding="utf-8").read(); old = os.environ["OLD"]
-if t.count(old) != 1: sys.exit(3)
-open(p, "w", encoding="utf-8").write(t.replace(old, os.environ["NEW"]))
+  python3 -I - "$T/t/scripts/friction-row.sh" "${@:2}" <<'EOF'
+import sys
+p, pairs = sys.argv[1], sys.argv[2:]; t = open(p, encoding="utf-8").read()
+if not pairs or len(pairs) % 2: sys.exit(3)
+for old, new in zip(pairs[::2], pairs[1::2]):
+    if t.count(old) != 1: sys.exit(3)
+    t = t.replace(old, new)
+open(p, "w", encoding="utf-8").write(t)
 EOF
   if [ $? -ne 0 ]; then echo "$1: NOT APPLIED"; na=$((na+1)); return; fi
   if timeout 120 bash "$T/t/tests/test-friction-row.sh" >/dev/null 2>&1; then echo "$1: STILL GREEN"; notred=$((notred+1)); else echo "$1: red"; red=$((red+1)); fi
@@ -59,7 +62,10 @@ m "the write error shows gh's text" 'die 3 "the write was refused ($(http_status
 # --shipped and --count (Sen 2026-12-17)
 m "shipped: any key count is fine"  '[ "$nh" -eq 1 ] || die 22 "the key matches' '[ "$nh" -ge 1 ] || die 22 "the key matches'
 m "shipped: no row is fine"         '[ "$nh" -ge 1 ] || die 22 "no dated row' 'true || die 22 "no dated row'
-m "shipped: the header is a row"    "grep -nE '^\\| [0-9]{4}-.* \\|\$' \"\$W/cur\" | grep -F" "grep -nE '^\\| .* \\|\$' \"\$W/cur\" | grep -F"
+# three checks keep a mark off the header: this search takes dated lines only, the header is never in the parser's table
+# lines, and the marked row must be a ledger row. Each alone is enough, so all three go
+m "shipped: the header is a row"    "grep -nE '^\\| [0-9]{4}-.* \\|\$' \"\$W/cur\" | grep -F" "grep -nE '^\\| .* \\|\$' \"\$W/cur\" | grep -F" \
+  'if (n in C) print }' 'print }' '[ -z "$why" ] || die 22 "the marked row' 'true || die 22 "the marked row'
 m "shipped: a commit of N rows"     '[ "$na" -eq 1 ] || die 22 "commit' '[ "$na" -ge 1 ] || die 22 "commit'
 m "shipped: a row edited since"     '[ -s "$W/hits.all" ] || die 22 "the row commit' 'true || die 22 "the row commit'
 m "shipped: commit read fails open" '|| die 3 "could not read commit' '|| true "could not read commit'
@@ -80,7 +86,7 @@ m "count: since without count"      '[ -z "$SINCE" ] || [ "$MODE" = count ] || u
 m "dated: a second due mark, not replaced" 'if (i > 1 && s ~ /^due:' 'if (0 && s ~ /^due:'
 m "dated: any date shape"           '&& [ "$(TZ=UTC date -d "$DDATE" +%Y-%m-%d 2>/dev/null)" = "$DDATE" ]' '&& true'
 m "dated: any owner"                '[[ "$DOWNER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,39}$ ]]' 'true'
-m "dated: the same mark twice"      '&& die 4 "already due' '&& true "already due'
+m "dated: the same mark twice"      'case "$old" in *"; $MTEXT; "*|*"; $MTEXT |"*) die 4' 'case "$old" in *"; NEVER; "*|*"; NEVER |"*) die 4'
 m "dated: a closed row dated"       '&& die 22 "that row is closed' '&& true "that row is closed'
 m "closed: closed twice"            '&& die 4 "already closed' '&& true "already closed'
 m "closed: a ; in the reason"       "*';'*) die 22 \"the reason holds a ';'" "*';'*) : \"the reason holds a ';'"   # not the --cmd-lost one
@@ -89,7 +95,18 @@ m "closed: the mark skips the public check" 'then printf '"'"'%s\n'"'"' "$MTEXT"
 m "closed: an empty reason"         '[ -n "$CREASON" ] || die 22' 'true || die 22'
 m "closed: no date in the mark"     'MTEXT="closed: $CREASON $SDATE"' 'MTEXT="closed: $CREASON"'
 m "count: dated not counted"        'grep -qE "$DUE" && dated=' 'false && dated='
-m "count: any 'due' text is a mark" "DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*(; | \\|\$)'" "DUE='due'"
+m "count: any 'due' text is a mark" "DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*( \\([^;|()]+\\))?(; | \\|\$)'" "DUE='due'"
+# --dated --reason (2026-12-25)
+m "reason: not written"             'MTEXT="$MTEXT ($DREASON)"' ':'
+m "reason: not trimmed"             'DREASON="${DREASON#"${DREASON%%[![:space:]]*}"}"; DREASON="${DREASON%"${DREASON##*[![:space:]]}"}"' ':'
+m "reason: a paren taken"           "*'('*|*')'*) die 22 \"the --reason holds" "*'@@'*) die 22 \"the --reason holds"
+m "reason: a ; taken"               "*';'*) die 22 \"the --reason holds a ';'" "*';'*) : \"the --reason holds a ';'"
+m "reason: no length cap"           '[ "${#DREASON}" -le 200 ]' '[ "${#DREASON}" -le 2000 ]'
+m "reason: without --dated"         '[ "$DRSET" -eq 0 ] || [ "$MODE" = dated ] ||' 'true ||'
+m "reason: count misses the mark"   "[A-Za-z][A-Za-z0-9._-]*( \\([^;|()]+\\))?(; | \\|\$)'" "[A-Za-z][A-Za-z0-9._-]*(; | \\|\$)'"
+m "reason: the owner unread"        '[A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(;|$)/) {' '[A-Za-z][A-Za-z0-9._-]*(;|$)/) {'
+m "reason: a reasoned mark kept on a re-date" '[A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?$/) { if (put) continue' '[A-Za-z][A-Za-z0-9._-]*$/) { if (put) continue'
+m "reason: not scanned"             'scrub_check "$W/reason" "the --reason"' ':'
 m "count: closed not counted"       'grep -qE "$CLOSED" && closed=' 'false && closed='
 m "count: the new fields first"     'echo "shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows dated=$dated closed=$closed"' 'echo "dated=$dated closed=$closed shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows"'
 m "by commit: a marked row is lost" '$0 == a || index($0, p) == 1' '$0 == a'
@@ -175,7 +192,9 @@ m "r4: a fence does not end the table"   '    else if (LP_ST == 2) LP_ST = 3
     return "fence" }' '    return "fence" }'
 m "r4: a mark finds a line outside the ledger" 'if (n in C) print }' 'print }'
 m "r4: the marked row not checked"       '[ -z "$why" ] || die 22 "the marked row' 'true || die 22 "the marked row'
-m "r4: control characters written"       'if LC_ALL=C grep -q '"'"'[[:cntrl:]]'"'"' "$1"; then die' 'if false; then die'
+# no_ctl and the row check (lp_rowcheck, "r5: control bytes pass the row check") read the same lines: both go
+m "r4: control characters written"       'if LC_ALL=C grep -q '"'"'[[:cntrl:]]'"'"' "$1"; then die' 'if false; then die' \
+  'if (has_ctl(t)) return "a control character in the row' 'if (0) return "a control character in the row'
 m "r4: row file rows not normalised"     'awk '"'"'{ sub(/[ \t]+$/, ""); print }'"'"' > "$W/rows"' 'awk '"'"'{ print }'"'"' > "$W/rows"'
 m "r4: the incident key not on cells"    'FNR == NR { kk = key($0);' 'FNR == NR { kk = $0;'
 m "r4: a misfit row not an incident"     'if ((k == "row" || k == "bad") && ucells(t) >= 3' 'if (k == "row" && ucells(t) >= 3'

@@ -5,20 +5,21 @@
 # The lead's own session had a record and a watchdog; the lanes had neither, and the mail bridge went on showing
 # them "present" (a mailbox is a file, not a session), so mail to them sat unread for two hours.
 #
-#   lane-registry.sh record <name> [--cwd DIR] [--sid UUID] [--pane S:W.P] [--model M] [--parked yes|no]
+#   lane-registry.sh record <name> [--cwd DIR] [--sid UUID] [--pane S:W.P] [--model M] [--parked yes|no] [--session S]
 #                                    register a lane or change its record (lane-launch.sh; by hand). A field that
-#                                    is not named keeps its value; --sid "", --pane "" and --model "" clear theirs
+#                                    is not named keeps its value; --sid "", --pane "", --model "" and --session "" clear theirs
 #   lane-registry.sh record --hook   SessionStart hook: refresh the record of the lane THIS session runs as (its
 #                                    session id, pane, model, and the directory that session's TRANSCRIPT is keyed
 #                                    on; when that cannot be read nothing is written and one line goes to
 #                                    ~/.claude/state/dreamteam/lane-registry.log)
 #   lane-registry.sh list [--all]    this host's records, one tab-separated line each (name, parked, sid, cwd, model)
 #   lane-registry.sh get <name>      one record as it is stored
+#   lane-registry.sh session <name>  the tmux session that lane runs in: its record's session=, else its name
 #   lane-registry.sh parked <name>   exit 0 when that lane is parked (its record, or the parked-lanes file), record or not
 #   lane-registry.sh forget <name>   remove a record (and its settings sidecar <name>.settings, lane-launch-lib.sh)
-#   lane-registry.sh alive <name>    exit 0 only when that lane's tmux session exists AND a Claude process runs in
-#                                    one of its panes; 1 otherwise. THE instrument for "is this lane there": a
-#                                    mailbox, a socket or a session name alone never answers it
+#   lane-registry.sh alive <name>    exit 0 only when an interactive Claude in some pane of this tmux server runs the session the
+#                                    record names (sid=, by that Claude's own sessions file), or its tmux session exists AND a Claude process runs in one of its panes; 1 otherwise. THE instrument for "is this lane there": a
+#                                    mailbox, a socket, a pane position or a session name alone never answers it
 #   lane-registry.sh trust           exit 0 only when the registry dir and every directory above it can be believed
 #   lane-registry.sh check           CHECK lane-liveness[-<host>]: every registered, unparked lane of this host is
 #                                    alive, else fail naming the ones that are not (docs/CHECKS.md)
@@ -26,7 +27,10 @@
 #                                    lane-<name>.scope; a count only, it never changes the status)
 #
 # A record is $DIR/<name>.lane (0600, written whole to a temp file and renamed), KEY=VALUE lines that nobody sources:
-#   name=    the lane's name = its tmux session name
+#   name=    the lane's name; its tmux session name unless session= says another
+#   session= (only when it differs from the name; Flow deeae0d0) the tmux session the lane runs in, e.g. lane squire in
+#            session ember. On one host a session belongs to ONE lane: no two records' sessions (session=, else the
+#            name) are equal, so the SessionStart hook in that session knows whose record it refreshes
 #   host=    the host it runs on (a record synced or copied from another host is never acted on here)
 #   pane=    the tmux pane it was last seen in (session:window.pane)
 #   cwd=     the directory its Claude Code runs in
@@ -46,13 +50,15 @@
 # name that is not the file's, the lead's name, a file that is not this user's or that others can write) is REFUSED
 # by every reader, named on stderr, and never acted on.
 #
-# The registry dir is trusted or nothing is read (scripts/lib/trusted_path.py, every verb but `alive`, and the
-# relaunch through the verb `trust`): the dir and EVERY directory above it must be a real directory (a symlink
+# The registry dir is trusted or nothing is read (scripts/lib/trusted_path.py, every verb, and the relaunch through
+# the verb `trust`; `alive` with a dir it cannot believe reads no record and answers by the session name alone):
+# the dir and EVERY directory above it must be a real directory (a symlink
 # anywhere refuses), this user's or root's, and writable by nobody else (sticky and the user's private group are
 # the two stated exceptions there). Whoever could rename one component could hand us another registry.
 #
 # What `alive` is NOT: an authorization. It is an instrument for "is a Claude process there": a process can give
-# itself the name `claude`, and a process fact says nothing about which session it is or whether it answers.
+# itself the name `claude`, and write any sessions file of this user's (the session id alive matches comes from one),
+# and a process fact says nothing about whether it answers.
 # Nothing may be allowed because `alive` said yes. What the relaunch may resume is decided by the record's
 # directory (lane-relaunch.sh: the session's transcript must live under THAT directory's project dir), never by
 # this verb. The registry is a convenience for ONE user id, never an authorization boundary: every process of this
@@ -66,7 +72,9 @@ PARKED_FILE="${DREAMTEAM_PARKED_LANES:-$HOME/.claude/scripts/parked-lanes.txt}"
 LEAD="${DREAMTEAM_LEAD_SESSION:-spire}"
 HOST="${DREAMTEAM_CHECK_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)}"; HOST=$(printf '%s' "$HOST" | tr 'A-Z' 'a-z')
 TRUST="$ROOT/scripts/lib/trusted_path.py"; MYUID=$(id -u)
+LR_TRUSTED=0                     # set to 1 below only when trust_dir passed in THIS run (never taken from the environment)
 PROJECTS="${DREAMTEAM_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
+SESSIONS="${DREAMTEAM_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"
 HOOKLOG="${DREAMTEAM_LANE_REGISTRY_LOG:-$HOME/.claude/state/dreamteam/lane-registry.log}"
 tm() { tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} "$@"; }
 
@@ -78,7 +86,7 @@ RX_SID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 RX_MODEL='^[A-Za-z0-9][][A-Za-z0-9_.:-]{0,62}$'
 RX_TIME='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:?[0-9]{2}$'
 
-usage() { sed -n '8,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
+usage() { sed -n '8,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
 fail() { echo "lane-registry: $1" >&2; exit "${2:-1}"; }
 case "$HOST" in *[!a-z0-9.-]*|"") fail "the host name '$HOST' is not plain" 22 ;; esac
 
@@ -146,7 +154,7 @@ hooklog() { printf '%s hook %s: %s\n' "$(date +%Y-%m-%dT%H:%M:%S%:z)" "$1" "$2" 
 # record in the exact form. Nothing is sourced or evaluated: each line is matched, key by key.
 read_record() {
   local f="$DIR/$1.lane" line k v n=0 seen=" "
-  R_name=""; R_host=""; R_pane=""; R_cwd=""; R_sid=""; R_model=""; R_parked=""; R_updated=""
+  R_name=""; R_host=""; R_pane=""; R_cwd=""; R_sid=""; R_model=""; R_parked=""; R_updated=""; R_session=""
   [ ! -L "$f" ] && [ -f "$f" ] && [ -r "$f" ] || { echo "lane-registry: $f is not a plain readable file: refused" >&2; return 1; }
   line=$(stat -c '%u %a' -- "$f" 2>/dev/null) && [ "${line%% *}" = "$MYUID" ] && [[ "${line##* }" =~ ^[0-7]+$ ]] && (( (8#${line##* } & 8#022) == 0 )) || {
     echo "lane-registry: $f is not this user's file, or others can write it: refused" >&2; return 1; }
@@ -165,6 +173,7 @@ read_record() {
       model)   [ -z "$v" ] || [[ "$v" =~ $RX_MODEL ]] || { echo "lane-registry: $f: bad model: refused" >&2; return 1; }; R_model=$v ;;
       parked)  [ "$v" = yes ] || [ "$v" = no ] || { echo "lane-registry: $f: parked is not yes or no: refused" >&2; return 1; }; R_parked=$v ;;
       updated) [[ "$v" =~ $RX_TIME ]] || { echo "lane-registry: $f: bad updated: refused" >&2; return 1; }; R_updated=$v ;;
+      session) [[ "$v" =~ $RX_NAME ]] && [ "$v" != "$LEAD" ] && [ "$v" != spire ] || { echo "lane-registry: $f: bad session: refused" >&2; return 1; }; R_session=$v ;;
       *)       echo "lane-registry: $f: unknown key '$k': refused" >&2; return 1 ;;
     esac
   done < "$f"
@@ -176,8 +185,10 @@ write_record() {   # from the R_ variables; atomic, 0600
   local tmp
   umask 077; trust_dir --create || return 1
   tmp=$(mktemp "$DIR/.lane.XXXXXX" 2>/dev/null) || { echo "lane-registry: no temp file in $DIR" >&2; return 1; }
-  printf 'name=%s\nhost=%s\npane=%s\ncwd=%s\nsid=%s\nmodel=%s\nparked=%s\nupdated=%s\n' \
-    "$R_name" "$R_host" "$R_pane" "$R_cwd" "$R_sid" "$R_model" "$R_parked" "$(date +%Y-%m-%dT%H:%M:%S%:z)" > "$tmp" \
+  { printf 'name=%s\nhost=%s\npane=%s\ncwd=%s\nsid=%s\nmodel=%s\nparked=%s\nupdated=%s\n' \
+      "$R_name" "$R_host" "$R_pane" "$R_cwd" "$R_sid" "$R_model" "$R_parked" "$(date +%Y-%m-%dT%H:%M:%S%:z)"
+    # a session line only when it says something: an ordinary lane's record is byte for byte what it was before the field
+    [ -z "${R_session:-}" ] || [ "$R_session" = "$R_name" ] || printf 'session=%s\n' "$R_session"; } > "$tmp" \
     && mv -T -f -- "$tmp" "$DIR/$R_name.lane" 2>/dev/null || { rm -f -- "$tmp"; echo "lane-registry: the record could not be written" >&2; return 1; }
 }
 names() {          # every record file's name, sorted (the file's name, not what it claims)
@@ -187,6 +198,17 @@ names() {          # every record file's name, sorted (the file's name, not what
 is_parked() {      # is_parked <name>: the record says so (R_parked), or the parked-lanes file names it
   [ "${R_parked:-no}" = yes ] && return 0
   [ -f "$PARKED_FILE" ] && [ ! -L "$PARKED_FILE" ] && grep -qxF -- "$1" <(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*//' "$PARKED_FILE" 2>/dev/null)
+}
+# session_owner <session> <but name>: prints the lane of THIS host, other than <but name>, whose tmux session (its
+# session=, else its name) is <session>; 1 when there is none. A record that is refused is not anyone's.
+session_owner() {
+  local n s
+  while IFS= read -r n; do
+    [ -n "$n" ] && [ "$n" != "$2" ] || continue
+    s=$( read_record "$n" 2>/dev/null && [ "$R_host" = "$HOST" ] && printf '%s' "${R_session:-$R_name}" ) || continue
+    [ "$s" = "$1" ] && { printf '%s' "$n"; return 0; }
+  done < <(names)
+  return 1
 }
 # cc_pid <pid> [interactive]: that process is Claude Code, known by what /proc/<pid>/exe points at: a binary named
 # claude, or <...>/claude/versions/<N.N.N> (how the native install runs it), or node running
@@ -210,8 +232,33 @@ cc_pid() {
   while IFS= read -r -d '' a; do case "$a" in --) return 0 ;; -p|--print) return 1 ;; esac; done < "$root/$1/cmdline"
   return 0
 }
-# under <root pids> [interactive]: some Claude Code process (cc_pid) is one of these pids or descends from one;
-# the one found is left in UNDER_PID (empty when none)
+# sid_of <pid>: SID_OF is the session id that process's own sessions file names (<sessions>/<pid>.json, which Claude
+# Code 2.1.x writes for every interactive session), read as lead-watchdog's session_meta() reads it: a plain file, not
+# a symlink, opened ONCE; the open descriptor a regular file of this user's, at most 64 KiB; the bytes unchanged to
+# lib/session_meta.py (one strict JSON document, kind "interactive", its pid this pid). Its procStart must equal the
+# process's own start time (field 22 of /proc/<pid>/stat): a file left by a dead process whose pid was reused is not
+# believed. Anything else: 1, SID_OF empty.
+sid_of() {
+  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" f="$SESSIONS/$1.json" size row sid cwd pst st
+  local -a fld=()
+  SID_OF=""
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  exec 4< "$f" 2>/dev/null || return 1
+  if [ ! -f /dev/fd/4 ] || [ "$(stat -L -c %u /dev/fd/4 2>/dev/null)" != "$MYUID" ]; then exec 4<&-; return 1; fi
+  size=$(stat -L -c %s /dev/fd/4 2>/dev/null)
+  if ! { [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -le 65536 ]; }; then exec 4<&-; return 1; fi
+  row=$(timeout --kill-after=1 2 head -c 65537 < /dev/fd/4 2>/dev/null | timeout --kill-after=1 3 python3 -I "$ROOT/scripts/lib/session_meta.py" "$1" 2>/dev/null)
+  exec 4<&-
+  read -r _ sid cwd pst <<< "$row"          # session_meta.py printed nothing unless the file names THIS pid
+  [[ "$sid" =~ $RX_SID ]] && [[ "$pst" =~ ^[0-9]+$ ]] || return 1
+  st=$(cat -- "$root/$1/stat" 2>/dev/null) || return 1
+  read -r -a fld <<< "${st##*) }"          # the fields after the comm's closing parenthesis: state is 3, starttime 22
+  [ "${fld[19]:-}" = "$pst" ] || return 1
+  SID_OF=$sid
+}
+# under <root pids> [interactive [<sid>]]: some Claude Code process (cc_pid) is one of these pids or descends from one;
+# with a third argument it must also be running THAT session (sid_of; an empty one is never matched). The one found
+# is left in UNDER_PID (empty when none)
 under() {
   local p
   UNDER_PID=""
@@ -220,7 +267,9 @@ under() {
       { pid[NR] = $1; par[$1] = $2 }
       END { for (i = 1; i <= NR; i++) { c = pid[i]
               for (d = 0; d < 64 && c != "" && c != 0; d++) { if (c in root) { print pid[i]; break } c = par[c] } } }'); do
-    cc_pid "$p" "${2:-}" && { UNDER_PID=$p; return 0; }
+    cc_pid "$p" "${2:-}" || continue
+    [ "$#" -lt 3 ] || { sid_of "$p" && [ "$SID_OF" = "$3" ]; } || continue
+    UNDER_PID=$p; return 0
   done
   return 1
 }
@@ -237,11 +286,22 @@ scoped() {
   done < "$root/$UNDER_PID/cgroup"
   return 1
 }
-# alive <name>: the tmux session of that exact name exists and a Claude process runs under one of its panes
+# alive <name>: the session its record names (sid=) is the one an interactive Claude runs in some pane of this tmux
+# server, or the tmux session of that exact name exists and a Claude process runs under one of its panes
 alive() {
-  local pids
-  tm has-session -t "=$1" 2>/dev/null || return 1
-  pids=$(tm list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ') || return 1
+  local pids s=$1
+  # (friction row 2026-12-08 09:04) a lane that lives in ANOTHER lane's tmux session has no session of its own name.
+  # It is found by IDENTITY (round 1 on PR 695), never by its recorded pane=: that is a position, and another Claude
+  # can sit there once the lane is gone (indexes shift when a sibling pane closes; tmux 3.6 even answers a missing
+  # window or pane index with another pane, measured 2026-12-26). So every pane of the server is searched for an
+  # interactive Claude whose own sessions file names the record's sid= (sid_of). No sid, no answer here.
+  if [ "$LR_TRUSTED" = 1 ] && read_record "$1" 2>/dev/null && [ "$R_host" = "$HOST" ]; then     # another host's record is never answered here
+    pids=$(tm list-panes -a -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ')
+    under "$pids" interactive "$R_sid" && return 0
+    s=${R_session:-$R_name}                                   # the tmux session the record names (session=, else the name)
+  fi
+  tm has-session -t "=$s" 2>/dev/null || return 1
+  pids=$(tm list-panes -s -t "=$s" -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ') || return 1
   [ -n "${pids// /}" ] || return 1
   under "$pids"
 }
@@ -298,12 +358,14 @@ session_kind() {
   echo interactive
 }
 # pane_live <session:window.pane>: that pane exists (the session by its EXACT name) and an interactive Claude Code
-# runs under it
+# runs under it. tmux 3.6 answers a target whose window or pane index is missing with ANOTHER pane of the session, rc 0,
+# and a missing session with empty fields (measured 2026-12-26 on a private server): so the pane tmux names must be
+# the one asked for, with a pid.
 pane_live() {
-  local pp
-  pp=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "=$1" '#{pane_pid}' 2>/dev/null) || return 1
-  [[ "$pp" =~ ^[0-9]+$ ]] || return 1
-  under "$pp" interactive
+  local out
+  out=$(timeout --kill-after=1 2 tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} display -p -t "=$1" '#{session_name}:#{window_index}.#{pane_index} #{pane_pid}' 2>/dev/null) || return 1
+  [[ "$out" =~ ^([^\ ]+)\ ([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" = "$1" ] || return 1
+  under "${BASH_REMATCH[2]}" interactive
 }
 listed() {         # listed <name>: the host's config names it in .laneRegistry.lanes
   local py="$ROOT/scripts/lib/config_merge.py"
@@ -318,9 +380,10 @@ sys.exit(0 if isinstance(l, list) and os.environ["NAME"] in l else 1)' 2>/dev/nu
 
 verb="${1:-}"; [ -n "$verb" ] || usage; shift
 case "$verb" in
-  alive|trust) ;;
-  record) [ "${1:-}" = --hook ] || trust_dir || exit 1 ;;      # the hook checks for itself: it is silent and always 0
-  *) trust_dir || exit 1 ;;
+  alive) ! trust_dir 2>/dev/null || LR_TRUSTED=1 ;;             # an untrusted dir: no record is read, the session name alone answers
+  trust) ;;
+  record) [ "${1:-}" = --hook ] || { trust_dir || exit 1; LR_TRUSTED=1; } ;;      # the hook checks for itself: it is silent and always 0
+  *) trust_dir || exit 1; LR_TRUSTED=1 ;;
 esac
 case "$verb" in
   record)
@@ -346,12 +409,18 @@ except Exception:
       [[ "$pane" =~ $RX_PANE ]] || exit 0
       name=${pane%%:*}
       [[ "$name" =~ $RX_NAME ]] && [ "$name" != "$LEAD" ] && [ "$name" != spire ] || exit 0
+      # a lane whose record names THIS tmux session (session=) is the one refreshed, never a record of the session's name
+      if owner=$(session_owner "$name" ""); then name=$owner; fi
       if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then
         read_record "$name" || exit 0                          # a bad record is left for a person, never overwritten
         [ "$R_host" = "$HOST" ] || exit 0                      # another host's lane of the same name: not ours to touch
+        # #856 r1 R1: a record that names another tmux session (session=) belongs to that session; a Claude in a session that is
+        # only NAMED like the lane never takes it (the next relaunch would start the recorded session resuming this one's id)
+        [ -z "$R_session" ] || [ "$R_session" = "${pane%%:*}" ] || {
+          hooklog "$name" "session ${sid%%-*} runs in tmux session ${pane%%:*}, and the record names tmux session $R_session: the record is left as it was"; exit 0; }
       else
         listed "$name" || exit 0                               # nobody registered this session: nothing is written
-        R_name=$name; R_host=$HOST; R_parked=no; R_model=""; R_pane=""
+        R_name=$name; R_host=$HOST; R_parked=no; R_model=""; R_pane=""; R_session=""
       fi
       # Only the lane's OWN interactive session refreshes its record (see session_kind):
       #   - a headless run, a run another session started, or a hook with no Claude Code process above it, never does;
@@ -377,7 +446,7 @@ except Exception:
     if [ -e "$DIR/$name.lane" ] || [ -L "$DIR/$name.lane" ]; then
       read_record "$name" || fail "the record that is there is refused: look at it, then forget $name and record again"
       [ "$R_host" = "$HOST" ] || fail "$name is recorded for host $R_host, not $HOST: refused (forget it here first)"
-    else R_name=$name; R_host=$HOST; R_pane=""; R_cwd=""; R_sid=""; R_model=""; R_parked=no; fi
+    else R_name=$name; R_host=$HOST; R_pane=""; R_cwd=""; R_sid=""; R_model=""; R_parked=no; R_session=""; fi
     while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || fail "$1 needs a value" 22
       case "$1" in
@@ -386,12 +455,22 @@ except Exception:
         --pane)   [ -z "$2" ] || [[ "$2" =~ $RX_PANE ]] || fail "the pane must be session:window.pane" 22; R_pane=$2 ;;
         --model)  [ -z "$2" ] || [[ "$2" =~ $RX_MODEL ]] || fail "the model name is not plain" 22; R_model=$2 ;;
         --parked) [ "$2" = yes ] || [ "$2" = no ] || fail "--parked takes yes or no" 22; R_parked=$2 ;;
+        --session) [ -z "$2" ] || { [[ "$2" =~ $RX_NAME ]] && [ "$2" != "$LEAD" ] && [ "$2" != spire ]; } || fail "the session must be a plain name, never the lead's" 22; R_session=$2 ;;
         *) fail "unknown option $1" 22 ;;
       esac; shift 2
     done
     [ -n "$R_cwd" ] || fail "a new lane needs --cwd" 22
+    [ "${R_session:-}" != "$R_name" ] || R_session=""
+    if other=$(session_owner "${R_session:-$R_name}" "$name"); then
+      fail "tmux session ${R_session:-$R_name} is lane $other's on $HOST: nothing written (one session, one lane)"
+    fi
     write_record || exit 1
-    echo "lane-registry: $name recorded on $HOST (cwd $R_cwd, sid ${R_sid:-none}, parked $R_parked)" ;;
+    echo "lane-registry: $name recorded on $HOST (cwd $R_cwd, sid ${R_sid:-none}, parked $R_parked${R_session:+, session $R_session})" ;;
+  session)
+    [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
+    [ -e "$DIR/$1.lane" ] || [ -L "$DIR/$1.lane" ] || fail "no record for $1"
+    read_record "$1" || exit 1
+    printf '%s\n' "${R_session:-$R_name}" ;;
   list)
     all=0; [ "${1:-}" != --all ] || { all=1; shift; }; [ "$#" -eq 0 ] || usage
     rc=0
@@ -434,7 +513,7 @@ except Exception:
       [ "$R_host" = "$HOST" ] || continue
       if is_parked "$n"; then parked=$((parked + 1)); continue; fi
       total=$((total + 1))
-      if alive "$n"; then up=$((up + 1)); ! scoped "$n" || inscope=$((inscope + 1)); else down="$down${down:+, }$n"; fi
+      if alive "$n"; then up=$((up + 1)); ! scoped "${R_session:-$n}" || inscope=$((inscope + 1)); else down="$down${down:+, }$n"; fi
     done < <(names)
     fact="$up of $total registered lanes running"; [ "$parked" = 0 ] || fact="$fact, $parked parked"
     # scope drift, a count only: it never changes the status (lanes take their scope at a natural relaunch, Sen 12-14)
