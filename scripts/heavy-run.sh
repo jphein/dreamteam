@@ -66,7 +66,8 @@
 #
 # UNDER TIMEOUT (friction 2026-12-29 12:20; Sen 12-29 12:21: bound the job, never the wait): `timeout N heavy-run.sh ... -- CMD`
 # counts the queue wait too, so a busy host ends the run before CMD starts, with no result. A run that may wait and whose parent is
-# timeout(1) says so once and goes on. The forms that hold: `heavy-run.sh --wait SECS -- timeout SECS CMD`, or --detach LOG.
+# timeout(1) says so once on stderr (with --summary too, and not in LOG) and goes on. The forms that hold:
+# `heavy-run.sh --wait SECS -- timeout SECS CMD`, or --detach LOG.
 # Only the direct parent is looked at: a timeout further up (around a shell or an ssh) is not seen.
 #
 # --host runs the job on a lane host instead of here (Sen 2026-12-15 05:10, Flow 2c575e47: serialhub, gpu0, gpu1).
@@ -835,10 +836,21 @@ if [ "$SHARDSET" = 1 ]; then   # the mutant path only (see SHARD in the header)
   export HEAVY_RUN_SHARD="$SHARD"; SHW=" shard=$SHARD"   # every record names the shard (see SHARD)
 fi
 
+# started under timeout(1) (see UNDER TIMEOUT in the header); a capped run's timeout is our own, and --host on this host execs
+# back into this script with the same pid, so the line is said once. A --summary run says it before it starts itself again:
+# that copy's parent is this script, never timeout
+say_timeout() {
+  if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$WAIT" != 0 ] && [ -z "${HEAVY_RUN_CAPPED:-}" ] \
+    && [ "${HEAVY_RUN_TIMEOUT_SAID:-}" != "$$" ] && [ "$(cat "/proc/$PPID/comm" 2>/dev/null)" = timeout ]; then
+    echo "heavy-run: started under timeout(1): its limit also counts the wait in the queue, so it can end this run before CMD starts, with no result; limit the job instead: heavy-run.sh --wait SECS -- timeout SECS CMD, or --detach LOG" >&2
+  fi
+}
+
 # --summary (see SUMMARY in the header): this same run again, its every line captured to a file of its own, then that
 # capture appended to LOG as one block (summary_log) and one line here (#633 xreview r1: the counts come from this run's
 # capture only, so a run sharing LOG, or a line the job printed, cannot change them).
 if [ -n "$SUMMARY" ]; then
+  say_timeout
   # the run again: ARGV0 less the --summary LOG pairs at the places the parser took them, never by matching text, so an
   # option value that reads "--summary" or "--" stays and the run cannot come back to --summary
   drop=" ${SIDX[*]} "; rest=(); i=0
@@ -946,12 +958,7 @@ if [ -n "$DETACH" ]; then
   echo "heavy-run: detached as $unit.service, class $CLASS${SHW}; log $(clean "$DETACH" 160) (its last line: heavy-run: exit N)" >&2
   exit 0
 fi
-# started under timeout(1) (see UNDER TIMEOUT in the header); a capped run's timeout is our own, and --host on this host execs
-# back into this script with the same pid, so the line is said once
-if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$WAIT" != 0 ] && [ -z "${HEAVY_RUN_CAPPED:-}" ] \
-  && [ "${HEAVY_RUN_TIMEOUT_SAID:-}" != "$$" ] && [ "$(cat "/proc/$PPID/comm" 2>/dev/null)" = timeout ]; then
-  echo "heavy-run: started under timeout(1): its limit also counts the wait in the queue, so it can end this run before CMD starts, with no result; limit the job instead: heavy-run.sh --wait SECS -- timeout SECS CMD, or --detach LOG" >&2
-fi
+say_timeout
 if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" = 0 ] && [ -n "${CLAUDECODE:-}" ] && [ -z "${HEAVY_RUN_CAPPED:-}" ]; then
   # (--probe and --queue are reads that end at once: never capped; friction 214a367: a capped --queue printed usage, no queue)
   MAX=${HEAVY_RUN_ATTACHED_MAX:-60}; [[ "$MAX" =~ ^[1-9][0-9]{0,5}$ ]] || MAX=60
