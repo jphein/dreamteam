@@ -118,7 +118,7 @@
 #   header has a Lane cell, a new row (and each row of a row file, written as the four old cells) gets the filer's lane:
 #   the filer (below). The lane is in the row before the public-data, personal-data and gitleaks checks run, so they
 #   see it. Without that header a row is written in the old four cells.
-# The filer (the commit message's "from <filer>" and the Lane cell, one helper): DREAMTEAM_FRICTION_WHO, else ASK_WHO,
+# The filer (the Lane cell; the commit message names no lane, above): DREAMTEAM_FRICTION_WHO, else ASK_WHO,
 #   used as it is and refused (22, before any call, in every mode that writes) unless it is a lane name
 #   (^[a-z0-9][a-z0-9-]{0,31}$); neither set: "fleet". Never the tmux session or the hostname: the ledger and the git
 #   log of this repository are public. (Until 2026-12-24 the commit name fell back to them and any name was reduced to
@@ -295,7 +295,7 @@ http_status() {  # the HTTP status gh reported, and nothing else of its text
   printf '%s' "${s:-no HTTP status}"
 }
 WHO_RE='^[a-z0-9][a-z0-9-]{0,31}$'
-filer() {  # the filer, for the commit message AND the Lane cell (one rule, so they cannot drift apart):
+filer() {  # the filer, for the Lane cell:
   # DREAMTEAM_FRICTION_WHO, else ASK_WHO, as it is; neither set: fleet. 1 when the name set is not a lane name. Never
   # the tmux session or the hostname: this repository, its ledger and its git log are public
   local w="${DREAMTEAM_FRICTION_WHO:-${ASK_WHO:-}}"
@@ -625,7 +625,6 @@ if grep -qE "$CMDFIELD" "$W/rows"; then
   fi
 fi
 
-WHO=$FILER
 # the commit message names no lane (Flow 96f3a497, Sen 12-27 08:1x): the git log of this public repository is public
 # too; the Lane cell keeps the filer. The message goes through scrub-check as well (below).
 if [ "$N" -eq 1 ]; then MSG="docs(friction): one row ($LABEL)"; else MSG="docs(friction): $N rows ($LABEL)"; fi

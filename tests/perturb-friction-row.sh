@@ -87,8 +87,8 @@ m "dated: a second due mark, not replaced" 'if (i > 1 && s ~ /^due:' 'if (0 && s
 m "dated: any date shape"           '&& [ "$(TZ=UTC date -d "$DDATE" +%Y-%m-%d 2>/dev/null)" = "$DDATE" ]' '&& true'
 m "dated: any owner"                '[[ "$DOWNER" =~ ^[A-Za-z][A-Za-z0-9._-]{0,39}$ ]]' 'true'
 m "dated: the same mark twice"      'case "$old" in *"; $MTEXT; "*|*"; $MTEXT |"*) die 4' 'case "$old" in *"; NEVER; "*|*"; NEVER |"*) die 4'
-m "dated: a closed row dated"       '&& die 22 "that row is closed' '&& true "that row is closed'
-m "closed: closed twice"            '&& die 4 "already closed' '&& true "already closed'
+m "dated: a closed row dated"       '[ "$(last_state "$old")" != closed ] || die 22 "that row is closed' 'true || die 22 "that row is closed'
+m "closed: closed twice"            '[ "$(last_state "$old")" != closed ] || die 4 "already closed' 'true || die 4 "already closed'
 m "closed: a ; in the reason"       "*';'*) die 22 \"the reason holds a ';'" "*';'*) : \"the reason holds a ';'"   # not the --cmd-lost one
 m "closed: no length cap"           '[ "${#CREASON}" -le 200 ]' '[ "${#CREASON}" -le 2000 ]'
 m "closed: the mark skips the public check" 'then printf '"'"'%s\n'"'"' "$MTEXT" > "$W/mark"; public_check "$W/mark"' 'then :'
@@ -107,7 +107,7 @@ m "reason: count misses the mark"   "[A-Za-z][A-Za-z0-9._-]*( \\([^;|()]+\\))?(;
 m "reason: the owner unread"        '[A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(;|$)/) {' '[A-Za-z][A-Za-z0-9._-]*(;|$)/) {'
 m "reason: a reasoned mark kept on a re-date" '[A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?$/) { if (put) continue' '[A-Za-z][A-Za-z0-9._-]*$/) { if (put) continue'
 m "reason: not scanned"             'scrub_check "$W/reason" "the --reason"' ':'
-m "count: closed not counted"       'grep -qE "$CLOSED" && closed=' 'false && closed='
+m "count: closed not counted"       '[ "$(last_state "$r")" != closed ] || closed=' 'true || closed='
 m "count: the new fields first"     'echo "shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows dated=$dated closed=$closed"' 'echo "dated=$dated closed=$closed shipped=$shipped since=${SINCE:-all} marked=$marked rows=$rows"'
 m "by commit: a marked row is lost" '$0 == a || index($0, p) == 1' '$0 == a'
 m "by commit: a bare prefix"        'p = substr(a, 1, length(a) - 2) "; "' 'p = substr(a, 1, length(a) - 2)'
@@ -126,7 +126,8 @@ m "pd: missing pass refuses"       '    echo "friction-row: note: no personal-da
 # the Lane column, --count --by-lane, --migrate-lane (Flow 630329cd, 2026-12-19)
 m "lane: no WHO falls back to the host" "[ -n \"\$w\" ] || { printf 'fleet'; return 0; }" "[ -n \"\$w\" ] || { printf '%s' \"\$(hostname)\"; return 0; }"
 m "lane: a bad WHO taken"           'FILER=$(filer) || die 22' 'FILER=$(filer) || FILER=${DREAMTEAM_FRICTION_WHO:-x} || die 22'
-m "filer: the commit names the host" 'WHO=$FILER' 'WHO=$(hostname)'
+m "filer: the commit names the host" 'MSG="docs(friction): one row ($LABEL)"' 'MSG="docs(friction): one row ($LABEL) from $(hostname)"'
+m "filer: the commit names the lane" 'MSG="docs(friction): one row ($LABEL)"' 'MSG="docs(friction): one row ($LABEL) from $FILER"'
 m "lane: the checks see four cells" 'public_check "$W/rows5"' 'public_check "$W/rows"'
 m "lane: the Lane header not seen"  'LP_HAS = (t ~ /\| *Lane *\|/) ? 1 : 0' 'LP_HAS = 0'
 m "lane: the row written without it" 'cat "$W/put" >> "$W/new"' 'cat "$W/rows" >> "$W/new"'
