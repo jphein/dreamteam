@@ -63,7 +63,7 @@ open(p, "w").write(s.replace(o, w))' "$f"; then
   [ "$(sha256sum < "$S")" = "$h0" ] && [ "$(sha256sum < "$MS")" = "$hm0" ] || { echo "$name: RESTORE FAILED"; exit 1; }
 }
 # heavy-run.sh: the admission check
-mutant "$S" "no admission"              'admit || { exec {AFD}>&-; jobrec 75' 'true || { exec {AFD}>&-; jobrec 75' 'over load: rc|over-load line'
+mutant "$S" "no admission"              '  admit; ar=$?' '  ar=0' 'over load: rc|over-load line'
 mutant "$S" "load limit ignored"        "if awk -v l=\"\$l\" -v m=\"\$lim\" 'BEGIN { exit !(m > 0 && l >= m) }'; then over=1; fi" ':' 'over load: rc|over-load line'
 mutant "$S" "payload limit ignored"     'if [ "$AMAXPAY" != 0 ] && [ "$p" -ge "$AMAXPAY" ]; then over=1; fi' ':' 'over payload: rc|payload line'
 mutant "$S" "payload off by one"        '[ "$p" -ge "$AMAXPAY" ]; then over=1; fi' '[ "$p" -gt "$AMAXPAY" ]; then over=1; fi' 'over payload: rc|payload line'
@@ -77,7 +77,7 @@ mutant "$S" "wait 0 waits"              '[ "$WAIT" -gt 0 ] || { echo "heavy-run:
 # late run, so this mutant changes only how the expiry is said ("no time left for a reading", not "over the cap to the
 # deadline"): its intended check is the expiry line, not "late reading ran".
 mutant "$S" "no deadline after a wait"  'before_dl || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the' 'true || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the' 'expiry line: '
-mutant "$S" "expiry not 75"             'admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' 'admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 0; }' 'expiry: rc'
+mutant "$S" "expiry not 75"             '[ "$ar" = 0 ] || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' '[ "$ar" = 0 ] || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 0; }' 'expiry: rc'
 mutant "$S" "admission lock not taken"  'if ! flock -n "$AFD"; then   # another start' 'if false; then   # another start' 'settle-slow-launch: the second job started'
 mutant "$S" "job keeps the lock"          'env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &' 'env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&- <&0 &' 'job got the admission lock'
 mutant "$S" "admission lock on fd 8"    '  exec {AFD}>>"$ALOCK" ||' '  AFD=8; exec 8>>"$ALOCK" ||' 'caller fd 8 lost'
@@ -177,6 +177,6 @@ mutant "$MS" "meter: option values not skipped" '      -[BbcDEeFIiJLlmOoPpQRSWw]
 mutant "$S" "mark: a waiting mark is ignored"  '! mark_waits || return 2' ':' 'mark-admit: order '
 mutant "$S" "mark: a set-aside mark counts"    '[ "$AHEAD" -gt 0 ] && [ "$(nfree)" = 0 ]' '[ "$(nfree)" = 0 ]' 'mark-admit: a mark on a ticket set aside'
 mutant "$S" "mark: the slot is kept"           'rm -f -- "$HOLDER"; flock -u 9; flock -u "$QFD"; have=0' 'rm -f -- "$HOLDER"; flock -u "$QFD"; have=0' 'mark-admit: order '
-mutant "$S" "mark: letting go is not said"     'the slot is let go to it$(nextsays)' 'the slot goes' 'mark-admit said: '
+mutant "$S" "mark: letting go is not said"     '(over the admission cap): the slot is let go to it$(nextsays)' '(over the admission cap)' 'mark-admit said: '
 echo "$n mutants, problems=$problems (logs: $LOGS)"
 [ $problems -eq 0 ]
