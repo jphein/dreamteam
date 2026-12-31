@@ -12,7 +12,7 @@ ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 
 mkcopy() { rm -rf "$TMP/c"; mkdir -p "$TMP/c/scripts/lib" "$TMP/c/tests"
-  cp "$ROOT/scripts/open-work.sh" "$TMP/c/scripts/"; cp "$ROOT/scripts/lib/"{open_work.py,unpushed_commits.py,check-line.sh} "$TMP/c/scripts/lib/"
+  cp "$ROOT/scripts/open-work.sh" "$ROOT/scripts/friction-row.sh" "$TMP/c/scripts/"; cp "$ROOT/scripts/lib/"{open_work.py,unpushed_commits.py,check-line.sh} "$TMP/c/scripts/lib/"
   cp "$ROOT/tests/test-open-work.sh" "$TMP/c/tests/"; }
 
 mkcopy

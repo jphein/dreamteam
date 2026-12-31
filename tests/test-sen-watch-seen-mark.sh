@@ -52,7 +52,9 @@ if grep -qxF def456 "$d/seen"; then fail "a failed print (closed pipe) still wro
 
 # (3) the plain case: printed, then marked; and the signals are default again afterwards
 d="$TMP/plain"; mkdir -p "$d"; : > "$d/seen"
-out=$( . "$TMP/fns.sh"; emit_seen "$d/seen" ghi789 "[squire] ghi789 DONE"; trap -p TERM HUP INT )
+# "back to default" needs a start at default: a job in the background of a script inherits SIGINT ignored, and "trap -" goes
+# back to that. The ignore here is that caller (friction 2026-12-27 17:10); env starts the check at the defaults either way.
+out=$( trap '' INT; env --default-signal=TERM,HUP,INT bash -c '. "$1"; emit_seen "$2" ghi789 "[squire] ghi789 DONE"; trap -p TERM HUP INT' _ "$TMP/fns.sh" "$d/seen" )
 [ "$out" = "[squire] ghi789 DONE" ] && pass "the line is printed once and TERM/HUP/INT are back to default after it" || fail "plain print or trap restore wrong: $(printf '%q' "$out")"
 grep -qxF ghi789 "$d/seen" && pass "the plain case writes its mark" || fail "the plain case wrote no mark"
 

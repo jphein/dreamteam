@@ -352,6 +352,33 @@ dbase; run --count --since 2026-12-02; [ "$(cat "$T/out")" = "shipped=1 since=20
 dbase; run --count; grep -qE '^shipped=[0-9]+ since=[^ ]+ marked=[0-9]+ rows=[0-9]+ dated=[0-9]+ closed=[0-9]+$' "$T/out" && ok "the old fields keep their order; the new ones come last" || bad "count order: out=[$(cat "$T/out")]"
 sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --closed "other tool" 'gone'; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=3 dated=1 closed=1" ] && ok "rows marked by --dated and --closed are counted by --count" || bad "dated closed then count: out=[$(cat "$T/out")]"
 
+# 16b. --reopen: '; reopened: <reason> <today>' after a closed mark; the row is open again
+sbase; run --closed "it blocked a read" 'by design'; run --reopen "it blocked a read" '  ruled back in  '; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; closed: by design 2026-12-01; reopened: ruled back in 2026-12-01 |' ] && ok "--reopen: the fix cell gains 'reopened: <reason> <today>', the closed mark kept" || bad "reopen: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+[ "$(cat "$T/fx/message")" = "docs(friction): reopened one row" ] && ok "…the message names no lane (as main's marks)" || bad "reopen msg: [$(cat "$T/fx/message")]"
+run --count; grep -q ' closed=0$' "$T/out" && ok "a reopened row is not counted closed" || bad "reopen count: [$(cat "$T/out")]"
+run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?; [ "$rc" = 0 ] && grep -q 'reopened: ruled back in 2026-12-01; due: 2026-12-20 lane-a |' "$T/fx/file" && ok "a reopened row can be dated" || bad "date reopened: rc=$rc err=[$(cat "$T/err")]"
+run --closed "it blocked a read" 'done after all'; rc=$?; run --count; [ "$rc" = 0 ] && grep -q ' closed=1$' "$T/out" && ok "a reopened row can be closed again, and counts closed" || bad "reclose: rc=$rc count=[$(cat "$T/out")] err=[$(cat "$T/err")]"
+run --dated "it blocked a read" 2026-12-21 lane-a; rc=$?; [ "$rc" = 22 ] && ok "…and is then not dated (22)" || bad "date reclosed: rc=$rc"
+sbase; run --reopen "it blocked a read" 'why'; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "--reopen on a row never closed: 22, nothing sent" || bad "reopen open: rc=$rc puts=$(puts)"
+sbase; run --closed "it blocked a read" 'done'; run --reopen "it blocked a read" 'why'; run --reopen "it blocked a read" 'again'; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 2 ] && ok "a row already reopened: 4" || bad "double reopen: rc=$rc puts=$(puts)"
+for rs in '' 'a;b' 'a|b' 'it only answered on 10.0.6.107'; do
+  sbase; run --closed "it blocked a read" 'done'; run --reopen "it blocked a read" "$rs"; rc=$?
+  [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && ok "--reopen refuses the reason [$rs]" || bad "reopen reason [$rs]: rc=$rc puts=$(puts)"
+done
+bbase; printf '%s\n' '| 2026-11-18 | t9 | zed | open; closed: by design 2026-12-01; reopened: not closed after all 2026-12-02; due: 2026-12-21 lane-b |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run --count --by-lane; grep -q '"lane-b"' "$T/out" && ok "--by-lane counts a reopened row as open (its reason's words do not close it)" || bad "bylane reopened: [$(head -c 300 "$T/out")] err=[$(cat "$T/err")]"
+# reader's rows on #709 (12-29): the state is read from the Fix cell only, and --reopen takes any row the ledger counts
+# closed (a shipped row, "fixed", "merged"), as --by-lane reads it
+base; printf '%s\n' '| 2026-12-02 | t | it blocked; closed: by design 2026-11-30 | open 2026-12-01 |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run --count; c0=$(grep -o ' closed=[0-9]*' "$T/out"); run --closed "it blocked" 'really closed'; rc=$?
+[ "$c0" = " closed=0" ] && [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "a 'closed:' text in the What cell does not make the row closed (count 0, --closed takes it)" || bad "what-cell forge: count[$c0] rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+sbase; run --shipped "it blocked a read" abc1234; run --reopen "it blocked a read" 'it came back'; rc=$?
+[ "$rc" = 0 ] && grep -q 'fixed: abc1234 2026-12-01; reopened: it came back 2026-12-01 |' "$T/fx/file" && ok "--reopen takes a shipped row (its problem came back)" || bad "reopen shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+run --shipped "it blocked a read" def5678; run --reopen "it blocked a read" 'and again'; rc=$?
+[ "$rc" = 0 ] && grep -q 'fixed: def5678 2026-12-01; reopened: and again 2026-12-01 |' "$T/fx/file" && ok "--reopen after a reopen and a new fix: taken again" || bad "reopen re-shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+
 # 17. every write goes through the host's write pacer (scripts/gh-paced.sh); reads do not
 rm -rf "$T/paced"; base; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(paced)" = 1 ] && grep -q 'api PUT' "$T/paced/log" && ok "a new row's PUT went through the pacer (one line in its log)" || bad "paced row: rc=$rc paced=$(paced) err=[$(cat "$T/err")]"
@@ -957,6 +984,10 @@ base; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --closed "it misfired" "fixed upstrea
 base; run --closed "it misfired" "the quillhost lane fixed it"; rc=$?
 { [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'deny-list#4' "$T/err"; } && ok "19 a --closed reason with a deny-list hit: 22 before any call" || bad "19 closed: rc=$rc err=[$(cat "$T/err")]"
 base; run --lane-names-ok "why" --closed "it misfired" "the quillhost lane fixed it"; rc=$?; [ "$rc" = 22 ] && ok "19 --lane-names-ok with --closed: 22" || bad "19 ok+closed: rc=$rc"
+# --reopen (#709, merged with main 12-29): its reason is free text, scanned as a --closed reason is
+base; run --reopen "it misfired" "the quillhost lane saw it again"; rc=$?
+{ [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'deny-list#4' "$T/err"; } && ok "19 a --reopen reason with a deny-list hit: 22 before any call" || bad "19 reopen: rc=$rc err=[$(cat "$T/err")]"
+base; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --reopen "it misfired" "seen again"; rc=$?; [ "$rc" = 3 ] && [ ! -e "$T/fx/calls" ] && ok "19 a --reopen reason with a failing scanner: 3, no call" || bad "19 reopen tb: rc=$rc"
 # the commit message (Sen 12-27 08:1x): it names no lane in any mode, and it goes through scrub-check too
 base; rm -f "$T/fx/scrub.saw"; run "the tool" "it misfired once" "open"; rc=$?
 { [ "$rc" = 0 ] && [ "$(cat "$T/fx/scrub.saw" 2>/dev/null)" = "docs(friction): one row (the tool)" ]; } && ok "19 the commit message goes through scrub-check (the last text it saw)" || bad "19 msg scrub: rc=$rc saw=[$(cat "$T/fx/scrub.saw" 2>/dev/null)]"
