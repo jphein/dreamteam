@@ -14,7 +14,7 @@ M = [
     ("L7-small-class-not-counted", ' "${HEAVY_RUN_SMALL_LOCK:-$HOME/.cache/heavy-small.lock}" "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do',
      ' "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do'),
     ("L13-long-class-not-counted", ' "${HEAVY_RUN_LONG_LOCK:-$HOME/.cache/heavy-long.lock}"; do', '; do'),
-    ("L8-waiting-ticket-not-marked", '    [ "$marked" = 1 ] || { mark 1; marked=1; }\n    [ "$capsaid" = "$capnow" ]', '    [ "$capsaid" = "$capnow" ]'),
+    ("L8-waiting-ticket-not-marked", '    [ "$marked" = lane ] || { mark lane; marked=lane; }\n    [ "$capsaid" = "$capnow" ]', '    [ "$capsaid" = "$capnow" ]'),
     ("L9-wait-never-gives-up", 'before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed', 'true || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed'),
     ("L10-running-count-not-said", 'has $lr units running', 'has ? units running'),
     ("L11-cap-zero-means-one", '[ "$LANECAP" != 0 ] && [ "$lr" -ge "$capnow" ]', '[ "$lr" -ge "$capnow" ]'),
@@ -32,6 +32,14 @@ M = [
     # #772 r1 row 1: the lane lock itself (oracle mutants O1 and O3; the suite's races 17 and 18 kill them)
     ("L22-claim-without-the-lane-lock", 'flock -w 30 "$lf" || { exec {lf}>&-; return 1; }', 'true || { exec {lf}>&-; return 1; }'),
     ("L23-a-lane-lock-per-class", '/heavy-lane.$(clean "$WHO" 64', '/heavy-lane.$CLASS.$(clean "$WHO" 64'),
+    # a lane-cap waiter is named as one, never as waiting for memory (2026-12-30)
+    ("L24-ticket-says-memory-again", '{ mark lane; marked=lane; }', '{ mark mem; marked=mem; }'),
+    ("L25-line-does-not-read-the-reason", ' on=(lane|next)$ ]]; then', ' on=(never)$ ]]; then'),
+    ("L26-lane-waiters-not-listed", '[ "$lk" = 0 ] || MEMW=', 'true || MEMW='),
+    ("L27-json-memory-true-for-lane", '*" on=lane") lcap=true ;;', '*" on=lane") lcap=true; m=true ;;'),
+    ("L28-json-lane-cap-never-true", '*" on=lane") lcap=true ;;', '*" on=lane") ;;'),
+    ("L29-json-memory-never-true", '*) m=true ;; esac', '*) ;; esac'),
+    ("L30-memory-ticket-says-lane", '{ mark mem; marked=mem; }', '{ mark lane; marked=mem; }'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":
