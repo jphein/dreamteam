@@ -14,8 +14,23 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # NOT in this list, because no test can reach it: the start-time check immediately before each kill (sig). It
 # guards the instant between the reading of the table and the signal; a table that changes inside that instant
 # cannot be staged. The reading itself (live) drops a reused pid, and that IS pinned by the stale-id case.
+# Nor the lane key file's own symlink test: stat reads the link itself (mode 777), so the mode test refuses it too.
 # name|sed expression (applied once, must change the copy)
 MUTATIONS=(
+  'ps4-from-environment|s/^PS4=.*$/:/'
+  'lane-keys-unlistable-means-none|s/^elif lkrc=.*; then$/elif false; then/'
+  'lane-keys-dangling-link-means-none|/^elif lkrc=/s/ \[ -L "\$LKD" \] ||//'
+  'lane-keys-any-exit-code|/^elif lkrc=/s/ \[ "\$lkrc" != 2 \] ||//'
+  'lane-keys-any-program|/^elif lkrc=/s/"ls: "\*/*/'
+  'lane-keys-any-line-count|/^elif lkrc=/s/ \[\[ "\$lkl" == [^]]* \]\] ||//'
+  'lane-keys-quoting-from-environment|s/ --quoting-style=literal//'
+  'lane-keys-dotfile-unseen|s/ ls -A --quoting/ ls --quoting/'
+  'lane-key-sent-in-another-name|s/ WHO="\$n"; break; fi$/ break; fi/'
+  'trace-prints-key-when-read|s/^XT=0; case "\$-" in .*$/XT=0/'
+  'trace-prints-key-when-sent|s/^  { set +x; } 2>\/dev\/null$/  :/'
+  'lane-key-host-uses-ask-key|s/^if \[ "\$haslk" = 1 \]; then$/if false; then/'
+  'lane-key-sent-as-ask-key|s/^  KEY=""; KEYHDR="X-Lane-Key"$/  KEY=""/'
+  'lane-key-mode-unchecked|s/^    case "\$(timeout .* stat -c %a .*$/    :/'
   'detail-read-as-silence|s/then "unreadable"/then "silent"/'
   'list-rows-unvalidated|s/all(\.rows\[\];/all([];/'
   'list-unvalidated|s/jq -se '"'"'length == 1 and (\.\[0\] | type == "object"/jq -se '"'"'true or length == 1 and (.[0] | type == "object"/'
