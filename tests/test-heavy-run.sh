@@ -1028,7 +1028,8 @@ EOF
 chmod +x "$T/ssh18m"; : > "$T/sshlog18m"
 hn lo HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" HEAVY_RUN_SSH="$T/ssh18m" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog18m" \
   bash "$S" --host gm --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18m7"; rc=$?
-[ $rc -eq 0 ] && [ -e t18h/ran-p ] && [ "$(cat "$T/sshlog18m")" = gm ] && ok "18m: --host to a mutant-ok host: the list goes with the run, it runs there" || bad "18m ssh: rc $rc ssh [$(cat "$T/sshlog18m")] $(cat "$T/e18m7")"
+# two ssh calls to gm, both by design: the host's --probe, then the run (12-31 05:54 gate: the row wanted one)
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && [ "$(tr '\n' ' ' < "$T/sshlog18m")" = "gm gm " ] && ok "18m: --host to a mutant-ok host: the list goes with the run, it runs there" || bad "18m ssh: rc $rc ssh [$(cat "$T/sshlog18m")] $(cat "$T/e18m7")"
 rm -f t18h/ran-p
 # 19. --long (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s job held familiar's small slot 2.5 h): --small's twin on its
 # own lock (HEAVY_RUN_LONG_LOCK, default ~/.cache/heavy-long.lock), never the small slot; and the 15-min rule: a small job
