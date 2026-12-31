@@ -209,7 +209,9 @@ FAINTECHO="❯ ${E}[2mhistorical example${E}[0m
 ❯ ${E}[2mexample in output${E}[0m"
 is "r1 #4: a faint transcript prompt above the box keeps its text in the plain view" "$(plain "$FAINTECHO" | sed -n 1p)" "❯ historical example"
 is "r1 #4: a faint prompt line below the frame too" "$(plain "$FAINTECHO" | sed -n 5p)" "❯ example in output"
-is "r1 #4: the empty box is still the box" "$(state "$FAINTECHO")" "empty"
+is "r1 #4: the empty box is still the box" "$(state "${FAINTECHO%$'\n'*}")" "empty"
+# until 2026-12-31 this whole fixture read `empty`. Row B: a line at column 0 under the frame is not the footer, a prompt least of all.
+is "r1 #4: with a prompt line under the frame there is no box to press Enter in" "$(state "$FAINTECHO")" "none"
 # (5) extended-colour operands are operands: palette index 2 and an RGB 2 never set faint; every fixture has a
 # transcript prompt line after the frame, so the wanted box is never the last ❯ line (round 2 #6)
 boxed2() { printf '%s\n%s\n%s\n%s' "──── @lane ──" "$1" "────" "❯ example in output"; }

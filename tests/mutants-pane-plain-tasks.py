@@ -21,6 +21,7 @@ M = [
     ("E7-blank-line-is-foreign", 'any(w.strip() and not w.startswith("  ")', 'any(not w.startswith("  ")'),
     ("E8-foreign-hides-typed-text", '"typed" if written else "ghost" if ghost else "none" if foreign_below(wholes, box) else', '"none" if foreign_below(wholes, box) else "typed" if written else "ghost" if ghost else'),
     ("E9-nbsp-is-text", "(part.strip(PAD) for part in split_line(raws[i]))", '(part.strip(" ") for part in split_line(raws[i]))'),
+    ("E10-a-sent-echo-is-a-draft", "        if sent_echo(raws[i]): ", "        if False: "),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

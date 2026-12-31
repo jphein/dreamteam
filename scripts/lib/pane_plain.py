@@ -37,7 +37,7 @@ nothing but that hint rendered FAINT, its placeholder while a line waits behind 
 2.1.337; input waits behind the turn, and on an idle lane the lane is walled, L318), `ghost` (only a faint suggestion), `empty`, `none`
 (no input box on screen). Typed text that contains the hint's words, or starts with them, is typed text.
 `empty` is a promise that an Enter there submits nothing (friction 2026-12-27 05:35), so a bare prompt line is not
-enough. Every other line between the box's rules must be blank: written text there is `typed` (a draft whose first line
+enough. Every other line between the box's rules must be blank, the echo of a sent prompt aside: written text there is `typed` (a draft whose first line
 is blank), faint text alone is `ghost`. And only the footer may follow the box, a footer line being indented by two
 spaces (measured 2026-12-30: every line under the box in 28 panes on two hosts). Anything else under it is another
 program's prompt below an old frame ("[Y/n]", a password): `none`.
@@ -239,6 +239,8 @@ def rest_of_box(raws, wholes, box):
     text, dim, written = [], [], False
     for i in range(top + 1, bottom):
         if i == box:
+            continue
+        if sent_echo(raws[i]):                             # a prompt already sent is not a draft
             continue
         normal, faint = (part.strip(PAD) for part in split_line(raws[i]))
         written = written or bool(normal)
