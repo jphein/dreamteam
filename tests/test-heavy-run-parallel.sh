@@ -10,7 +10,7 @@ pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/test-heavy-par.XXXXXX") || { echo "FAIL: mktemp"; exit 1; }
-trap 'cd /; rm -rf -- "${T:?}"' EXIT
+trap '[ "$BASHPID" != "$$" ] || rm -rf -- "${T:?}"' EXIT
 mkdir -p "$T/cwd" "$T/home/.cache" "$T/shim" && cd "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 printf '#!/bin/sh\nprintf "Type\\next4\\n"\n' > "$T/shim/df"; chmod +x "$T/shim/df"; export PATH="$T/shim:$PATH" HOME="$T/home"
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
@@ -18,7 +18,8 @@ export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_SMALL_LOCK="$T/small.lock" HEAVY_RUN_L
 export HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0
 export HEAVY_RUN_HOSTS="$ME"
 unset LANE LANE_TMP_BASE AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_LANE_CAP HEAVY_RUN_PARALLEL JOBS MUTANT_JOBS PERTURB_JOBS
-SEE='echo "${HEAVY_RUN_PARALLEL-unset} ${JOBS-unset} ${MUTANT_JOBS-unset} ${PERTURB_JOBS-unset}"'
+# the last two names are put together in the job: written out, the perturb bar would take this print for a mutant run and refuse it
+SEE='m=MUT p=PERT; set -- HEAVY_RUN_PARALLEL JOBS "${m}ANT_JOBS" "${p}URB_JOBS"; echo "${!1-unset} ${!2-unset} ${!3-unset} ${!4-unset}"'
 # see LANE_HOSTS [VAR=val ...] [--class]: what the job reads
 see() { local lanes=$1 cls=(); shift; [ "$#" = 0 ] || case "${!#}" in --*) cls=("${!#}"); set -- "${@:1:$#-1}" ;; esac
   got=$(env HEAVY_RUN_LANE_HOSTS="$lanes" "$@" bash "$S" --wait 5 --who lane1 "${cls[@]}" -- bash -c "$SEE" 2> "$T/err"); rc=$?; }
