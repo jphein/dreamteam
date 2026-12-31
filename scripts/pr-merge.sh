@@ -222,10 +222,17 @@ case "$nchanged" in ''|*[!0-9]*) echo "NOT MERGED: changed_files of $repo#$pr is
 }
 # why gh refused, for the refusal line: its first stderr line, control characters turned to spaces, at most 200 chars (friction
 # L844, Flow c55f3ece: a rate limit, a 404 and a bad token all read "cannot read the file list"). Still fail closed.
+# Each temp file below is held from before its mktemp to its removal: every exit in that window removes it (the refresh
+# added exits and each one left a pr-merge.XXXXXX behind, cb11, 2026-12-29), and so does a HUP. bash runs the EXIT trap when
+# a TERM or INT ends it, but not reliably on a HUP to the whole process group (the subshell's second HUP beat the rm: 59/189
+# runs left the file; with 'exit 129' on HUP, 0/120: smol on dt#810, 8184099550; Flow 2740076c). The traps end where the
+# file does.
+held=""
+hold_traps() { trap '[ -z "$held" ] || rm -rf -- "$held"' EXIT; trap 'exit 129' HUP; }
+drop_held() { [ -z "$held" ] || rm -rf -- "$held"; held=""; trap - EXIT HUP; }
+hold_traps
 lerr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the file list read (fails closed)" >&2; exit 3; }
-# every exit from here to its removal below removes it too: the refresh added exits in this window and each one left a
-# pr-merge.XXXXXX behind (cb11, 2026-12-29). The trap ends where the file does.
-trap 'rm -f -- "$lerr_f"' EXIT
+held=$lerr_f
 lerr() { local w; w=$(head -n 1 "$lerr_f" 2>/dev/null | tr -c '[:print:]' ' ' | cut -c1-200 | sed 's/ *$//'); rm -f "$lerr_f"; [ -n "${w// /}" ] && printf ': %s' "$w"; return 0; }
 # read_files: sets $files, or returns 1 when the compare (up to 300 files) is not a file array of exactly $nchanged
 # named files; the caller decides. Over 300 it refuses by itself, as before.
@@ -278,7 +285,7 @@ if ! read_files; then
   read_nchanged
   read_files || { echo "NOT MERGED: still not a complete file list of $repo#$pr at ${headsha:0:8} after a refresh (changed_files now $nchanged; the stamp gate fails closed)$(lerr)" >&2; exit 3; }
 fi
-rm -f "$lerr_f"; unset -f lerr; trap - EXIT
+drop_held; unset -f lerr
 hits=$(printf '%s\n' "$files" | grep -E "$SENSITIVE_RE" || true)
 # --suite none (Flow fb20a266): only a docs-only PR with no executable file has no suite to run. By name: Markdown,
 # reStructuredText or AsciiDoc anywhere, plain text and pictures under docs/. Not .txt elsewhere (requirements.txt), not
@@ -331,12 +338,14 @@ SIGNERS="${DREAMTEAM_STAMP_SIGNERS:-$(dirname "${BASH_SOURCE[0]}")/lead-stamp.al
 # sig_ok <sha40> <token>: 0 when the token is the lead key's signature over THIS repo and PR at that sha
 sig_ok() {
   local d rc
-  d=$(mktemp -d) || return 1
+  hold_traps
+  d=$(mktemp -d) || { drop_held; return 1; }
+  held=$d
   { printf -- '-----BEGIN SSH SIGNATURE-----\n'; printf '%s' "$2" | fold -w 70; printf '\n-----END SSH SIGNATURE-----\n'; } > "$d/s.sig"
   printf 'sen-stamp v1 %s#%s %s' "${repo,,}" "$pr" "$1" \
     | timeout 30 ssh-keygen -Y verify -f "$SIGNERS" -I lead-stamp@realm -n sen-stamp -s "$d/s.sig" >/dev/null 2>&1
   rc=$?
-  rm -rf -- "$d"
+  drop_held
   return "$rc"
 }
 stamp_at_head() {
@@ -446,11 +455,13 @@ fi
 # turn a refusal into a MERGED line. On a refusal gh prints the raw body on stdout and "gh: <message> (HTTP <code>)" on
 # stderr; both are kept and shown (friction row 2026-11-10 22:5x: the refusal was printed, the exit was 0).
 # stderr apart from stdout, so a warning on stderr cannot stand in front of the answer
+hold_traps
 merr_f=$(mktemp "${TMPDIR:-/tmp}/pr-merge.XXXXXX") || { echo "NOT MERGED: cannot make a temp file for the merge answer" >&2; exit 3; }
+held=$merr_f
 mout=$("$GH" api -X PUT "repos/$repo/pulls/$pr/merge" \
   -f "merge_method=$METHOD" -f "sha=$headsha" -f "commit_title=$title (#$number)" --jq '[.merged, (.message // ""), (.sha // "")] | @tsv' 2>"$merr_f")
 mrc=$?
-merr=$(cat "$merr_f" 2>/dev/null); rm -f "$merr_f"
+merr=$(cat "$merr_f" 2>/dev/null); drop_held
 mline=${mout%%$'\n'*}
 if [ "$mrc" -ne 0 ] || [ "${mline%%$'\t'*}" != true ]; then
   echo "NOT MERGED: the merge API did not merge $repo#$pr at ${headsha:0:8} (exit $mrc). GitHub said:" >&2

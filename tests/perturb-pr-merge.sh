@@ -25,7 +25,7 @@ M = {
  "M07 merge exit code ignored":         (G, 'if [ "$mrc" -ne 0 ] || [ "${mline%%$\'\\t\'*}" != true ]; then', 'if [ "${mline%%$\'\\t\'*}" != true ]; then'),
  "M08 merged:true not required":        (G, 'if [ "$mrc" -ne 0 ] || [ "${mline%%$\'\\t\'*}" != true ]; then', 'if [ "$mrc" -ne 0 ]; then'),
  "M09 GitHub's words not shown":        (G, '"${code:-none reported}" "$body" "$said" "$(pr_state)" >&2\n', '"${code:-none reported}" "" "" "$(pr_state)" >&2\n'),
- "M10 stderr of the call dropped":      (G, 'merr=$(cat "$merr_f" 2>/dev/null); rm', 'merr=""; rm'),
+ "M10 stderr of the call dropped":      (G, 'merr=$(cat "$merr_f" 2>/dev/null); drop_held', 'merr=""; drop_held'),
  "M11 refusal exits 0 (the row)":       (G, '"$said" "$(pr_state)" >&2\n  exit 3\n', '"$said" "$(pr_state)" >&2\n  exit 0\n'),
  # Flow 696adf23: every merge needs Sen's stamp at the head, --gated-sha included
  "M12 stamp only for a sensitive PR":   (G, 'if [ "$stamped" != 1 ]; then', 'if [ "$stamped" != 1 ] && [ -n "$hits" ]; then'),
@@ -96,7 +96,12 @@ M = {
  # dreamteam#810 Oracle N1: the base is read again before the refresh; a retargeted PR is refused, never PATCHed back
  "M68 base not re-read before refresh":    (G, '[ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted', 'true || { echo "NOT MERGED: $repo#$pr was retargeted'),
  # cb11 (2026-12-29): every exit between the file list's temp file and its removal removes it (run.sh refuses a leftover)
- "M69 the temp file's EXIT trap dropped":  (G, "trap 'rm -f -- \"$lerr_f\"' EXIT\n", ''),
+ "M69 the temp file's EXIT trap dropped":  (G, "hold_traps() { trap '[ -z \"$held\" ] || rm -rf -- \"$held\"' EXIT; ", "hold_traps() { "),
+ # Flow 2740076c (smol on dt#810, 8184099550): a HUP, INT or TERM to the group inside a temp file's window leaves nothing
+ "M70 no HUP trap":                         (G, " trap 'exit 129' HUP; }", " }"),
+ "M73 the file list's file not held":       (G, "\nheld=$lerr_f\n", "\n"),
+ "M74 the signature dir not held":          (G, "  held=$d\n", ""),
+ "M75 the merge answer's file not held":    (G, "\nheld=$merr_f\n", "\n"),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
@@ -116,27 +121,29 @@ mk() {
   # the signed stamp (Flow 9358f391): the suites make their throwaway key with tests/lib/sen-stamp-key.sh, and pr-merge.sh
   # reads scripts/lead-stamp.allowed_signers beside itself when DREAMTEAM_STAMP_SIGNERS is unset
   cp "$ROOT/scripts/pr-merge.sh" "$ROOT/scripts/pr-gate.sh" "$ROOT/scripts/cascade.sh" "$ROOT/scripts/lead-stamp.allowed_signers" "$WORK/t/scripts/"
-  cp "$ROOT/tests/test-pr-tools.sh" "$ROOT/tests/test-pr-merge-stamp.sh" "$ROOT/tests/test-pr-merge-gate-line.sh" "$WORK/t/tests/"
+  cp "$ROOT/tests/test-pr-tools.sh" "$ROOT/tests/test-pr-merge-stamp.sh" "$ROOT/tests/test-pr-merge-gate-line.sh" "$ROOT/tests/test-pr-merge-signal.sh" "$WORK/t/tests/"
   cp "$ROOT/tests/lib/sen-stamp-key.sh" "$WORK/t/tests/lib/"
 }
 suite() { # RC 0 = all passed; 1 = every failing suite failed by its own FAIL lines; anything else = BROKEN (rc 99)
-  local o1 o2 o3 r1 r2 r3 ok1 ok2 ok3
+  local o1 o2 o3 o4 r1 r2 r3 r4 ok1 ok2 ok3 ok4
   o1="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-tools.sh" </dev/null 2>&1)"; r1=$?
   o2="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-merge-stamp.sh" </dev/null 2>&1)"; r2=$?
   o3="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-merge-gate-line.sh" </dev/null 2>&1)"; r3=$?
-  OUT="$o1"$'\n'"$o2"$'\n'"$o3"
+  o4="$(timeout -k 5 300 bash "$WORK/t/tests/test-pr-merge-signal.sh" </dev/null 2>&1)"; r4=$?
+  OUT="$o1"$'\n'"$o2"$'\n'"$o3"$'\n'"$o4"
   # test-pr-tools exits 1 with a SUMMARY line; test-pr-merge-stamp exits with its count of FAILs and says so
   ok1=0; { [ "$r1" -eq 0 ] || { [ "$r1" -eq 1 ] && grep -q '^FAIL:' <<<"$o1" && grep -q '^SUMMARY:' <<<"$o1"; }; } && ok1=1
   ok2=0; { [ "$r2" -eq 0 ] || { grep -q "^pr-merge-stamp: $r2 FAILED$" <<<"$o2" && grep -q '^FAIL:' <<<"$o2"; }; } && ok2=1
   ok3=0; { [ "$r3" -eq 0 ] || { grep -q "^pr-merge-gate-line: $r3 FAILED$" <<<"$o3" && grep -q '^FAIL:' <<<"$o3"; }; } && ok3=1
-  if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ] && [ "$r3" -eq 0 ]; then RC=0
-  elif [ "$ok1" -eq 1 ] && [ "$ok2" -eq 1 ] && [ "$ok3" -eq 1 ]; then RC=1
+  ok4=0; { [ "$r4" -eq 0 ] || { grep -q "^pr-merge-signal: $r4 FAILED$" <<<"$o4" && grep -q '^FAIL:' <<<"$o4"; }; } && ok4=1
+  if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ] && [ "$r3" -eq 0 ] && [ "$r4" -eq 0 ]; then RC=0
+  elif [ "$ok1" -eq 1 ] && [ "$ok2" -eq 1 ] && [ "$ok3" -eq 1 ] && [ "$ok4" -eq 1 ]; then RC=1
   else RC=99; fi
 }
 
 mk; suite
 if [ "$RC" -ne 0 ]; then echo "BASELINE: FAILED (rc $RC); no mutant can be judged"; printf '%s\n' "$OUT" | grep -E 'FAIL' | head; exit 2; fi
-echo "BASELINE: $(printf '%s\n' "$OUT" | grep -E '^SUMMARY|pr-merge-(stamp|gate-line):' | tr '\n' ' ')"
+echo "BASELINE: $(printf '%s\n' "$OUT" | grep -E '^SUMMARY|pr-merge-(stamp|gate-line|signal):' | tr '\n' ' ')"
 red=0 problems=0 n=0
 names="$(python3 -B "$WORK/apply.py" --list)" && [ -n "$names" ] || { echo "MUTANT LIST: unreadable or empty; nothing was judged"; exit 2; }
 # an argument is a regex: judge only the mutants whose name matches it (so shards can run side by side)
