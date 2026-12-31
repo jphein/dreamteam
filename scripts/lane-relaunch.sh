@@ -39,8 +39,12 @@
 # regular file of ours. A log that cannot be written is skipped silently: the log never stops a relaunch, and no
 # signal from its write (SIGXFSZ) reaches this shell.
 #
-# It only RESUMES (claude --resume <the record's sid>): it never starts a fresh session. For a fresh one, end the
-# lane, then scripts/lane-launch.sh <name> --cwd DIR [--model M] [--brief ...] with no --sid.
+# It RESUMES (claude --resume <the record's sid>). Only a record with NO session id is started FRESH, the lane-launch.sh
+# form without --sid (friction row 2026-12-30 16:46: after a cold boot two registered lanes were skipped for a missing
+# id and stayed down two hours); the line and the brief both say that nothing was resumed, and the new session's own
+# SessionStart hook writes its id into the record. A record whose session id cannot be resumed is still skipped, never
+# started fresh: a conversation exists somewhere, and a person decides. To replace a lane's session with a fresh one,
+# end the lane, then scripts/lane-launch.sh <name> --cwd DIR [--model M] [--brief ...] with no --sid.
 #
 # For every record of scripts/lane-registry.sh whose host is this host, in name order, ONE line says what happened:
 #   parked                         never started (the record says so, or the parked-lanes file names it)
@@ -51,7 +55,8 @@
 #                                  stderr. Change the record: lane-registry.sh record <name> --model <a claude-opus id>
 #   not started: ubox0 …           this host is ubox0, which carries no lane, and no dated --host-reason was given; stderr
 #   not started: its settings …    the lane's sidecar <name>.settings is refused (lane_settings in the lib says why)
-#   skipped: …                     no session id, a cwd that is gone, a session id whose transcript is gone or is
+#   started fresh (no session …)   as "relaunched" below, for a record with no session id (see above)
+#   skipped: …                     a cwd that is gone, a session id whose transcript is gone or is
 #                                  NOT under the project dir of the record's own directory (see "What may be resumed")
 #   relaunched, brief submitted    started in its own tmux session, and the one-line brief was typed and taken
 #   relaunched, brief NOT …        started, but Claude did not show its prompt in time, the line is still in the box,
@@ -172,6 +177,7 @@ rearm_dump() { local f d m now; now=$(date +%s)
   done
   printf '%s' "$1/scratch/rearm-crons-$today.md"; return 1; }
 BRIEF0=$BRIEF
+FRESH_NOTE="No session id was recorded for this lane, so this is a NEW session and nothing was resumed."
 # as if down: what is there NOW ends every line of a lane (xreview r1+r2 on PR 587: parked, --only and refused records too).
 # alive and has-session read tmux by the lane's name alone, so a refused record gets its note too.
 now_of() {   # now_of <name> [session]
@@ -224,34 +230,35 @@ while IFS= read -r name; do
   lane_model_ok "$model" || { say "lane $name: not started: its record says $model, and $LANE_MODEL_RULE$now" >&2; rc=1; continue; }
   lane_host_ok "$HOST" "$HREASON" || { say "lane $name: not started: $LANE_HOST_RULE$now" >&2; rc=1; continue; }
   ! lane_host_is_ubox0 "$HOST" || say "lane $name: on $HOST, reason given: $HREASON" >&2
-  [ -n "$sid" ] || { say "lane $name: skipped: no session id recorded$now"; rc=1; continue; }
   [ -d "$cwd" ] || { say "lane $name: skipped: its directory $cwd is not there$now"; rc=1; continue; }
-  resumable "$cwd" "$sid"
+  if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else true; fi     # no session id: nothing to resume, a fresh start
   case "$?" in
     0) ;;
     1) say "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)$now"; rc=1; continue ;;
     *) say "lane $name: skipped: session ${sid%%-*} was not made in this lane's directory $cwd (a stale or foreign record)$now"; rc=1; continue ;;
   esac
   if ! st=$(lane_settings "$name"); then say "lane $name: not started: its settings file $DIR/$name.settings is refused$now"; rc=1; continue; fi
-  BRIEF=$BRIEF0; dump=""
+  BRIEF=$BRIEF0; dump=""; did="relaunched (resume ${sid%%-*})"
+  [ -n "$sid" ] || { did="started fresh (no session id recorded)"; BRIEF="$BRIEF0 $FRESH_NOTE"; }
   if [ -n "$ONLY" ]; then
     if ! dump=$(rearm_dump "$cwd"); then
       say "lane $name: not started: no fresh cron dump at $dump (the lane writes its CronList there before it is ended; none: write none)$now"; rc=1; continue
     fi
-    BRIEF="$BRIEF0 Re-arm your session crons from $dump now, then CronList to confirm."
+    BRIEF="$BRIEF Re-arm your session crons from $dump now, then CronList to confirm."
     case "$BRIEF" in *[[:cntrl:]]*) say "lane $name: not started: the brief with the dump path is not one plain line$now"; rc=1; continue ;; esac
   fi
-  if [ "$DRY" = 1 ]; then say "lane $name: would relaunch (resume ${sid%%-*} in $cwd${model:+, model $model}${st:+, settings $st}${dump:+, crons from $dump})$now"; continue; fi
+  if [ "$DRY" = 1 ]; then w="would relaunch (resume ${sid%%-*} in"; [ -n "$sid" ] || w="would start fresh (no session id recorded, in"
+    say "lane $name: $w $cwd${model:+, model $model}${st:+, settings $st}${dump:+, crons from $dump})$now"; continue; fi
   if ! pane=$(launch "$name" "$cwd" "$sid" "$model" "$ses"); then say "lane $name: tmux could not start its session"; rc=1; continue; fi
   started=$((started + 1))
-  [[ "$pane" =~ ^%[0-9]+$ ]] || { say "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: tmux did not name the new pane"; rc=1; continue; }
+  [[ "$pane" =~ ^%[0-9]+$ ]] || { say "lane $name: $did, brief NOT typed: tmux did not name the new pane"; rc=1; continue; }
   brief "$pane"
   case "$?" in
-    0) say "lane $name: relaunched (resume ${sid%%-*}), brief submitted" ;;
-    1) say "lane $name: relaunched (resume ${sid%%-*}), brief NOT typed: no prompt after ${READY_S} s"; rc=1 ;;
-    3) say "lane $name: relaunched (resume ${sid%%-*}), brief NOT confirmed: no input box on its screen after Enter"; rc=1 ;;
-    4) say "lane $name: relaunched (resume ${sid%%-*}), brief NOT confirmed: no parser"; rc=1 ;;
-    *) say "lane $name: relaunched (resume ${sid%%-*}), brief NOT submitted: the line is still in the input box"; rc=1 ;;
+    0) say "lane $name: $did, brief submitted" ;;
+    1) say "lane $name: $did, brief NOT typed: no prompt after ${READY_S} s"; rc=1 ;;
+    3) say "lane $name: $did, brief NOT confirmed: no input box on its screen after Enter"; rc=1 ;;
+    4) say "lane $name: $did, brief NOT confirmed: no parser"; rc=1 ;;
+    *) say "lane $name: $did, brief NOT submitted: the line is still in the input box"; rc=1 ;;
   esac
 done < <(for f in "$DIR"/*.lane; do [ -e "$f" ] || [ -L "$f" ] || continue; b=${f##*/}; printf '%s\n' "${b%.lane}"; done | LC_ALL=C sort)
 # an explicit --only that matches no lane of this host is a failure, never "no lane is registered" (xreview r3 on PR 587).
