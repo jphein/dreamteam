@@ -243,7 +243,7 @@
 # (`at= by= host= class= ticket= who= reason=`). The marked ticket counts no ticket ahead of it and every other
 # waiter counts it ahead, so it takes the next free slot; nothing else changes order. It never stops a running job and
 # takes one slot like any run; a waiter that wins a slot and then finds the marked ticket ahead of it gives the slot
-# back. The mark goes when its ticket leaves the line (started, or gave up). --queue lists the marked ticket first
+# back, and so does one that holds the slot over the admission cap, at each reading, while its job has not started. The mark goes when its ticket leaves the line (started, or gave up). --queue lists the marked ticket first
 # with its reason ("next" in JSON, null on the others); a waiter's still-waiting line names it.
 #
 # --queue is a read for a gate-hosts card: who holds this host's lock (from the holder file, since when) and the live
@@ -1567,6 +1567,12 @@ jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never
   return 0
 }
 
+mark_waits() {   # 0: the lead's next mark names ANOTHER waiter that could take our slot now (not set aside, not frozen, no other slot free)
+  local mk
+  mk=$(markname) && [ "$mk" != "$ME" ] || return 1
+  ME="" scan   # with no place of our own in line, only the mark counts
+  [ "$AHEAD" -gt 0 ] && [ "$(nfree)" = 0 ]
+}
 have=0   # set ONLY by a flock that succeeded: any other way out of the loop below (an error included) never runs CMD
 # The deadline in microseconds (xreview r3 of 571, finding 1): integer SECONDS rounds, so a check "before the deadline"
 # could pass most of a second after it. EPOCHREALTIME (bash 5; its decimal mark follows the locale, so only its digits
@@ -1642,6 +1648,7 @@ lane_claim() {   # holding slot $SLOT on fd 9: 0 = ours (our holder file is writ
   return 0
 }
 underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
+while :; do   # once more only when the admission wait below gives the slot to the lead's next mark
 while :; do
  while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
@@ -1762,7 +1769,7 @@ if [ "$ADMIT" = 1 ]; then
   # the settle record (see THE SETTLE RECORD in the header): written whole, then renamed; read only as a regular file
   recwrite() { printf '%s\n' "$(now_us)" > "$AREC.$$" && mv -f -- "$AREC.$$" "$AREC"; }
   recread() { REC=""; [ -f "$AREC" ] && [ ! -L "$AREC" ] && { IFS= read -r -n 24 REC < "$AREC"; } 2>/dev/null; [[ "$REC" =~ ^[0-9]{1,20}$ ]] || REC=""; }
-  admit() {   # 0: under the cap, fd $AFD holding the admission lock, the record written; 1: not within --wait (said)
+  admit() {   # 0: under the cap, fd $AFD holding the admission lock, the record written; 1: not within --wait (said); 2: the slot goes to the lead's next mark
     local rd rc p l np lim over reading s mt reads=0 settled=""
     while :; do
       if ! flock -n "$AFD"; then   # another start's reading or settle: wait for it, never past the deadline
@@ -1818,14 +1825,25 @@ if [ "$ADMIT" = 1 ]; then
       flock -u "$AFD"
       [ "$WAIT" -gt 0 ] || { echo "heavy-run: admission: ${MYID:-this host} over the cap: $reading; not waiting (--wait 0); CMD not run" >&2; return 1; }
       before_dl || { echo "heavy-run: admission: ${MYID:-this host} still over the cap at the ${WAIT}s deadline: $reading; CMD not run" >&2; return 1; }
+      ! mark_waits || return 2
       s=$(left_us); [ "$s" -le $((APOLL * 1000000)) ] || s=$((APOLL * 1000000))
       echo "heavy-run: admission: ${MYID:-this host} over the cap: $reading; reading again in $(us_s "$s" | sed 's/\.\?0*$//')s (HEAVY_RUN_MAX_LOAD, HEAVY_RUN_MAX_PAYLOAD)" >&2
       sleep "$(us_s "$s")" 9>&- {AFD}>&-
       before_dl || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the ${WAIT}s deadline: $reading; CMD not run" >&2; return 1; }
     done
   }
-  admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+  admit; ar=$?
+  if [ "$ar" = 2 ]; then   # our ticket back in its old place, set aside for the mark, then the slot goes: both under the queue lock
+    exec {AFD}>&-
+    echo "heavy-run: the lead's next mark is waiting and this job has not started (over the admission cap): the slot is let go to it$(nextsays)" >&2
+    exec {QFD}>>"$QLK" || { echo "heavy-run: cannot open $QLK; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+    flock -w 10 "$QFD"; mark next; marked=next; rm -f -- "$HOLDER"; flock -u 9; flock -u "$QFD"; have=0
+    nap; continue
+  fi
+  [ "$ar" = 0 ] || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 fi
+break
+done
 t_run=$SECONDS; w_in=$((t_run - t_in))
 HOLDMAX=0
 if [ "$CLASS" = heavy ]; then
