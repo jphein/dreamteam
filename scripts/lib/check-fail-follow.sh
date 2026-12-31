@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-# dreamteam - scripts/lib/check-fail-follow.sh: follow THIS host's user journal and print each new CHECK fail once.
-# Only this host's user journal is followed; other hosts' fails are out of scope here.
+# dreamteam - scripts/lib/check-fail-follow.sh: follow ONE host's user journal and print each new CHECK fail once: this
+# host's, or with CHECK_FAIL_HOST=<host> that host's over ssh (sen-watch.sh starts one of these per listed host).
+# A HOST OVER SSH has a state dir of its own, $STATE/hosts/<host>: its own lock, fifo and state file, so one follower per
+# host and no mixing of two hosts' records. " (on <host>)" ends its lines (at the end: watch-once.sh matches the start).
+# It is tried again every 60 s. A host that cannot be read is SAID, once per outage, when it lasted
+# CHECK_FAIL_UNREAD_AFTER s (600): unread-since and unread-said in its state dir hold that over a restart, and the deduper
+# removes both at the first journal line it reads (CHECK_FAIL_READ_MARKS). A host that is back is no line.
+# An ssh that connects and then says nothing is no reading either: without a journal line in CHECK_FAIL_FIRST_LINE s (30)
+# the deduper ends, which ends the source, and the host counts as unread. A dead line later on is ServerAlive's (90 s).
 # Source: `journalctl --user -f -n 200 -o short-iso-precise`. There is NO cursor file: every restart re-reads the last
 # 200 lines, and the deduper ignores any line older than the recorded one for its name (see its header for the rules and
 # the KNOWN GAPS: a clock stepped backwards, no durable pending position, the 2000-name cap).
@@ -15,7 +22,16 @@
 # (one pass), CHECK_FAIL_PRINT_CMD=1 (print the source command and exit), CHECK_FAIL_HOLD_READER=N (delay the deduper N s),
 # CHECK_FAIL_KILL_SOURCE=1 (kill the source right after launch, before it opens the fifo). SEN_WATCH_STATE (the state dir) is not a hazard.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"; mkdir -p "$STATE" 2>/dev/null
+STATE="${SEN_WATCH_STATE:-$HOME/.local/state/sen-watch}"
+host="${CHECK_FAIL_HOST:-}"
+if [ -n "$host" ]; then   # it becomes an ssh argument and a directory name
+  [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "check-fail: not a host name: $host" >&2; exit 22; }
+  STATE="$STATE/hosts/$host"
+  export CHECK_FAIL_READ_MARKS="$STATE/unread-since:$STATE/unread-said"
+  [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] || CHECK_FAIL_FIRST_LINE=30
+  export CHECK_FAIL_FIRST_LINE="${CHECK_FAIL_FIRST_LINE:-30}"
+fi
+mkdir -p "$STATE" 2>/dev/null
 # SETUP FAILS OPEN (a fail never goes silent): a setup problem is one stderr line per kind, never an exit. The runtime dir
 # lock and the fifo live ONLY in $STATE: ONE lock dir, no fallback, so two followers (and so two dedupers that could
 # disagree about one name) cannot exist. If $STATE cannot hold the lock (missing and not creatable, unwritable) the
@@ -38,11 +54,13 @@ else
     *) warn1 flock "flock failed (status $frc); running without the single-follower lock" ;;
   esac
 fi
-SRC='journalctl --user -f -n 200 -o short-iso-precise'; BACKOFF=5
+SRC='journalctl --user -f -n 200 -o short-iso-precise'; BACKOFF=5; UNREAD_AFTER=600
+[ -z "$host" ] || { BACKOFF=60; REMOTE="exec ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -- $host '$SRC'"; }
 if [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ]; then
-  SRC="${SEN_WATCH_CHECK_SRC:-$SRC}"; BACKOFF="${CHECK_FAIL_BACKOFF:-5}"
+  SRC="${SEN_WATCH_CHECK_SRC:-$SRC}"; BACKOFF="${CHECK_FAIL_BACKOFF:-$BACKOFF}"; UNREAD_AFTER="${CHECK_FAIL_UNREAD_AFTER:-$UNREAD_AFTER}"
   if [ "${CHECK_FAIL_PRINT_CMD:-0}" = 1 ]; then echo "$SRC"; exit 0; fi
 fi
+[ -z "$host" ] || SRC=$REMOTE
 # On exit, when this shell leads its own process group (sen-watch starts it under setsid), the whole group is ended.
 fifo=
 cleanup() { trap - EXIT TERM; [ -n "$fifo" ] && rm -f "$fifo"; [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] && kill -TERM -- "-$$" 2>/dev/null; }
@@ -50,6 +68,16 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
+unread() {   # the source ended: since when is the host unread; said once, printed before it is marked (a repeat beats a lost line)
+  [ -n "$host" ] || return 0
+  local since now; now=$(date +%s); since=$(cat "$STATE/unread-since" 2>/dev/null)
+  case "$since" in ''|*[!0-9]*) since=$now; { echo "$now" > "$STATE/unread-since"; } 2>/dev/null || warn1 since "cannot write $STATE; how long $host is unread is not known" ;; esac
+  [ $((now - since)) -ge "$UNREAD_AFTER" ] && [ ! -e "$STATE/unread-said" ] && [ -z "${warned[since]:-}" ] || return 0
+  # watch-once.sh ends the watch on this very line: its TERM waits until the mark is written too
+  trap '' TERM INT HUP
+  printf '[check-fail] cannot read %s since %s: its CHECK fails are not seen (said once per outage)\n' "$host" "$(date -d "@$since" '+%m-%d %H:%M')" && : > "$STATE/unread-said"
+  trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+}
 [ -n "$RT" ] && rm -f "$RT"/check-fail.fifo.* 2>/dev/null     # we hold the lock: any other fifo is a stale one
 while true; do
   # the source writes into a fifo the deduper reads, so this shell holds both pids (a pipeline would hide them); with
@@ -68,6 +96,7 @@ while true; do
     exec 8<&-
     wait $dpid
     kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+    unread
     [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ "${CHECK_FAIL_ONCE:-0}" = 1 ] && exit 0
     sleep "$BACKOFF" 9>&- &
     wait $!
@@ -92,6 +121,7 @@ while true; do
     wait "$dpid"
   fi
   kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -f "$fifo"
+  unread
   [ "${CHECK_FAIL_TEST_MODE:-}" = 1 ] && [ "${CHECK_FAIL_ONCE:-0}" = 1 ] && exit 0
   sleep "$BACKOFF" 9>&- &
   wait $!

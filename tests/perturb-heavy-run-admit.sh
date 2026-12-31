@@ -173,5 +173,10 @@ mutant "$MS" "meter: a gone pid is unknown"   '{ [ ! -e "$PROC/$pid" ] || cant "
 mutant "$MS" "meter: any ssh mention excluded" 'ssh) sshrun && return 0 ;;' 'ssh) for s in "${A[@]:1}"; do [[ "$s" != *heavy-run.sh* ]] || return 0; done ;;' 'ssh option mention|ssh cat mention'
 mutant "$MS" "meter: any command word excluded" '[[ "$c" =~ $re ]]' '[[ "$c" == *heavy-run.sh* ]]' 'ssh cat mention'
 mutant "$MS" "meter: option values not skipped" '      -[BbcDEeFIiJLlmOoPpQRSWw]) i=$((i + 2)) ;;' '      -[BbcDEeFIiJLlmOoPpQRSWw]) i=$((i + 1)) ;;' 'ssh -i value'
+# the lead's next mark reaches a run that holds the slot over the cap (2026-12-30)
+mutant "$S" "mark: a waiting mark is ignored"  '! mark_waits || return 2' ':' 'mark-admit: order '
+mutant "$S" "mark: a set-aside mark counts"    '[ "$AHEAD" -gt 0 ] && [ "$(nfree)" = 0 ]' '[ "$(nfree)" = 0 ]' 'mark-admit: a mark on a ticket set aside'
+mutant "$S" "mark: the slot is kept"           'rm -f -- "$HOLDER"; flock -u 9; flock -u "$QFD"; have=0' 'rm -f -- "$HOLDER"; flock -u "$QFD"; have=0' 'mark-admit: order '
+mutant "$S" "mark: letting go is not said"     'the slot is let go to it$(nextsays)' 'the slot goes' 'mark-admit said: '
 echo "$n mutants, problems=$problems (logs: $LOGS)"
 [ $problems -eq 0 ]

@@ -41,6 +41,10 @@ state file records (loaded fine, so recorded successfully by some run). An unwri
 state file, or a lock file that cannot be opened never silences a fail: each is treated as "no record" (and the
 process's own memory of what it printed and saw takes over), so the fail prints.
 
+Environment, set by check-fail-follow.sh for a host read over ssh: CHECK_FAIL_HOST puts " (on <host>)" at the end of each
+printed line; CHECK_FAIL_READ_MARKS is two file names with a ":" between, removed at the first line that starts as a journal
+line does (the host is read; a login banner is not a reading); without such a line in CHECK_FAIL_FIRST_LINE s: exit 3.
+
 KNOWN GAPS (documented, not fixed; this is a watch, not a ledger):
  (a) A clock stepped BACKWARDS makes later journal lines look older than the record: they are ignored until the clock
      passes the record's time.
@@ -70,6 +74,7 @@ FUTURE = 86400        # a line more than a day ahead of the host clock is not be
 NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 CTRL = re.compile(r'[\x00-\x1f\x7f]')
 JLINE = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:[+-]\d\d:?\d\d|Z)) \S{1,64} \S{1,128}: (CHECK .*)$')
+ON = ' (on %s)' % os.environ['CHECK_FAIL_HOST'] if os.environ.get('CHECK_FAIL_HOST') else ''
 _warned = set()
 _seen = {}            # name -> set of fail digests this process has printed; consulted ONLY while the state cannot be written
 _eff = {}             # name -> [ts, digest, text]: the latest state this process saw whose save FAILED; it overrides the
@@ -357,7 +362,7 @@ def handle(path, lockf, line):
         state[name] = [t, dig, cur]
         if announce:
             try:
-                sys.stdout.write('[check-fail] ' + ('CHECK %s %s %s' % (name, status, rest))[:200] + '\n')
+                sys.stdout.write('[check-fail] ' + ('CHECK %s %s %s' % (name, status, rest))[:200] + ON + '\n')
                 sys.stdout.flush()
             except (OSError, ValueError, AttributeError):   # EPIPE, a closed file, or no stdout at all (fd 1 closed)
                 print('check-fail-dedupe: cannot write stdout; not saved', file=sys.stderr)
@@ -414,10 +419,22 @@ def main(argv):
             finally:
                 fcntl.flock(lockf, fcntl.LOCK_UN)
     inp = sys.stdin.buffer
+    marks = [m for m in os.environ.get('CHECK_FAIL_READ_MARKS', '').split(':') if m]
+    if marks:                               # nothing is printed or saved before the first journal line, so nothing is cut
+        signal.signal(signal.SIGALRM, lambda *_: os._exit(3))
+        signal.alarm(int(os.environ.get('CHECK_FAIL_FIRST_LINE') or 30))
     while True:
         raw = inp.readline(MAXLINE + 1)
         if not raw:
             break
+        if marks and re.match(rb'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', raw):
+            signal.alarm(0)
+            for m in marks:
+                try:
+                    os.unlink(m)
+                except OSError:
+                    pass
+            marks = []
         if len(raw) > MAXLINE and not raw.endswith(b'\n'):
             while True:                      # drain the rest of an over-long line
                 more = inp.readline(MAXLINE)
