@@ -33,7 +33,12 @@ mutant outage-said-each-try  $FF ' && [ ! -e "$STATE/unread-said" ]' ''
 mutant outage-said-at-once   $FF '[ $((now - since)) -ge "$UNREAD_AFTER" ]' 'true'
 mutant outage-start-forgotten $FF "case \"\$since\" in ''|*[!0-9]*)" "case \"\$since\" in *)"
 mutant outage-not-ended      $FF 'export CHECK_FAIL_READ_MARKS="$STATE/unread-since:$STATE/unread-said"' ':'
-mutant marks-not-removed     $DD 'os.unlink(marks.pop())' 'marks.pop()'
+mutant marks-not-removed     $DD 'os.unlink(m)' 'pass'
+mutant hang-is-no-outage      $DD 'signal.alarm(int(' '(int('
+mutant quiet-host-dropped     $DD '            signal.alarm(0)
+' ''
+mutant any-line-is-a-reading  $DD "if marks and re.match(rb'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', raw):" 'if marks:'
+mutant hang-ends-with-noise   $DD 'signal.signal(signal.SIGALRM, lambda *_: os._exit(3))' 'pass'
 mutant host-not-named        $DD "[:200] + ON + " "[:200] + "
 mutant host-cut-off          $DD "% (name, status, rest))[:200] + ON + " "% (name, status, rest) + ON)[:200] + "
 mutant no-other-host         $SW '  CFH_PIDS+=("$!")
