@@ -87,7 +87,7 @@
 # (HEAVY_RUN_HOSTS, the default above) and not in the lane-host list (HEAVY_RUN_LANE_HOSTS, default "serialhub"; both
 # read as HOST LISTS, below). A lane host is a gate host that is also a lane's own host (2026-12-21: a lane
 # on serialhub could run its mutant records nowhere on its own host, the perturb bar refusing them as heavy jobs and this
-# refusal as small ones); there --small runs as on any other host, perturb and mutant jobs included. An empty
+# refusal as small ones); there --small runs perturb and mutant jobs too. An empty
 # HEAVY_RUN_LANE_HOSTS makes every gate host gate-only, as before. The job runs as `ionice -c3 nice -n 15 -- CMD`. Small jobs run
 # one at a time through their OWN lock, HEAVY_RUN_SMALL_LOCK (default ~/.cache/heavy-small.lock), with the same queue,
 # holder file and waits as the heavy lock, which they never touch: a small job never waits on a heavy one, nor a heavy
@@ -136,9 +136,15 @@
 #   when a CMD word's last path part names perturb or mutant, or the job script CMD runs (its program, or an
 #   interpreter's first operand, past env, timeout, nice and the like) is a readable file with such a word on a line that
 #   is not a comment, read whole (Flow 6c4676a8, 80c91003: a data file the job reads is not looked at). Run those with
-#   --small on the lane's own host (a lane host on the gate list
+#   --small on a lane host (HEAVY_RUN_LANE_HOSTS; one on the gate list
 #   included: the bar is for heavy runs only, and HEAVY_RUN_LANE_HOSTS never lifts it). The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
+# - NO-MUTANT HOSTS (Flow 8c7cfe5b, 2026-12-30: a mutant batch in the small slot took the lead host to load 10 and 9 GB of
+#   swap, and speech recognition there to 44.6 s): a host in HEAVY_RUN_NO_MUTANT_HOSTS (default "familiar"; empty = none;
+#   read as HOST LISTS) runs no perturbation or mutant run in ANY class: small, long, a heavy run, one shard of a set, or a
+#   heavy run sent there by --host. 22, CMD not run, before any ticket. The job is judged as for the PERTURB BAR, by name
+#   and one level deep, except that a file named test-* or test_* is a suite whatever its name or text says, so a single
+#   suite runs there as before; a mutant job that names itself nothing of the kind is not seen. One mutant is refused like a batch: the names do not say how many.
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
@@ -285,9 +291,9 @@
 #   compared against it. A nonzero job exit is the run's status as it is, unread. Without the flag nothing changes.
 #   Detached, capped and --host runs carry it.
 #
-# HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS; one reader, hostlist(), for the --small refusal, the perturb bar and
-# --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
-# entry is lowercased. Both lists, and an explicit --host, are read once, before any class goes its way: a heavy job,
+# HOST LISTS (HEAVY_RUN_HOSTS, HEAVY_RUN_LANE_HOSTS, HEAVY_RUN_NO_MUTANT_HOSTS; one reader, hostlist(), for the --small
+# refusal, the perturb bar, the no-mutant hosts and --host auto): entries are separated by spaces, tabs, newlines, commas or semicolons; an empty entry is skipped; every
+# entry is lowercased. The lists, and an explicit --host, are read once, before any class goes its way: a heavy job,
 # --small, --probe (heavy or small), --host, --detach and the cap alike. An entry (or --host) that is not a host name is
 # 22, CMD not run, nothing started: a list that cannot be read never silently drops a gate host. A host name: labels
 # split by dots, each 1-63 of a-z, 0-9 and hyphens, never starting or ending with a hyphen, none empty; one root dot
@@ -717,11 +723,13 @@ if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ]; then
   if [ "$AMAXPAY" != 0 ] || [ -z "$AMAXLOAD" ] || awk -v m="$AMAXLOAD" 'BEGIN { exit !(m > 0) }'; then ADMIT=1; fi
 fi
 GATES=${HEAVY_RUN_HOSTS-serialhub gpu0 gpu1}   # the gate hosts: --host auto's list, and where --small never runs
+NOMUT=${HEAVY_RUN_NO_MUTANT_HOSTS-familiar}   # hosts where no class runs a perturbation or mutant run (NO-MUTANT HOSTS)
 LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane's own host: --small runs there (see the header)
-# Both lists, an explicit --host and this host's name are read here, once, before any class goes its way (a heavy job,
+# The lists, an explicit --host and this host's name are read here, once, before any class goes its way (a heavy job,
 # --small, --probe, --host, --detach, the cap): a list that cannot be read is 22 for every one of them (HOST LISTS).
 hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}")
 hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}")
+hostlist HEAVY_RUN_NO_MUTANT_HOSTS "$NOMUT"; NL=("${HL[@]}")
 if [ -n "$HOST" ] && [ "$HOST" != auto ]; then okname "$(lc "$HOST")" || { echo "heavy-run: not a host name: $(clean "$HOST" 64)" >&2; exit 22; }; fi
 myname() {   # sets MYNAME; 0 only when a hostname call succeeded and the whole of what it gave is a host name (HOST LISTS)
   MYNAME=$(hostname -s 2>/dev/null) || MYNAME=$(hostname 2>/dev/null) || { MYNAME=""; return 1; }
@@ -797,6 +805,18 @@ perturbish() {   # a CMD word whose last path part names perturb/mutant, or the 
   hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -ciE 'perturb|mutant')
   [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
 }
+mutantrun() {   # perturbish, but a file named test-* or test_* is a suite whatever its name or text says (see NO-MUTANT HOSTS)
+  local a; local -a v=()
+  for a in "$@"; do [[ "${a##*/}" =~ ^test[-_] ]] && a=/dev/null; v+=("$a"); done
+  perturbish "${v[@]}"
+}
+if [ "$PROBE" = 0 ] && [ "$HOST" != auto ]; then   # every class (see NO-MUTANT HOSTS in the header)
+  tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); nomut=0
+  for h in "${NL[@]}"; do [ "$(ident "$h")" != "$tgt" ] || nomut=1; done
+  if [ "$nomut" = 1 ] && mutantrun "$@"; then
+    echo "heavy-run: no perturbation or mutant run on this host ($(clean "$tgt" 64), in HEAVY_RUN_NO_MUTANT_HOSTS), in any class: it slows the live speech there. Run it with --small on a lane host (${LL[*]:-none listed}); a single test suite still runs here. CMD not run" >&2; exit 22
+  fi
+fi
 FULLRE='(^|[^A-Za-z0-9_.-])tests/run\.sh($|[^A-Za-z0-9_.-])'
 fullrun() {   # a CMD word, or a line of the job script CMD runs that is not a comment, names tests/run.sh (see HOLD CAP)
   local a script hits
@@ -810,7 +830,7 @@ if [ "$CLASS" = heavy ] && [ "$PROBE" = 0 ]; then   # the perturb bar (see the h
   if [ "$HOST" = auto ]; then ongate=1
   else tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); for g in "${GL[@]}"; do [ "$(ident "$g")" != "$tgt" ] || ongate=1; done; fi
   if [ "$ongate" = 1 ] && perturbish "$@"; then
-    echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on the lane's own host" >&2; exit 22
+    echo "heavy-run: a perturbation or mutant run never runs on a gate host (2026-12-20 rule): run it with --small on a lane host (${LL[*]:-none listed})" >&2; exit 22
   fi
 fi
 readsshard() {   # a CMD word, or a non-comment line of the job script CMD runs, names HEAVY_RUN_SHARD or heavy_run_shard_take
