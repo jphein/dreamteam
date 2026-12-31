@@ -19,11 +19,11 @@ case "$*" in
   *"/git/trees/$HEAD"*) f=$T/root.json ;;
   *"/git/trees/$DOTGH"*) f=$T/dotgithub.json ;;
   *"/compare/main...$HEAD"*) cat "$T/files"; exit 0 ;;
-  *"/issues/7/comments"*) printf 'page\nc'; printf 'sen-stamp: %s' "$HEAD" | base64 -w0; echo; exit 0 ;;
+  *"/issues/7/comments"*) printf 'page\nc'; printf '%s' "$SS" | base64 -w0; echo; exit 0 ;;
   *"--jq .changed_files"*) echo 1; exit 0 ;;
   *"--jq .head.sha"*) echo "$HEAD"; exit 0 ;;
   *"/pulls/7"*"(.draft|tostring)"*) f=$T/pr.json ;;
-  *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\n' "$HEAD"; exit 0 ;;
+  *"/pulls/7"*) printf 'title\t7\tbr\tmain\t%s\tmain\n' "$HEAD"; exit 0 ;;
   *) echo "fake: unexpected call: $*" >&2; exit 9 ;;
 esac
 [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -34,7 +34,10 @@ chmod +x "$t/gh"
 printf '{"head":{"sha":"%s"},"draft":false,"state":"open"}\n' "$HEAD" > "$t/pr.json"
 printf 'src/app.py\n' > "$t/files"
 DOTGH=1111111111111111111111111111111111111111
-export T="$t" HEAD DOTGH DREAMTEAM_GH="$t/gh"
+. "$(dirname "$0")/lib/sen-stamp-key.sh"   # a THROWAWAY key in this test's temp dir (Flow 9358f391)
+sen_stamp_key "$t/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
+SS=$(sen_stamp o/r 7 "$HEAD") || { echo "FAIL: no throwaway stamp"; exit 1; }
+export T="$t" HEAD DOTGH SS DREAMTEAM_GH="$t/gh"
 # tree <file> <truncated> [path:type:sha]...: one git tree answer
 tree(){ local f=$1 tr=$2 e j=""; shift 2; for e in "$@"; do IFS=: read -r a b c <<<"$e"; j="$j${j:+,}{\"path\":\"$a\",\"type\":\"$b\",\"sha\":\"$c\"}"; done
   printf '{"tree":[%s],"truncated":%s}\n' "$j" "$tr" > "$t/$f"; }
@@ -61,6 +64,8 @@ accepted(){ # <line>: run it; true when pr-merge.sh takes the head as gated and 
   local c; c=$(named "$1"); [ -n "$c" ] || { mout="no command"; return 1; }
   : > "$t/calls"; mout=$(bash -c "$c" 2>&1) && grep -qF "gate skipped: caller already cleared ${HEAD:0:8}" <<<"$mout" && ! grep -q -- "-X PUT" "$t/calls"; }
 accepted "$line" && ok "pr-merge.sh accepts the printed command as a dry run, and nothing is merged" || bad "printed command: $mout"
+SS="sen-stamp: $HEAD" accepted "$line" && bad "control: the printed command ran on an unsigned stamp: $mout" || { grep -q "has no Sen stamp" <<<"$mout" \
+  && ok "control: on an unsigned stamp the same command is refused" || bad "control, unsigned: $mout"; }
 printf '.github/workflows/x.yml\n' > "$t/files"
 accepted "$line" && ok "and on a PR that touches a sensitive path" || bad "printed command, sensitive: $mout"
 printf 'src/app.py\n' > "$t/files"
