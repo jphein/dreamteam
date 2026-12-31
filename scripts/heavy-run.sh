@@ -146,7 +146,8 @@
 #   list the PERTURB BAR reads too), one level deep: --who, the last path part of each CMD word, and the job script's lines
 #   that are not comments; when no job script can be read (inline code, a missing file), every CMD word in full, paths too.
 #   A file named test-* or test_* is a suite whatever its name or text says, so a single suite runs there as before; a
-#   mutant job that names itself nothing of the kind is not seen. One mutant is refused like a batch: the names do not say how many.
+#   mutant job that names itself nothing of the kind is not seen, nor one named only by its directory, one behind flock, one
+#   that inline code sources under a plain name, nor any --side job (it skips the PERTURB BAR too). One mutant is refused like a batch: the names do not say how many.
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
@@ -763,7 +764,7 @@ jobscript() {   # the readable script CMD runs, printed; 1 when there is none
   while [ "$i" -lt "$n" ]; do
     w=${v[$i]}
     case "${w##*/}" in
-      env|timeout|nice|ionice|nohup|setsid|stdbuf|chrt|taskset|time)
+      env|timeout|nice|ionice|nohup|setsid|stdbuf|chrt|taskset|time|no_live_hosts.sh)   # the last runs a suite with no live host in reach
         i=$((i + 1))
         while [ "$i" -lt "$n" ]; do
           case "${v[$i]}" in
@@ -802,7 +803,9 @@ MUTNAMES=(
   'perturb'                                                  # perturb-x.sh, x-perturb.sh, perturb_x.py
   'mutant'                                                   # mutants-x.py, x_mutants.py
   'breaks[a-z0-9_-]*\.(sh|py)'                               # breaks.py, dtbreaks.sh, zcbreaks2.sh
-  '(^|[^a-z0-9])mut(ate)?([-_][a-z0-9_-]*)?\.(sh|py)'        # mutate.sh, mutate-x.sh, x-mut.sh
+  'mut(ate|s|p|job)?([0-9]+[a-z]?)?([-_][a-z0-9_-]*)?\.(sh|py)'   # mutate-x.sh, x-mut.sh, jdmut2.sh, mutjob.sh, mutp-1.sh
+  '(^|[^a-z])pert[0-9]*\.(sh|py)'                            # green-pert.sh
+  '(^|[^a-z0-9])mut[[:space:]]*\(\)'                         # a job script with a mut() helper
 )
 MUTRE=$(IFS='|'; printf '%s' "${MUTNAMES[*]}")
 perturbish() {   # a CMD word whose last path part has one of THE NAMES, or the job script CMD runs names one (see the header)
@@ -828,7 +831,7 @@ mutantrun() {   # the stricter look of a no-mutant host (see NO-MUTANT HOSTS in 
   [[ ${script##*/} =~ ^test[-_] ]] && return 1
   grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | mutnamed
 }
-if [ "$PROBE" = 0 ] && [ "$HOST" != auto ]; then   # every class (see NO-MUTANT HOSTS in the header)
+if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$HOST" != auto ]; then   # every class (see NO-MUTANT HOSTS in the header)
   tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); nomut=0
   for h in "${NL[@]}"; do [ "$(ident "$h")" != "$tgt" ] || nomut=1; done
   if [ "$nomut" = 1 ] && mutantrun "$@"; then
