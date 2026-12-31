@@ -1340,12 +1340,13 @@ frozen() {
   return 1
 }
 # scan: one look at the queue, ONE python3 (qread) for every live ticket but ours and every holder file. Sets AHEAD, the live tickets
-# before ours that count, and MEMW, "; N waiting for memory: who=... floor=...MB since=HH:MM, ..." (else ""). Dead or
+# before ours that count, and MEMW, "; N waiting for memory: who=... floor=...MB since=HH:MM, ...", then
+# "; N waiting for its lane cap: who=... since=HH:MM, ..." (each "" when there is none). Dead or
 # stale tickets before ours are removed on the way. Two kinds take no slot and do not count: a waiter under its memory
 # floor ("mem ..." in its ticket; friction 0a8ffd0) and a waiter whose cgroup is frozen (Sen 05:44). Each keeps its
 # place: its ticket is not touched, so when memory returns or it is thawed it counts again where it was.
 scan() {
-  local f b p st i l c k=0 nt=0 hp=() tk=() older=() lines=() mk
+  local f b p st i l c k=0 lk=0 lw="" nt=0 hp=() tk=() older=() lines=() mk
   # "before" is BYTE order whatever the caller's locale (Flow 4b609ff6, Oracle R2): a tie on the 20 digits falls to
   # .pid.start, and en_US.UTF-8 collation skips the dots, so two waiters in different locales could each count the other
   # ahead and leave a free slot idle until a deadline. The local LC_ALL is restored on return; CMD never sees it.
@@ -1367,14 +1368,19 @@ scan() {
   HOLDL=("${lines[@]:0:${#hp[@]}}")
   for ((i = 0; i < nt; i++)); do
     c=${lines[$((${#hp[@]} + 2 * i))]:-}; l=${lines[$((${#hp[@]} + 2 * i + 1))]:-}
-    if [ "${l:0:4}" = "mem " ]; then k=$((k + 1)); MEMW="${MEMW:+$MEMW, }$(clean "${l:4}" 200)"
+    if [[ "$l" =~ ^mem\ (who=.*)\ floor=[0-9]+MB(\ since=[0-9:]+)\ on=(lane|next)$ ]]; then   # set aside, but not by memory
+      [ "${BASH_REMATCH[3]}" = next ] || { lk=$((lk + 1)); lw="${lw:+$lw, }$(clean "${BASH_REMATCH[1]}${BASH_REMATCH[2]}" 200)"; }
+    elif [ "${l:0:4}" = "mem " ]; then k=$((k + 1)); MEMW="${MEMW:+$MEMW, }$(clean "${l:4}" 200)"
     elif [ "${older[$i]}" = 1 ] && ! frozen "$c"; then AHEAD=$((AHEAD + 1)); fi
   done
   [ "$k" = 0 ] || MEMW="; $k waiting for memory: $MEMW"
+  [ "$lk" = 0 ] || MEMW="$MEMW; $lk waiting for its lane cap: $lw"
   [ -z "$mk" ] || [ "$mk" != "${ME:-}" ] || AHEAD=0
 }
 AHEAD=0; MEMW=""
-mark() { if [ "$1" = 1 ]; then printf 'mem who=%s floor=%sMB since=%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" > "$QDIR/$ME"; else printf '%s\n' "${TLINE:-}" > "$QDIR/$ME"; fi; }
+# mark 0: an ordinary ticket. mark mem|lane|next: set aside (it holds up nobody), and by what. The first word stays "mem" for all
+# three: an older copy of this script still running beside us reads only that word.
+mark() { if [ "$1" != 0 ]; then printf 'mem who=%s floor=%sMB since=%s%s\n' "$(clean "$WHO" 64)" "$FLOOR" "$(date +%H:%M)" "$([ "$1" = mem ] || printf ' on=%s' "$1")" > "$QDIR/$ME"; else printf '%s\n' "${TLINE:-}" > "$QDIR/$ME"; fi; }
 says() {     # the holder, plus the queue ahead of us when there is one, plus any job waiting for memory (from the last scan)
   local n=$1
   if [ "$n" -gt 0 ]; then
@@ -1440,7 +1446,7 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     exec {fd}>&-
   done
   free=0; [ "$nf" = 0 ] || free=1
-  qw=(); qc=(); qs=(); qm=(); qn=()
+  qw=(); qc=(); qs=(); qm=(); ql=(); qn=()
   mk=$(markname) || mk=""; mr=""; [ -z "$mk" ] || mr=$(markfield reason)   # the lead's next mark: listed first (see the header)
   qfiles() { local LC_ALL=C; QF=("$QDIR"/*); }   # arrival order is byte order, as in scan(), whatever the locale
   qfiles
@@ -1448,12 +1454,13 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     b=${f##*/}
     [[ "$b" =~ ^([0-9]{20})\.([0-9]{1,9})\.([0-9]{1,20})$ ]] || continue
     alive "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || continue
-    n=${BASH_REMATCH[1]}; t=$(tickethead "$f"); m=false
-    if [ "${t:0:4}" = "mem " ]; then m=true; w=$(sed -n 's/^mem who=\(.*\) floor=.*/\1/p' <<<"$t")   # waiting for memory
+    n=${BASH_REMATCH[1]}; t=$(tickethead "$f"); m=false; lcap=false
+    if [ "${t:0:4}" = "mem " ]; then w=$(sed -n 's/^mem who=\(.*\) floor=.*/\1/p' <<<"$t")   # set aside: by memory, unless its last word says otherwise
+      case "$t" in *" on=lane") lcap=true ;; *" on=next") ;; *) m=true ;; esac
     else w=$(sed -n 's/^who=\(.*\) class=.*/\1/p' <<<"$t"); fi
     c=$(sed -n 's/.* class=\([a-z]*\) .*/\1/p' <<<"$t"); c=${c:-$CLASS}; sn=$(iso "$((10#${n:0:11}))")
-    if [ -n "$mk" ] && [ "$b" = "$mk" ]; then qw=("$w" "${qw[@]}"); qm=("$m" "${qm[@]}"); qc=("$c" "${qc[@]}"); qs=("$sn" "${qs[@]}"); qn=("$mr" "${qn[@]}")
-    else qw+=("$w"); qm+=("$m"); qc+=("$c"); qs+=("$sn"); qn+=(""); fi
+    if [ -n "$mk" ] && [ "$b" = "$mk" ]; then qw=("$w" "${qw[@]}"); qm=("$m" "${qm[@]}"); ql=("$lcap" "${ql[@]}"); qc=("$c" "${qc[@]}"); qs=("$sn" "${qs[@]}"); qn=("$mr" "${qn[@]}")
+    else qw+=("$w"); qm+=("$m"); ql+=("$lcap"); qc+=("$c"); qs+=("$sn"); qn+=(""); fi
   done
   me=$(hostname -s 2>/dev/null || hostname)
   fgb=null; [ -z "$QFKB" ] || fgb=$(awk -v k="$QFKB" 'BEGIN { printf "%.1f", k / 1048576 }')
@@ -1472,7 +1479,7 @@ if [ "$QUEUE" = 1 ]; then   # a read (see the header): the holder and the live w
     printf ',"queue":['
     for i in "${!qw[@]}"; do
       [ "$i" = 0 ] || printf ','
-      printf '{"position":%d,"who":%s,"class":%s,"since":%s,"memory":%s,"next":%s}' "$((i + 1))" "$(jsn "${qw[$i]}")" "$(js "${qc[$i]}")" "$(js "${qs[$i]}")" "${qm[$i]}" "$(jsn "${qn[$i]}")"
+      printf '{"position":%d,"who":%s,"class":%s,"since":%s,"memory":%s,"lane_cap":%s,"next":%s}' "$((i + 1))" "$(jsn "${qw[$i]}")" "$(js "${qc[$i]}")" "$(js "${qs[$i]}")" "${qm[$i]}" "${ql[$i]}" "$(jsn "${qn[$i]}")"
     done
     printf '],"disk":{"mount":%s,"free_gb":%s,"floor_gb":%d}' "$(jsn "$(clean "${QMNT:-}" 160)")" "$fgb" "$MINFREE"
     printf ',"last":'
@@ -1638,7 +1645,7 @@ underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt
 while :; do
  while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
-    [ "$marked" = 1 ] || { mark 1; marked=1; }
+    [ "$marked" = mem ] || { mark mem; marked=mem; }
     [ "$memsaid" = 1 ] || { scan; echo "heavy-run: waiting for memory: MemAvailable $(memavail) MB, under the $CLASS-job floor of ${FLOOR} MB; later jobs whose floor holds go first$MEMW" >&2; memsaid=1; }
     before_dl || { echo "heavy-run: MemAvailable stayed under ${FLOOR} MB for ${WAIT}s (now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
@@ -1651,7 +1658,7 @@ while :; do
     capnow=1; capwhy="cap 1 while another lane waits with fewer units running; $LANECAP when none does, HEAVY_RUN_LANE_CAP"
   fi
   if [ "$LANECAP" != 0 ] && [ "$lr" -ge "$capnow" ]; then   # the lane is at its running cap: wait without a slot, marked, so other lanes go first
-    [ "$marked" = 1 ] || { mark 1; marked=1; }
+    [ "$marked" = lane ] || { mark lane; marked=lane; }
     [ "$capsaid" = "$capnow" ] || { echo "heavy-run: lane cap: $(clean "$WHO" 64) has $lr units running on this host ($capwhy); waiting for one to end, holding no slot" >&2; capsaid=$capnow; }
     before_dl || { echo "heavy-run: lane cap: $(clean "$WHO" 64) stayed at its cap of $capnow running units for ${WAIT}s ($capwhy); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
     looked=1; nap; continue
@@ -1700,7 +1707,7 @@ while :; do
  else why=lane; fi
  # our ticket back first, in its old place and marked (Oracle r1 of 761, F1: this run naps up to QPOLL now, and a plain
  # ticket would hold the queue behind a FREE lock); then the slot goes. Both under the queue lock, as the take was.
- flock -w 10 "$QFD"; mark 1; marked=1; flock -u 9; flock -u "$QFD"; have=0
+ flock -w 10 "$QFD"; mark "$why"; marked=$why; flock -u 9; flock -u "$QFD"; have=0
  if [ "$why" = next ]; then
    before_dl || { echo "heavy-run: the slot went to the lead's next mark; not acquired in ${WAIT}s; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
  elif [ "$why" = lane ]; then
