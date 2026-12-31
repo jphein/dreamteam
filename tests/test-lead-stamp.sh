@@ -78,7 +78,7 @@ comments() {
   local out='[]' id assoc body
   while [ $# -ge 3 ]; do
     id=$1 assoc=$2 body=$3; shift 3
-    out=$(jq --argjson id "$id" --arg a "$assoc" --arg b "$body" '. + [{id: $id, author_association: $a, body: $b}]' <<<"$out")
+    out=$(jq --argjson id "$id" --arg a "$assoc" --arg b "$body" --arg at "${AT-2026-12-30T12:00:00Z}" '. + [{id: $id, author_association: $a, body: $b, created_at: $at}]' <<<"$out")
   done
   printf '%s' "$out" > "$T/gh/comments.json"
 }
@@ -258,6 +258,31 @@ done
 rule "$OL"$'\n'"oracle: MERGE · opus · rounds 3 · $VSHA"; ok "a comment with two Oracle lines is refused (rc $rc)" 'refused "2 canonical"'
 rule "$OL"$'\n'"$LINE"; ok "a comment with an Oracle line and an xreview line is refused (rc $rc)" 'refused "2 canonical"'
 rule "$OL"$'\n'"xreview: DO-NOT-MERGE · $MODEL · round three · $VSHA"; ok "an Oracle line beside a malformed xreview line is refused, not read past it (rc $rc)" 'refused "canonical"'
+# the Oracle line, too, is signed only as a reader and the gate both see it (review r1 on dt#885)
+OL2="oracle: DO-NOT-MERGE · opus · rounds 3 · $VSHA"
+for c in "led by a zero-width space|$Z$OL2" "with one inside its first word|o${Z}${OL2#o}" "in an HTML comment|<!-- $OL2 -->" \
+         "in an HTML comment of three lines|<!--"$'\n'"$OL2"$'\n'"-->" "with a Cyrillic first letter|"$'\u043e'"${OL2#o}" \
+         "with a Cyrillic letter in its outcome|${OL2/NOT-ME/$'NOT-M\u0415'}" "with a fullwidth colon|${OL2/:/$'\uff1a'}" \
+         "with bullets for its dots|${OL2//·/•}" "that says CHANGES with bullets|${OL//·/•}" "that says MERGE-WITH-ROWS with bullets|oracle: MERGE-WITH-ROWS • opus • rounds 3 • $VSHA" \
+         "that says MERGE-AFTER-NITS with commas|oracle: MERGE-AFTER-NITS, opus, rounds 3, $VSHA" "in a list|- $OL2" "in a heading|## $OL2" "in bold HTML|<b>$OL2</b>" "after other words|see $OL2" \
+         "indented like code|    $OL2" "after a U+2028|"$'notes\u2028'"$OL2" "that says HOLD|${OL2/DO-NOT-MERGE/HOLD}" "in small letters|${OL2/DO-NOT-MERGE/changes}" \
+         "with a short sha|${OL2:0:50}" "by another model|${OL2/opus/sonnet}" "with words after it|$OL2 (delta read)"; do
+  rule "$OL"$'\n\n'"${c#*|}"; ok "an Oracle line beside another one ${c%%|*} is refused (rc $rc)" 'refused "Oracle"'
+done
+for c in "in a fence|"$'```\n'"$OL"$'\n```' "in a fence that never ends|"$'~~~\n'"$OL" "in an HTML comment of three lines|<!--"$'\n'"$OL"$'\n-->' \
+         "in an HTML comment that never ends|<!--"$'\n'"$OL" "in a pre block|<pre>"$'\n'"$OL"$'\n</pre>' "indented like code|    $OL"; do
+  rule "${c#*|}"; ok "an Oracle line only ${c%%|*} is refused: the gate does not read it (rc $rc)" 'refused .'
+done
+for c in "another one in a fence|"$'```\n'"$OL2"$'\n```' "another one in a tilde fence that holds backticks|"$'~~~\n```\n'"$OL2"$'\n~~~' "another one in a quotation|> $OL2" \
+         "prose about an oracle|The oracle said no. Oracle: see below"$'\nпример: слово\n<!-- a marker -->'; do
+  rule "$OL"$'\n\n'"${c#*|}"; ok "an Oracle line beside ${c%%|*} still signs its own fields (rc $rc)" \
+    '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 CHANGES opus 2 $VSHA" "$(sed -n "s/^lead-ruling: v1 //p" "$T/gh/posted.md")"'
+done
+for c in "2026-12-27T17:26:59Z:refused" "2026-12-27T17:27:00Z:signed" "2027-03-01T07:59:59Z:signed" "2027-03-01T08:00:00Z:refused" ":refused"; do
+  AT="${c%:*}" rule "$OL"; if [ "${c##*:}" = signed ]; then ok "an Oracle line posted at ${c%:*} is signed: Azure is off (rc $rc)" '[ "$rc" = 0 ]'
+  else ok "an Oracle line posted at '${c%:*}' is refused: the gate does not count it (rc $rc)" 'refused "2026-12-27T17:27:00Z"'; fi
+done
+AT=2027-04-01T00:00:00Z rule "$LINE"; ok "an xreview line has no such dates (rc $rc)" '[ "$rc" = 0 ]'
 
 # ---- --am-i-lead
 FAKE_PANE=lanes:0.0
