@@ -6,6 +6,8 @@ set -uo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"
 t=$(mktemp -d "${TMPDIR:-/tmp}/prmb.XXXXXX")
 trap 'pkill -KILL -f "$t/spin" 2>/dev/null; rm -rf "${t:?}"' EXIT
+# the suites it runs set their own; this keeps any pr-merge.sh run from here off a real tree too (test-pr-merge-ledger.sh N2)
+export DREAMTEAM_LEDGER_ROOT="$t/ledger"
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 suites=()
 for f in "$D"/test-pr-merge-*.sh; do
