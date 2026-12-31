@@ -98,10 +98,10 @@ FAKEKEY="k0000000000000000000000000000000000000000"
 run() {
   RC=0; local t0 t0ns; t0=$(date +%s); t0ns=$(date +%s%N)
   printf '%s' "${1:-{\"hook_event_name\":\"Stop\",\"stop_hook_active\":false\}}" \
-    | PATH="${ONLY_PATH:-${EXTRA_PATH:+$EXTRA_PATH:}$TMP/bin:$PATH}" FIX="$FIX" ASK_URL="${ASKURL-http://plan.test}" PLAN_URL_FILE="${PLANURLFILE-$TMP/no-plan-url}" ASK_KEY="${ASK_KEY-$FAKEKEY}" DREAMTEAM_ASK_KEY_FILE="${KEYFILE-$TMP/no-such-key}" \
+    | PATH="${ONLY_PATH:-${EXTRA_PATH:+$EXTRA_PATH:}$TMP/bin:$PATH}" FIX="$FIX" ASK_URL="${ASKURL-http://plan.test}" PLAN_URL_FILE="${PLANURLFILE-$TMP/no-plan-url}" ASK_KEY="${ASK_KEY-$FAKEKEY}" DREAMTEAM_ASK_KEY_FILE="${KEYFILE-$TMP/no-such-key}" DREAMTEAM_LANE_KEY_DIR="${LANEDIR-$TMP/no-lane-keys}" \
       ASK_WHO="${ASK_WHO-example-lane}" DREAMTEAM_AGENT_ID="${DREAMTEAM_AGENT_ID-}" DREAMTEAM_CONFIG="${CFG:-$TMP/on.json}" \
       TMUX="${TMUXV-/stub/tmux-socket,1,0}" DREAMTEAM_FLOW_BUDGET="${BUDGET-9}" DREAMTEAM_FLOW_MAX_LOGS="${MAXLOGS-8}" DREAMTEAM_FLOW_MAX_ROWS="${MAXROWS-200}" \
-      DREAMTEAM_FLOW_LOG="${LOGV-$TMP/callout.log}" DREAMTEAM_FLOW_PROC="${PROCV-/proc}" bash "$HOOK" >"$TMP/out" 2>"$TMP/err" || RC=$?
+      DREAMTEAM_FLOW_LOG="${LOGV-$TMP/callout.log}" DREAMTEAM_FLOW_PROC="${PROCV-/proc}" BASH_XTRACEFD="${TRACEFD-}" PS4="${PS4X-+ }" bash ${TRACE:+-x} "$HOOK" >"$TMP/out" 2>"$TMP/err" 7>"$TMP/trace" || RC=$?
   ELAPSED=$(( $(date +%s) - t0 )); ELAPSED_MS=$(( ($(date +%s%N) - t0ns) / 1000000 ))
 }
 # LOAD SLACK (row 08e941f): the whole-second wall bounds below (`ELAPSED -le 3`, `-le 4`) pin "the hook is back inside its
@@ -457,6 +457,102 @@ reset; printf '%s\n' "$FAKEKEY" > "$TMP/own.key"; list "$(row ffff0020 example-l
 ASK_KEY="" KEYFILE="$TMP/own.key" run
 blocked && grep -q "X-Ask-Key: $FAKEKEY" "$FIX/curl.log" && ! grep -q "$FAKEKEY" "$FIX/argv.log" \
   && pass "the key file seam is read, sent as a header, never in argv" || fail "key file seam: rc=$RC calls=$(calls)"
+
+# 7c) a host with lane keys: the lane's own key is sent as X-Lane-Key, and the ask key is never sent there, whatever holds it
+LK="lk1.example-lane.$(printf '1%.0s' $(seq 64))"; mkdir -p "$TMP/lk" "$TMP/lk-other" "$TMP/lk-empty"
+(umask 077; printf '%s\n' "$LK" > "$TMP/lk/example-lane.key"; printf '%s\n' "$LK" > "$TMP/lk-other/other-lane.key")
+reset; list "$(row ffff0021 example-lane ordered $T0 null)"; KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk" run
+blocked && grep -q "X-Lane-Key: $LK" "$FIX/curl.log" && ! grep -q "X-Ask-Key" "$FIX/curl.log" && ! grep -q "$LK" "$FIX/argv.log" \
+  && pass "a host with lane keys: the lane's own key is sent, never the ask key, never in argv" || fail "lane key: rc=$RC calls=$(calls)"
+reset; list "$(row ffff0022 example-lane ordered $T0 null)"; ASK_WHO="Example-Lane" LANEDIR="$TMP/lk" run
+grep -q "X-Lane-Key: $LK" "$FIX/curl.log" 2>/dev/null && pass "the lane's name is matched in lower case, as the plan's own CLI does" || fail "lane key case: rc=$RC calls=$(calls)"
+# 7d) other lanes have keys here and this one has none: nothing is asked, one line says so, the ask key stays home
+reset; list "$(row ffff0023 example-lane ordered $T0 null)"; KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk-other" run
+allowed && [ "$(calls)" -eq 0 ] && [ "$(loglines)" -eq 1 ] && grep -q "no lane key" "$TMP/callout.log" \
+  && pass "no key of its own on a host with lane keys: allowed, logged, the ask key not sent" || fail "missing lane key: rc=$RC calls=$(calls) lines=$(loglines)"
+# 7e) a lane key others can read, or a symlink to one, is not used, and nothing else is used in its place
+for how in mode link; do
+  rm -rf "$TMP/lk-bad"; mkdir "$TMP/lk-bad"
+  if [ "$how" = mode ]; then cp "$TMP/lk/example-lane.key" "$TMP/lk-bad/"; chmod 644 "$TMP/lk-bad/example-lane.key"; else ln -s "$TMP/lk/example-lane.key" "$TMP/lk-bad/example-lane.key"; fi
+  reset; list "$(row ffff0024 example-lane ordered $T0 null)"; LANEDIR="$TMP/lk-bad" run
+  allowed && [ "$(calls)" -eq 0 ] && [ "$(loglines)" -eq 1 ] && pass "an unsafe lane key file ($how): allowed, logged, nothing sent" || fail "unsafe lane key ($how): rc=$RC calls=$(calls)"
+done
+# 7f) an empty lane key folder is a host without lane keys: the ask key, as before
+reset; list "$(row ffff0025 example-lane ordered $T0 null)"; LANEDIR="$TMP/lk-empty" run
+blocked && grep -q "X-Ask-Key: $FAKEKEY" "$FIX/curl.log" && pass "an empty lane key folder: the ask key, as before" || fail "empty lane key folder: rc=$RC calls=$(calls)"
+
+# 7f2) lane keys that cannot be listed, or only a dotfile: never "no lane keys", so the ask key stays home (review r1 of
+#      #863: each of these sent it). The control is 7c: the same folder, readable, sends the lane key.
+if [ "$(id -u)" = 0 ]; then echo "SKIP: the unreadable-folder cases need a user who is not root"; else
+for how in unreadable search-only not-a-folder parent-closed dangling-link dotfile; do
+  chmod -R u+rwx "$TMP/lk-c" 2>/dev/null; rm -rf "$TMP/lk-c"; mkdir -p "$TMP/lk-c/keys"; cp -p "$TMP/lk/example-lane.key" "$TMP/lk-c/keys/"
+  want="cannot list the lane keys"
+  case "$how" in
+    unreadable)    chmod 300 "$TMP/lk-c/keys" ;;
+    search-only)   chmod 100 "$TMP/lk-c/keys" ;;
+    not-a-folder)  rm -r "$TMP/lk-c/keys"; echo x > "$TMP/lk-c/keys" ;;
+    parent-closed) chmod 000 "$TMP/lk-c" ;;
+    dangling-link) rm -r "$TMP/lk-c/keys"; ln -s "$TMP/nowhere" "$TMP/lk-c/keys" ;;
+    dotfile)       mv "$TMP/lk-c/keys/example-lane.key" "$TMP/lk-c/keys/.example-lane.key"; want="no lane key of" ;;
+  esac
+  reset; list "$(row ffff0027 example-lane ordered $T0 null)"; KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk-c/keys" run
+  allowed && [ "$(calls)" -eq 0 ] && [ "$(loglines)" -eq 1 ] && grep -q "$want" "$TMP/callout.log" \
+    && pass "lane keys, $how: allowed, logged, nothing sent" || fail "lane keys, $how: rc=$RC calls=$(calls) log=[$(cat "$TMP/callout.log")]"
+done
+chmod -R u+rwx "$TMP/lk-c"; fi
+# 7f4) the listing's surroundings (review r2 of #863: each of these sent the ask key past a lane key on some host)
+for q in c shell-always escape; do
+  reset; list "$(row ffff0030 example-lane ordered $T0 null)"; QUOTING_STYLE="$q" KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk" run
+  grep -q "X-Lane-Key: $LK" "$FIX/curl.log" 2>/dev/null && ! grep -q "X-Ask-Key" "$FIX/curl.log" \
+    && pass "QUOTING_STYLE=$q: the lane key is still seen and sent" || fail "QUOTING_STYLE=$q: rc=$RC calls=$(calls) log=[$(cat "$TMP/callout.log")]"
+done
+# no ls on PATH: timeout's own "failed to run command" also ends in "No such file or directory" on some hosts
+mkdir -p "$TMP/nols" "$TMP/lsbad"; for f in /usr/bin/* /bin/*; do b="${f##*/}"; [ "$b" = ls ] || [ -e "$TMP/nols/$b" ] || ln -s "$f" "$TMP/nols/$b"; done
+reset; list "$(row ffff0031 example-lane ordered $T0 null)"; ONLY_PATH="$TMP/bin:$TMP/nols" KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk" run
+! PATH="$TMP/bin:$TMP/nols" command -v ls >/dev/null && allowed && [ "$(calls)" -eq 0 ] && grep -q "cannot list the lane keys" "$TMP/callout.log" \
+  && pass "no ls on PATH: allowed, logged, nothing sent" || fail "no ls: rc=$RC calls=$(calls) log=[$(cat "$TMP/callout.log")]"
+# an error that only looks like ls's "no such folder": the wrong exit code, another program's words, or a second line
+for how in exit-code other-program two-lines; do
+  case "$how" in
+    exit-code)     b='echo "ls: cannot access x: No such file or directory" >&2; exit 1' ;;
+    other-program) b='echo "x: No such file or directory" >&2; exit 2' ;;
+    two-lines)     b='printf "ls: reading y: Input/output error\nls: cannot access x: No such file or directory\n" >&2; exit 2' ;;
+  esac
+  printf '#!/bin/sh\n%s\n' "$b" > "$TMP/lsbad/ls"; chmod +x "$TMP/lsbad/ls"
+  reset; list "$(row ffff0032 example-lane ordered $T0 null)"; EXTRA_PATH="$TMP/lsbad" KEYFILE="$TMP/own.key" LANEDIR="$TMP/lk" run
+  allowed && [ "$(calls)" -eq 0 ] && grep -q "cannot list the lane keys" "$TMP/callout.log" \
+    && pass "a listing error that only looks like no folder ($how): nothing sent" || fail "look-alike error ($how): rc=$RC calls=$(calls)"
+done
+# 7f3) two names, only the second has a key: the request goes out in the name whose key it carries
+reset; list "$(row ffff0028 example-lane ordered $T0 null)"; ASK_WHO="first-name" LANEDIR="$TMP/lk" DREAMTEAM_AGENT_ID="example-lane@team" run
+grep -q "X-Lane-Key: $LK" "$FIX/curl.log" && grep -q "X-Ask-Who: example-lane" "$FIX/curl.log" "$FIX/argv.log" && ! grep -q "X-Ask-Who: first-name" "$FIX/curl.log" "$FIX/argv.log" \
+  && pass "two names, one key: X-Ask-Who is the name whose key was sent" || fail "two names: rc=$RC calls=$(calls)"
+
+# 7g) a debug trace (bash -x) never prints a key, whichever key it is: traces land in shared temp folders. The control:
+#     the trace is there (a line of it before the key is read, one after), and the key did reach curl.
+#     "fd": the trace goes to its own file (BASH_XTRACEFD), where the requests' own 2>/dev/null does not hide it.
+for how in lane env file fd; do
+  reset; list "$(row ffff0026 example-lane ordered $T0 null)"; k="$FAKEKEY"
+  case "$how" in
+    lane) k="$LK"; TRACE=1 LANEDIR="$TMP/lk" run ;;
+    env)  TRACE=1 run ;;
+    file) TRACE=1 ASK_KEY="" KEYFILE="$TMP/own.key" run ;;
+    fd)   TRACE=1 TRACEFD=7 run ;;
+  esac
+  cat "$TMP/err" "$TMP/trace" > "$TMP/both"; grep -q '^+* WHO=example-lane' "$TMP/both" && grep -q '^+* MINE=' "$TMP/both" \
+    && grep -qF "$k" "$FIX/curl.log" && ! grep -qF "$k" "$TMP/both" "$TMP/out" "$TMP/callout.log" \
+    && pass "bash -x prints no key ($how)" || fail "bash -x and the key ($how): rc=$RC calls=$(calls) lines with the key: $(grep -cF "$k" "$TMP/both")"
+done
+# 7g2) PS4 from the environment naming the key: at most the trace line of the hook's first command, before it can act
+for how in key ask; do
+  reset; list "$(row ffff0029 example-lane ordered $T0 null)"
+  case "$how" in
+    key) k="$LK"; PS4X='+[$KEY] ' TRACE=1 LANEDIR="$TMP/lk" run; most=0 ;;
+    ask) k="$FAKEKEY"; PS4X='+[$ASK_KEY] ' TRACE=1 run; most=1 ;;
+  esac
+  n="$(grep -cF "$k" "$TMP/err")"; grep -q '^+* MINE=' "$TMP/err" && grep -q "+\[" "$TMP/err" && [ "$n" -le "$most" ] && [ "$n" = "$(head -n 1 "$TMP/err" | grep -cF "$k")" ] \
+    && pass "bash -x with a PS4 that names the $how: $n line(s) with it" || fail "PS4 names the $how: $n lines with it, at most $most wanted"
+done
 
 # 8) stop_hook_active → allowed without a request (the harness already continued once; never loop)
 reset; list "$(row ffff0009 example-lane ordered $T0 null)"
