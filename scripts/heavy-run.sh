@@ -1760,7 +1760,7 @@ else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; f
 # settle record is written again, so the window runs from the job's own first process, however slow the launch was
 # (see THE SETTLE RECORD in the header), and only then does the lock leave this wrapper.
 # THE JOB'S LEFTOVERS (see the header): the job's token, inherited by every process it starts
-JOBID="j$$x${EPOCHREALTIME//[.,]/}x$RANDOM"; JOBIDS="${HEAVY_RUN_JOB_IDS:+$HEAVY_RUN_JOB_IDS:}$JOBID"
+ts=${EPOCHREALTIME:-}; JOBID="j$$x${ts//[!0-9]/}x$RANDOM"; JOBIDS="${HEAVY_RUN_JOB_IDS:+$HEAVY_RUN_JOB_IDS:}$JOBID"   # EPOCHREALTIME may be unset (set -u; 20u)
 GRACE=${HEAVY_RUN_KILL_GRACE:-10}; [[ "$GRACE" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$GRACE))" -le 300 ] || GRACE=10; GRACE=$((10#$GRACE))
 held_at=$SECONDS
 if env --default-signal=HUP,INT,PIPE true 2>/dev/null; then
