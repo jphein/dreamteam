@@ -450,11 +450,10 @@ fresh; reg record far --cwd "$T/work/a" --sid "$SID1"; sed -i 's/^host=hosta$/ho
 rel; [ "$(cat "$T/out")" = "lane-relaunch: no lane is registered for hosta" ] && [ "$(calls '^new-session')" = 0 ] && reg list && [ ! -s "$T/out" ] && reg list --all && grep -q "^far	hostb	" "$T/out" && ok "a record from another host is ignored here (list shows it only with --all)" || bad "other host: $(cat "$T/out")"
 reg record far --parked yes; [ "$?" = 1 ] && grep -q "recorded for host hostb" "$T/err" && ok "record refuses to change another host's lane" || bad "record changed another host's lane"
 #    stale and incomplete records
-fresh; reg record gone --cwd "$T/work/a" --sid "$SID3"; reg record nosid --cwd "$T/work/a"; reg record nodir --cwd "$T/work/missing" --sid "$SID1"
+fresh; reg record gone --cwd "$T/work/a" --sid "$SID3"; reg record nodir --cwd "$T/work/missing" --sid "$SID1"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane gone: skipped: session 99999999 has no transcript on this host (a stale record)
-lane nodir: skipped: its directory $T/work/missing is not there
-lane nosid: skipped: no session id recorded" ] && [ "$(calls '^new-session')" = 0 ] && ok "a stale session id, a missing directory and a record without a session id are each skipped with one line; exit 1" || bad "stale: rc=$rc $(cat "$T/out")"
-grep -q 'fail · 0 of 3 registered lanes running, 0 of 0 lanes scoped, not running: gone, nodir, nosid · run scripts/lane-relaunch.sh' "$T/checks/lane-liveness-hosta.line" && ok "the CHECK line then fails and names the lanes that are not running" || bad "fail line: $(cat "$T/checks/lane-liveness-hosta.line")"
+lane nodir: skipped: its directory $T/work/missing is not there" ] && [ "$(calls '^new-session')" = 0 ] && ok "a stale session id and a missing directory are each skipped with one line; exit 1 (no session id: test-lane-relaunch-no-sid.sh)" || bad "stale: rc=$rc $(cat "$T/out")"
+grep -q 'fail · 0 of 2 registered lanes running, 0 of 0 lanes scoped, not running: gone, nodir · run scripts/lane-relaunch.sh' "$T/checks/lane-liveness-hosta.line" && ok "the CHECK line then fails and names the lanes that are not running" || bad "fail line: $(cat "$T/checks/lane-liveness-hosta.line")"
 #    a session of that name without Claude in it is left alone
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; echo 4242 > "$T/st/sess/money"; printf '4300 4242 bash\n' > "$T/st/ps"
 rel; rc=$?; [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane money: session exists, no Claude in it: left alone" ] && [ "$(calls '^new-session')" = 0 ] && [ "$(calls '^send-keys')" = 0 ] && ok "a tmux session of the lane's name without Claude: nothing started, nothing typed, said" || bad "bare session: rc=$rc $(cat "$T/out") keys=$(calls '^send-keys')"
