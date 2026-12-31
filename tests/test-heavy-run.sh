@@ -44,6 +44,7 @@ trap cleanup EXIT
 # run from a private directory: a mutant that mangles a command line ("args not quoted") once wrote a stray file into the repo
 mkdir -p -- "$T/cwd" && cd -- "$T/cwd" || { echo "FAIL: cd to the test's own directory"; exit 1; }
 export HEAVY_RUN_LOCK="$T/lock" HEAVY_RUN_POLL=1
+export HEAVY_RUN_NO_MUTANT_HOSTS=""   # test-heavy-run-lead-host.sh's; here the machine's own name never decides
 # every job runs through scripts/lane-tmp-run.sh (a private TMPDIR, ~/.cache/hr/<id>): HOME is this test's own,
 # so no run directory is made in a real home, and df is a shim saying ext4, since $T may sit on a tmpfs
 export HOME="$T/home"; mkdir -p "$HOME/.cache" "$T/dfshim"
