@@ -5,7 +5,8 @@
 set -uo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"
 t=$(mktemp -d "${TMPDIR:-/tmp}/prmb.XXXXXX")
-trap 'pkill -KILL -f "$t/spin" 2>/dev/null; rm -rf "${t:?}"' EXIT
+cleanup(){ pkill -KILL -f "$t/spin" 2>/dev/null; }   # every suite's script; run before the verdict and again on exit
+trap 'cleanup; rm -rf "${t:?}"' EXIT
 # the suites it runs set their own; this keeps any pr-merge.sh run from here off a real tree too (test-pr-merge-ledger.sh N2)
 export DREAMTEAM_LEDGER_ROOT="$t/ledger"
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
@@ -23,5 +24,10 @@ for s in "${suites[@]}"; do
     && ok "$s ends a call that never returns, and says so" || bad "$s [rc $(cat "$t/$s/rc"), ran $(wc -l < "$t/$s/ran" 2>/dev/null)] $(tail -1 "$t/$s/out" | cut -c1-120)"
   left=$(pgrep -f "$t/$s/spin" | wc -l); [ "$left" = 0 ] && ok "$s leaves nothing running" || bad "$s left $left process(es) running"
 done
+# a suite that went red by leaving its script running must not leave it after this test either (the 41 h fault): the cleanup
+# the EXIT trap runs ends every one, so nothing under this test's dir is still running once it has run
+cleanup; n=1
+for _ in $(seq 1 20); do n=$(pgrep -f "$t/" | wc -l); [ "$n" = 0 ] && break; sleep 0.1; done
+[ "$n" = 0 ] && ok "after the cleanup nothing under the test's dir runs (pgrep -f: 0)" || bad "after the cleanup $n process(es) under the test's dir still run"
 [ "$fails" = 0 ] && echo "pr-merge-bounded: all ok" || echo "pr-merge-bounded: $fails FAILED"
 exit "$fails"
