@@ -5,7 +5,7 @@
 set -uo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"
 t=$(mktemp -d "${TMPDIR:-/tmp}/prmb.XXXXXX")
-cleanup(){ pkill -KILL -f "$t/spin" 2>/dev/null; }   # every suite's script; run before the verdict and again on exit
+cleanup(){ pkill -KILL -f "$t/.*/spin" 2>/dev/null; }   # every suite's script ($t/<suite>/spin); run before the verdict and on exit
 trap 'cleanup; rm -rf "${t:?}"' EXIT
 # the suites it runs set their own; this keeps any pr-merge.sh run from here off a real tree too (test-pr-merge-ledger.sh N2)
 export DREAMTEAM_LEDGER_ROOT="$t/ledger"
