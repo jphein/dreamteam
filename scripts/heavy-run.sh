@@ -139,8 +139,8 @@
 #   --small on a lane host (HEAVY_RUN_LANE_HOSTS; one on the gate list
 #   included: the bar is for heavy runs only, and HEAVY_RUN_LANE_HOSTS never lifts it). The look is by name and
 #   one level deep, not a proof: the hold cap bounds what it misses.
-# - NO-MUTANT HOSTS (Flow 8c7cfe5b, 2026-12-30: a mutant batch in the small slot took the lead host to load 10 and 9 GB of
-#   swap, and speech recognition there to 44.6 s): a host in HEAVY_RUN_NO_MUTANT_HOSTS (default "familiar"; empty = none;
+# - NO-MUTANT HOSTS (Flow 8c7cfe5b, 2026-12-30, load hygiene: the lead host also runs the live services, and long
+#   mutant batches in its small slot kept its load and swap up for hours): a host in HEAVY_RUN_NO_MUTANT_HOSTS (default "familiar"; empty = none;
 #   read as HOST LISTS) runs no perturbation or mutant run in ANY class: small, long, a heavy run, one shard of a set, or a
 #   heavy run sent there by --host. 22, CMD not run, before any ticket. The job is judged by THE NAMES (MUTNAMES, the one
 #   list the PERTURB BAR reads too), one level deep: --who, the last path part of each CMD word, and the job script's lines
@@ -832,7 +832,7 @@ if [ "$PROBE" = 0 ] && [ "$HOST" != auto ]; then   # every class (see NO-MUTANT 
   tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); nomut=0
   for h in "${NL[@]}"; do [ "$(ident "$h")" != "$tgt" ] || nomut=1; done
   if [ "$nomut" = 1 ] && mutantrun "$@"; then
-    echo "heavy-run: no perturbation or mutant run on this host ($(clean "$tgt" 64), in HEAVY_RUN_NO_MUTANT_HOSTS), in any class: it slows the live speech there. Run it with --small on a lane host (${LL[*]:-none listed}); a single test suite still runs here. CMD not run" >&2; exit 22
+    echo "heavy-run: no perturbation or mutant run on this host ($(clean "$tgt" 64), in HEAVY_RUN_NO_MUTANT_HOSTS), in any class: this host also runs the live services. Run it with --small on a lane host (${LL[*]:-none listed}); a single test suite still runs here. CMD not run" >&2; exit 22
   fi
 fi
 FULLRE='(^|[^A-Za-z0-9_.-])tests/run\.sh($|[^A-Za-z0-9_.-])'
