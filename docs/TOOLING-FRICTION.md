@@ -1626,3 +1626,4 @@ the lead's 08:11 daily pass reports "tooling fixes shipped".
 | 2026-12-30 17:54 PST | push-target-guard and git-add guard | both judge push-like words and the add-all form inside heredoc text that is never run; cmd: lost (reported by a worker, its command was not kept) | fleet | open |
 | 2026-12-30 17:54 PST | synced-tree-git-guard | ScanFailed on a long heredoc, and on a git grep pattern that holds a quote and a backtick; cmd: lost (reported by a worker, its command was not kept) | fleet | open |
 | 2026-12-30 17:54 PST | infra-backup-guard | could not be parsed on a long heredoc, so the call was refused; cmd: lost (reported by a worker, its command was not kept) | fleet | open |
+| 2026-12-30 17:55 PST | tui-tmux-guard | misreads a shell variable named st as a TUI launch; cmd: lost (reported by a worker, its command was not kept) | fleet | open |
