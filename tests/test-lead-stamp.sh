@@ -38,6 +38,9 @@ if [ "$1" = -X ]; then shift 2; f="${3#body=@}"
   cp -- "$f" "$FAKE_GH/posted.md"; if [ -f "$FAKE_GH/postresp" ]; then cat "$FAKE_GH/postresp"; else echo '{"id": 9000000001}'; fi; exit 0; fi
 case "$1" in
   # pr.next.json / rounds.next: what the SECOND read sees (a head or a round that moved while the signer worked)
+  # Flow 724b3feb: GitHub's name for the repository; old/r (a transfer) and O/r (case) answer with it too
+  repos/o/r) [ -f "$FAKE_GH/repofail" ] && { echo "stub gh: 502" >&2; exit 1; }; echo '{"full_name": "o/r"}' ;;
+  repos/old/r|repos/O/r) echo '{"full_name": "o/r"}' ;;
   repos/o/r/pulls/7) cat "$FAKE_GH/pr.json"; if [ -f "$FAKE_GH/pr.next.json" ]; then mv "$FAKE_GH/pr.next.json" "$FAKE_GH/pr.json"; fi ;;
   repos/o/r/issues/7/comments\?per_page=100\&page=1) cat "$FAKE_GH/comments.json"; if [ -f "$FAKE_GH/comments.next.json" ]; then mv "$FAKE_GH/comments.next.json" "$FAKE_GH/comments.json"; fi ;;
   repos/o/r/issues/7/comments\?*) echo '[]' ;;
@@ -88,7 +91,7 @@ roundlog() {   # roundlog <n> <head> <verdict line> [model]
 run_ls() { python3 -I "$LS" "$@" > "$T/out" 2> "$T/err"; echo $?; }
 run_ls_at() { local s=$1; shift; python3 -I "$s" "$@" > "$T/out" 2> "$T/err"; echo $?; }
 reset() {
-  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail" "$T/gh/postresp" "$T/gh/readlist" "$T/gh/mailsleep"
+  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail" "$T/gh/postresp" "$T/gh/readlist" "$T/gh/mailsleep" "$T/gh/repofail"
   echo 3 > "$T/gh/rounds"; printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"; FAKE_PANE=spire:0.0
 }
 
@@ -713,6 +716,24 @@ rm -f -- "$T/mark"; python3 -I "$T/moments.py" "$LS" early "$T/mark" > /dev/null
 ok "a TERM before the pacer's start has returned still stops it (rc $rc)" '[ "$rc" = 143 ] && [ ! -e "$T/mark" ]'
 rm -f -- "$T/mark"; python3 -I "$T/moments.py" "$LS" late "$T/mark" > /dev/null 2> "$T/err"; sleep 9
 ok "a HUP during the clean-up after the time limit does not cut it short: a group that ignores TERM gets its KILL" '[ ! -e "$T/mark" ]'
+
+# Flow 724b3feb (friction 3de554d, 2026-12-29): a stamp signed for jphein/palace-daemon#493 did not verify, because GitHub
+# redirected the post to techempower-org/palace-daemon#493 and pr-merge.sh verifies that name. The signer now signs only
+# the name GitHub gives for the repository: any other spelling of it is refused before anything is signed or posted.
+reset; rc=$(run_ls old/r#7 --sen-stamp --mail lane@hostb)
+ok "--sen-stamp on a name GitHub redirects (old/r, now o/r) is refused (rc $rc), naming o/r#7, nothing posted or mailed" \
+  '[ "$rc" = 3 ] && grep -q "use o/r#7" "$T/err" && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; rc=$(run_ls old/r#7 --mail lane@hostb)
+ok "a lead stamp on a redirecting name is refused the same way (rc $rc)" \
+  '[ "$rc" = 3 ] && grep -q "use o/r#7" "$T/err" && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; rc=$(run_ls O/r#7 --sen-stamp --mail lane@hostb)
+ok "a name that differs only in case is refused too: the signed text is GitHub's exactly (rc $rc)" \
+  '[ "$rc" = 3 ] && grep -q "use o/r#7" "$T/err" && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; : > "$T/gh/repofail"; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a repository name that cannot be read is a tool failure (rc $rc), nothing posted or mailed" \
+  '[ "$rc" = 5 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "GitHub's own name still stamps (rc $rc)" '[ "$rc" = 0 ] && [ "$(head -n 1 "$T/gh/posted.md")" = "sen-stamp: $HEAD" ]'
 
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

@@ -13,7 +13,7 @@ M = [
     ("W4-no-guard-against-a-free-lock-spin", '[ "$((SECONDS - t0))" -ge 1 ] || sleep 1', ":"),
     ("W5-several-slots-no-five-second-slices", '[ "$SLOTS" -gt 1 ] && [ "$slice" -gt 5000000 ] && slice=5000000', ":"),
     ("W6-slot-rotation-never-advances", "j=$((j + 1))", "j=$j"),
-    ("W7-memory-retry-nap-not-marked", 'mark 1; marked=1; flock -u 9;', 'mark 0; marked=0; flock -u 9;'),
+    ("W7-memory-retry-nap-not-marked", 'mark "$why"; marked=$why; flock -u 9;', 'mark 0; marked=0; flock -u 9;'),
     ("W8-flock-error-read-as-a-timeout", '[ "$rc" = 1 ] || { nap; return 0; }', ":"),
     ("W9-dead-slot-naps-the-whole-wait", 'dead=$((dead + 1)); [ "$dead" -ge "$SLOTS" ] && { nap; return 0; }', "nap; return 0"),
     ("W10-timed-out-slice-leaks-its-fd", '    exec {fd}>&-\n    [ "$rc" = 1 ] ||', '    [ "$rc" = 1 ] ||'),
