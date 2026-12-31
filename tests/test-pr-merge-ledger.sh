@@ -39,7 +39,9 @@ export T="$t" HEAD MSHA SS DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREA
   DREAMTEAM_LEDGER_ROOT="$t/projects" DREAMTEAM_LEDGER_HOST=hostA
 unset ASK_WHO
 L="$t/projects/r/scratch/pr-merge/merged-hostA.tsv"
-run(){ : > "$t/calls"; out=$(GH_PACED_WHO="${WHO-realmwatch}" timeout -k 5 60 bash "$M" --gated-sha "$HEAD" --gate-rc 0 --suite "make test" o/r 7 2>&1); rc=$?; }
+LIM=${PR_MERGE_TEST_LIMIT:-60}   # a call that never returns is ended, and the suite with it (tests/test-pr-merge-bounded.sh)
+spun(){ case $rc in 124|137) echo "FAIL: pr-merge.sh was still running after ${LIM}s: ended, the suite stops here"; exit 1 ;; esac; }
+run(){ : > "$t/calls"; out=$(GH_PACED_WHO="${WHO-realmwatch}" timeout -k 5 "$LIM" bash "$M" --gated-sha "$HEAD" --gate-rc 0 --suite "make test" o/r 7 2>&1); rc=$?; spun; }
 
 # ── the ledger line ──
 mkdir -p "$t/projects/r"
