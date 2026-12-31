@@ -174,6 +174,12 @@
 #   aside and leave a slot idle. A ticket marked "mem" (waiting for memory, or on its own lane cap) waits on something a slot will not
 #   give it, and does not count. Cap 0 stays off; cap 1 is already 1. The scan is one python3 a look, and only while it could change the
 #   answer (cap 2+, 1 <= running < cap); it fails open to the plain cap.
+# - PARALLEL CAP (2026-12-30: a lane host stood at load 25-30 on 8 cores, over the admission cap, and the largest share was one unit
+#   running four mutants at once): on a lane host (HEAVY_RUN_LANE_HOSTS), in every class, a job runs at most HEAVY_RUN_PARALLEL mutants
+#   side by side (default 2; it can be set to 1; anything else is 22). This script cannot count mutants inside a job, so the job is
+#   told: HEAVY_RUN_PARALLEL is in its environment, and JOBS, MUTANT_JOBS and PERTURB_JOBS, the names the mutant runners read, are set
+#   to it when unset, not a plain number, or above it; a lower number stays. A runner that takes its number from anywhere else (an
+#   argument, a value set inside the job) must read HEAVY_RUN_PARALLEL itself. Elsewhere the environment is left as it was.
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -736,6 +742,9 @@ islocal() {   # $1 a host name: this host, for ROUTING only (HOST LISTS): its ow
 if [ "$PROBE" = 0 ] || [ "$CLASS" != heavy ]; then   # every run, and --probe --small/--long: fail closed without a name
   [ -n "$MYID" ] || { echo "heavy-run: cannot read this host's name (hostname -s, else hostname: failed, or not a host name), so cannot tell whether it is a gate host; CMD not run" >&2; exit 22; }
 fi
+ONLANEHOST=0; PARCAP=${HEAVY_RUN_PARALLEL-2}
+for l in "${LL[@]}"; do [ -z "$MYID" ] || [ "$(ident "$l")" != "$MYID" ] || ONLANEHOST=1; done
+[ "$ONLANEHOST" = 0 ] || [[ "$PARCAP" =~ ^[12]$ ]] || { echo "heavy-run: HEAVY_RUN_PARALLEL must be 1 or 2 on a lane host (default 2): $(clean "$PARCAP" 20)" >&2; exit 22; }
 if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-only host (see the header)
   [ -z "$HOST" ] || [ "$NEXTSET" = 1 ] || { echo "heavy-run: --$CLASS runs on this host; it does not go with --host" >&2; exit 22; }   # a --next mark goes to HOST's queue
   SHORT=$MYID; onlane=0
@@ -1836,6 +1845,12 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # "--" keeps a dash-led CMD the job's, never env's option.
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
+if [ "$ONLANEHOST" = 1 ]; then   # the PARALLEL CAP (see the header): said to the job in the names its mutant runners read
+  export HEAVY_RUN_PARALLEL="$PARCAP"
+  for v in JOBS MUTANT_JOBS PERTURB_JOBS; do
+    [[ "${!v-}" =~ ^[1-9]$ ]] && [ "${!v}" -le "$PARCAP" ] || export "$v=$PARCAP"
+  done
+fi
 CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice and nice)
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
 # The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONDONTWRITEBYTECODE=1
