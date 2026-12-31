@@ -190,7 +190,7 @@ HEAVY_RUN_HOSTS="gate-a gate-b" bash "$S" --wait 5 -- bash tests/perturb-x.sh; r
 [ $rc -eq 0 ] && [ -e "$T/ran8" ] && ok "off the gate list, a perturb runs" || bad "off-gate perturb: rc $rc"
 rm -f "$T/ran8"
 HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_SMALL_LOCK="$T/small" bash "$S" --small --wait 5 -- bash tests/perturb-x.sh 2>/dev/null; rc=$?
-[ $rc -eq 0 ] && [ -e "$T/ran8" ] && ok "--small runs a perturb on the lane's own host" || bad "--small perturb: rc $rc"
+[ $rc -eq 0 ] && [ -e "$T/ran8" ] && ok "--small runs a perturb on a host of no list" || bad "--small perturb: rc $rc"
 
 # 9. small jobs: one slot always, and the memory floor
 export HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_SMALL_LOCK="$T/small9"

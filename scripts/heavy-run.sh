@@ -133,7 +133,7 @@
 #   run one at a time in the small slot (up to 900 s each), so the last of N waits up to about N x 900 s.
 # - PERTURB BAR: a perturbation or mutant run never runs on a gate host (HEAVY_RUN_HOSTS): a heavy run whose target is
 #   a gate host (this host when it is in the list, --host auto, or a --host in the list) is refused (22, CMD not run)
-#   when a CMD word's last path part names perturb or mutant, or the job script CMD runs (its program, or an
+#   when a CMD word's last path part has one of THE NAMES (MUTNAMES: perturb, mutant and more), or the job script CMD runs (its program, or an
 #   interpreter's first operand, past env, timeout, nice and the like) is a readable file with such a word on a line that
 #   is not a comment, read whole (Flow 6c4676a8, 80c91003: a data file the job reads is not looked at). Run those with
 #   --small on a lane host (HEAVY_RUN_LANE_HOSTS; one on the gate list
@@ -142,9 +142,11 @@
 # - NO-MUTANT HOSTS (Flow 8c7cfe5b, 2026-12-30: a mutant batch in the small slot took the lead host to load 10 and 9 GB of
 #   swap, and speech recognition there to 44.6 s): a host in HEAVY_RUN_NO_MUTANT_HOSTS (default "familiar"; empty = none;
 #   read as HOST LISTS) runs no perturbation or mutant run in ANY class: small, long, a heavy run, one shard of a set, or a
-#   heavy run sent there by --host. 22, CMD not run, before any ticket. The job is judged as for the PERTURB BAR, by name
-#   and one level deep, except that a file named test-* or test_* is a suite whatever its name or text says, so a single
-#   suite runs there as before; a mutant job that names itself nothing of the kind is not seen. One mutant is refused like a batch: the names do not say how many.
+#   heavy run sent there by --host. 22, CMD not run, before any ticket. The job is judged by THE NAMES (MUTNAMES, the one
+#   list the PERTURB BAR reads too), one level deep: --who, the last path part of each CMD word, and the job script's lines
+#   that are not comments; when no job script can be read (inline code, a missing file), every CMD word in full, paths too.
+#   A file named test-* or test_* is a suite whatever its name or text says, so a single suite runs there as before; a
+#   mutant job that names itself nothing of the kind is not seen. One mutant is refused like a batch: the names do not say how many.
 # - LONG CLASS AND THE 15-MIN RULE (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s perturbation held familiar's small
 #   slot 2.5 h while two 2-min gates waited): --long is --small's twin for a job past 15 min (this host only, never a
 #   gate-only host, ionice and nice, the memory floor, no cap) through its OWN lock, HEAVY_RUN_LONG_LOCK (default
@@ -794,21 +796,37 @@ jobscript() {   # the readable script CMD runs, printed; 1 when there is none
   [ -n "$script" ] && [ -f "$script" ] && [ -r "$script" ] || return 1
   printf '%s\n' "$script"
 }
-perturbish() {   # a CMD word whose last path part names perturb/mutant, or the job script CMD runs names one (see the header)
+# THE NAMES of a perturbation or mutant run, the one list both bars and --shard read (each is a lower-case ERE, matched
+# whatever the case; a case per name in tests/test-heavy-run-lead-host.sh). Add a name here, and its case there.
+MUTNAMES=(
+  'perturb'                                                  # perturb-x.sh, x-perturb.sh, perturb_x.py
+  'mutant'                                                   # mutants-x.py, x_mutants.py
+  'breaks[a-z0-9_-]*\.(sh|py)'                               # breaks.py, dtbreaks.sh, zcbreaks2.sh
+  '(^|[^a-z0-9])mut(ate)?([-_][a-z0-9_-]*)?\.(sh|py)'        # mutate.sh, mutate-x.sh, x-mut.sh
+)
+MUTRE=$(IFS='|'; printf '%s' "${MUTNAMES[*]}")
+perturbish() {   # a CMD word whose last path part has one of THE NAMES, or the job script CMD runs names one (see the header)
   local a script hits
   for a in "$@"; do
-    [[ "${a##*/}" =~ [Pp][Ee][Rr][Tt][Uu][Rr][Bb]|[Mm][Uu][Tt][Aa][Nn][Tt] ]] && return 0
+    [[ "$(lc "${a##*/}")" =~ $MUTRE ]] && return 0
   done
   script=$(jobscript "$@") || return 1
   # the whole file is read (Flow 6c4676a8): grep -c reads all its input, so the comment filter never dies of SIGPIPE
   # (141 under pipefail, which an early grep -q exit made read as "no match")
-  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -ciE 'perturb|mutant')
+  hits=$(grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | grep -ciE -- "$MUTRE")
   [[ ${hits:-0} =~ ^[0-9]+$ ]] && [ "${hits:-0}" -gt 0 ]
 }
-mutantrun() {   # perturbish, but a file named test-* or test_* is a suite whatever its name or text says (see NO-MUTANT HOSTS)
-  local a; local -a v=()
-  for a in "$@"; do [[ "${a##*/}" =~ ^test[-_] ]] && a=/dev/null; v+=("$a"); done
-  perturbish "${v[@]}"
+mutnamed() {   # stdin holds one of THE NAMES, once the names of suites (test-*, test_*) are taken out of it
+  local n; n=$(sed -E 's/(^|[^A-Za-z0-9_.-])test[-_][A-Za-z0-9_.-]*/\1/g' | grep -ciE -- "$MUTRE")
+  [[ ${n:-0} =~ ^[0-9]+$ ]] && [ "${n:-0}" -gt 0 ]
+}
+mutantrun() {   # the stricter look of a no-mutant host (see NO-MUTANT HOSTS in the header): --who, the CMD words, the job script
+  local a script
+  printf '%s\n' "$WHO" | mutnamed && return 0
+  script=$(jobscript "$@") || { printf '%s\n' "$@" | mutnamed; return; }   # a shape it cannot open: the words in full
+  for a in "$@"; do printf '%s\n' "${a##*/}" | mutnamed && return 0; done
+  [[ ${script##*/} =~ ^test[-_] ]] && return 1
+  grep -vE '^[[:space:]]*#' -- "$script" 2>/dev/null | mutnamed
 }
 if [ "$PROBE" = 0 ] && [ "$HOST" != auto ]; then   # every class (see NO-MUTANT HOSTS in the header)
   tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); nomut=0
@@ -845,7 +863,7 @@ if [ "$SHARDSET" = 1 ]; then   # the mutant path only (see SHARD in the header)
   if ! [[ "$SHARD" =~ $re ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
     echo "heavy-run: --shard takes I/N with 1 <= I <= N <= 999, no leading zero (got '$(clean "$SHARD" 40)'); CMD not run" >&2; exit 22
   fi
-  perturbish "$@" || { echo "heavy-run: --shard is for a perturbation or mutant run (a CMD word or its job script names perturb or mutant); CMD not run" >&2; exit 22; }
+  perturbish "$@" || { echo "heavy-run: --shard is for a perturbation or mutant run (a CMD word or its job script has one of THE NAMES, MUTNAMES: perturb, mutant and more); CMD not run" >&2; exit 22; }
   readsshard "$@" || { echo "heavy-run: --shard $(clean "$SHARD" 40): the job never reads HEAVY_RUN_SHARD (nor calls heavy_run_shard_take, scripts/lib/heavy-run-shard.sh), so each ticket would run every mutant; CMD not run" >&2; exit 22; }
   export HEAVY_RUN_SHARD="$SHARD"; SHW=" shard=$SHARD"   # every record names the shard (see SHARD)
 fi
