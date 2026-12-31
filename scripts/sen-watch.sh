@@ -132,7 +132,7 @@ for m in d.get('messages',[]): print(m.get('id'), (m.get('date') or '')[:22], '-
 # Dispatcher liveness: since the Squire switch (2026-12-30 16:52) the dispatcher runs inside the oneshot squire-sweep.service
 # (squire-sweep.timer, every 60 s), so a long-lived wz-dispatch.sh process no longer exists and the old process count read DOWN
 # every pass. The live instrument is money's CHECK squire-dispatch (the sweep beat: ~/.local/state/webagent-queue/.dispatch-alive
-# older than 180 s, or the service's last Result not success), which reaches the lead through status.realm.watch; nothing here.
+# older than 180 s warns; every 5 min around the clock), which reaches the lead through status.realm.watch; nothing here.
 # sen-sweep (token plan item 1, JP 2026-11-12): the sweep + mail pass as a script, every 15 min, actionable lines only.
 # Its stderr is the instrument itself failing, never noise: 2026-11-12→12-05 three SyntaxErrors in the sweep's inline
 # python went to /dev/null here and 23 days of silence read as "no mail, no languishing ask" (Flow 16c8a7f9, friction
