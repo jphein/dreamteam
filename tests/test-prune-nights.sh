@@ -17,6 +17,9 @@ bad() { fail=$((fail+1)); echo "  FAIL: $1"; }
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid \
        GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+# every case runs with ample room whatever the host's disk (issue 590: on a host under the 10% floor, statvfs made
+# unrelated cases refuse); the floor cases set their own value per command, and SEQ is read before this one
+export DREAMTEAM_PRUNE_FREE_PCT=50
 REALGIT=$(command -v git)
 TONIGHT=2026-11-20
 B="$T/wt"; Q="$T/q"; mkdir -p "$B" "$T/forge/t" "$T/out" "$T/ghbin" "$T/gitbin"
@@ -90,7 +93,7 @@ goes 2026-11-16/clean2
 [ -f "$B/2026-11-03" ] && ok || bad "a file named like a night was removed"
 [ "$(jq -c '.protected' "$T/out/res.json")" = '["2026-11-20","2026-11-19"]' ] && ok || bad "protected: $(jq -c .protected "$T/out/res.json")"
 for n in 2026-11-25 2026-00-99 notes 2026-11-02 2026-11-03; do jq -e --arg n "$n" '.ignored | index($n)' "$T/out/res.json" >/dev/null || bad "$n not listed as ignored"; done; ok
-grep -v ' | cwd=/$' "$T/gh.calls" | grep -q . && bad "the forge was asked from inside a directory other than /: $(grep -v ' | cwd=/$' "$T/gh.calls" | head -n 1)" || ok
+grep -v ' | cwd=/$' "$T/gh.calls" | grep -q . && bad "the forge was asked from inside a directory other than /: $(grep -v ' | cwd=/$' "$T/gh.calls" | sed -n 1p)" || ok
 # the previous night is the newest EARLIER night that exists, even after a gap
 mkclone 2026-11-14 old; mkclone 2026-11-17 gapprev; mv "$B/2026-11-19" "$T/aside-19"
 prune; [ -d "$B/2026-11-17/gapprev/.git" ] && pruned 2026-11-14/old && ok || bad "with a gap, the newest earlier night was not the protected one"
@@ -295,8 +298,8 @@ import errno, importlib.util, os, shutil, sys
 spec = importlib.util.spec_from_file_location("pn", sys.argv[1]); pn = importlib.util.module_from_spec(spec); spec.loader.exec_module(pn)
 mode, extra, qdir = sys.argv[4], sys.argv[5], sys.argv[6]
 real_judge, real_users, real_new, real_expire, real_listdir, seen = pn.judge, pn.users_of, pn.rename_new, pn.expire, os.listdir, {"n": 0, "c": 0, "j": 0, "l": 0}
-def judge(path, fd, now, dry):
-    why = real_judge(path, fd, now, dry)
+def judge(path, fd, now, dry, home=None):
+    why = real_judge(path, fd, now, dry, home)
     if why is None and mode == "swap" and path.endswith("/swap"):
         os.rename(path, path + ".judged")              # the judged clone is moved away...
         os.mkdir(path); shutil.copy(extra, path + "/newcomer.txt")     # ...and something else takes its name
@@ -308,7 +311,7 @@ def judge(path, fd, now, dry):
         seen["j"] = 1
         shutil.copy(extra, path + "/arrived.txt")      # the second judgment will refuse...
         night = os.path.dirname(path); os.rename(night, extra + ".night-away"); os.mkdir(night)   # ...and the night leaves before the put-back
-        return real_judge(extra + ".night-away/" + os.path.basename(path), fd, now, dry)
+        return real_judge(extra + ".night-away/" + os.path.basename(path), fd, now, dry, home)
     if why is None and mode == "qmoved" and path.endswith("/qmoved"):
         os.rename(qdir, qdir + ".away"); os.mkdir(qdir)                # the quarantine is moved away, a decoy takes its place
     return why
@@ -546,8 +549,243 @@ PATH="$T/ghbin:$PATH" python3 -I "$PN" --dry-run --quarantine "$T/absent-q" "$B"
 # the quarantine must be a plain directory OUTSIDE the base, with no symlink in its path
 PATH="$T/ghbin:$PATH" python3 -I "$PN" --quarantine "$B/inside-q" "$B" "$TONIGHT" >/dev/null 2>&1; [ "$?" = 2 ] && [ -d "$B/2026-11-05/vialink/.git" ] && ok || bad "a quarantine inside the base was accepted"
 ln -s "$Q" "$T/qlink"; PATH="$T/ghbin:$PATH" python3 -I "$PN" --quarantine "$T/qlink" "$B" "$TONIGHT" >/dev/null 2>&1; [ "$?" = 2 ] && [ -d "$B/2026-11-05/vialink/.git" ] && ok || bad "a symlinked quarantine was accepted"
-PATH="$T/ghbin:$PATH" DREAMTEAM_PRUNE_QUIET_HOURS=0 python3 -I "$PN" --quarantine "$T/newq/deep" --keep-days 30 --min-free-pct 0 "$B" "$TONIGHT" > "$T/out/res.json" 2>/dev/null
+# the real statvfs path, once: the seam unset and a floor of 0, so any host's disk passes
+env -u DREAMTEAM_PRUNE_FREE_PCT PATH="$T/ghbin:$PATH" DREAMTEAM_PRUNE_QUIET_HOURS=0 python3 -I "$PN" --quarantine "$T/newq/deep" --keep-days 30 --min-free-pct 0 "$B" "$TONIGHT" > "$T/out/res.json" 2>/dev/null
 [ "$?" = 0 ] && [ -d "$T/newq/deep/2026-11-05__vialink__q20261120/.git" ] && [ "$(jq -c '.quarantine[0] | [.keep_days, .min_free_pct]' "$T/out/res.json")" = '[30,0]' ] && ok || bad "a new quarantine dir was not created and used: $(ls "$T/newq/deep" 2>&1 | tr '\n' ' ')"
+
+# ── #250 B: clones whose linked worktrees live INSIDE them (the coordinator's <clone>/.claude/worktrees/wf_*) ────
+# A night of their own. `.claude/` is excluded in each clone (on the hosts the user's global ignore does that), so
+# the clone's own status is clean and the worktrees are judged on their own.
+W=2026-11-08; cw() { echo "$B/$W/$1"; }
+mkwt() {   # mkwt <clone> <worktree add args...>: a fresh clone with `.claude/` excluded, then one `git worktree add`
+  local c="$1"; shift; mkclone "$W" "$c"; echo '.claude/' >> "$(cw "$c")/.git/info/exclude"
+  git -C "$(cw "$c")" worktree add -q "$@" >/dev/null 2>&1
+}
+mkwt wtclean -b fix/a .claude/worktrees/wf_a
+echo a > "$(cw wtclean)/.claude/worktrees/wf_a/a.txt"; git -C "$(cw wtclean)/.claude/worktrees/wf_a" add a.txt
+git -C "$(cw wtclean)/.claude/worktrees/wf_a" commit -q -m a; topush "$(cw wtclean)/.claude/worktrees/wf_a" fix/a
+mkwt wtdetok --detach .claude/worktrees/wf_ok main            # detached, on a commit origin/main holds
+mkwt wtdirty -b fix/d .claude/worktrees/wf_d; echo junk > "$(cw wtdirty)/.claude/worktrees/wf_d/junk.txt"
+mkwt wtlocked -b fix/l .claude/worktrees/wf_l; git -C "$(cw wtlocked)" worktree lock .claude/worktrees/wf_l
+mkwt wtdetached --detach .claude/worktrees/wf_x main
+echo x > "$(cw wtdetached)/.claude/worktrees/wf_x/x.txt"; git -C "$(cw wtdetached)/.claude/worktrees/wf_x" add x.txt
+git -C "$(cw wtdetached)/.claude/worktrees/wf_x" commit -q -m local-only
+mkdir -p "$T/outside"; mkwt wtoutside -b fix/o "$T/outside/wf_o"
+mkwt wtgone -b fix/g .claude/worktrees/wf_g; rm -rf "$(cw wtgone)/.claude/worktrees/wf_g"
+[ "$(git -C "$(cw wtclean)" worktree list --porcelain | grep -c '^worktree ')" = 2 ] && [ -f "$(cw wtclean)/.claude/worktrees/wf_a/.git" ] \
+  && ok || bad "fixture: wtclean has no linked worktree inside it"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 B run: rc $rc $(head -3 "$T/out/err")"
+goes $W/wtclean
+goes $W/wtdetok
+kept_as $W/wtdirty "a worktree (.claude/worktrees/wf_d): uncommitted or untracked files"
+kept_as $W/wtlocked "a locked worktree"
+kept_as $W/wtdetached "a worktree detached on a commit no remote branch holds"
+kept_as $W/wtoutside "a worktree outside the clone"
+kept_as $W/wtgone "a worktree whose directory is gone"
+[ -d "$T/outside/wf_o" ] && [ -f "$T/outside/wf_o/.git" ] && ok || bad "the outside worktree was touched"
+# reversible: the quarantined clone carries its worktree; renamed back to its path in the night, git reads it again
+qd=$(ls -d "$Q/${W}__wtclean__q"* 2>/dev/null | head -1)
+[ -n "$qd" ] && [ -f "$qd/.claude/worktrees/wf_a/a.txt" ] && ok || bad "the quarantined clone does not hold its worktree: '$qd'"
+mv "$qd" "$(cw wtclean)"
+[ "$(git -C "$(cw wtclean)/.claude/worktrees/wf_a" rev-parse --abbrev-ref HEAD 2>/dev/null)" = fix/a ] \
+  && [ -z "$(git -C "$(cw wtclean)/.claude/worktrees/wf_a" status --porcelain 2>&1)" ] \
+  && ! git -C "$(cw wtclean)" worktree list --porcelain | grep -q '^prunable' \
+  && ok || bad "restore by renaming back: the worktree is not whole ($(git -C "$(cw wtclean)" worktree list --porcelain 2>&1 | tr '\n' ' '))"
+
+
+# ── #250 B, review round 1 ──────────────────────────────────────────────────────────────────────────────────────
+W=2026-11-07; cw() { echo "$B/$W/$1"; }
+wtcommit() {   # wtcommit <clone> <worktree rel> <branch> <file> <text>: one commit in that worktree, pushed
+  echo "$5" > "$(cw "$1")/$2/$4"; git -C "$(cw "$1")/$2" add "$4"; git -C "$(cw "$1")/$2" commit -q -m "$4"; topush "$(cw "$1")/$2" "$3"
+}
+# r1 #1: an IGNORED file in an agent worktree may be the only copy of its work: the clone stays
+mkwt wtignored -b fix/i .claude/worktrees/wf_i
+wtcommit wtignored .claude/worktrees/wf_i fix/i .gitignore 'notes/'
+mkdir -p "$(cw wtignored)/.claude/worktrees/wf_i/notes"; echo draft > "$(cw wtignored)/.claude/worktrees/wf_i/notes/design.txt"
+# r1 #2: a linked entry whose commondir names ANOTHER repository: held, and git never runs against it (a filter
+# defined in that repository's config would run during status)
+mkwt wtcommon -b fix/c .claude/worktrees/wf_c
+echo '* filter=evil' > "$(cw wtcommon)/.claude/worktrees/wf_c/.gitattributes"
+wtcommit wtcommon .claude/worktrees/wf_c fix/c .gitattributes '* filter=evil'
+git clone -q --mirror "$(cw wtcommon)" "$T/evil.git"
+git --git-dir="$T/evil.git" config filter.evil.clean "sh -c 'touch $T/evil.ran; cat'"
+git --git-dir="$T/evil.git" config filter.evil.smudge cat
+printf '%s\n' "$T/evil.git" > "$(cw wtcommon)/.git/worktrees/wf_c/commondir"
+touch -d '+1 hour' "$(cw wtcommon)/.claude/worktrees/wf_c/f.txt"        # a tracked file that must be read again
+# r1 #3: a REAL clone whose name looks like a set-aside one, with a clean worktree inside it: judged as itself
+mkwt real -b fix/r .claude/worktrees/wf_r; wtcommit real .claude/worktrees/wf_r fix/r r.txt r
+mv "$(cw real)" "$(cw .pruning-real-0123456789ab)"
+git -C "$(cw .pruning-real-0123456789ab)" worktree repair .claude/worktrees/wf_r >/dev/null 2>&1
+grep -q "/.pruning-real-0123456789ab/" "$(cw .pruning-real-0123456789ab)/.git/worktrees/wf_r/gitdir" && ok || bad "fixture: the real clone's worktree links do not name it"
+#   an interrupted set-aside WITH its record: judged against the name it came from, and moved
+mkwt asidek -b fix/k .claude/worktrees/wf_k; wtcommit asidek .claude/worktrees/wf_k fix/k k.txt k
+mv "$(cw asidek)" "$(cw .pruning-asidek-abcdefabcdef)"; printf 'asidek\n' > "$(cw .pruning-asidek-abcdefabcdef.home)"
+#   an interrupted set-aside with NO record: nothing says where its links point, so it stays
+mkwt asideu -b fix/u .claude/worktrees/wf_u; wtcommit asideu .claude/worktrees/wf_u fix/u u.txt u
+mv "$(cw asideu)" "$(cw .pruning-asideu-abcdefabcdef)"
+# r1 #4: during the SECOND judgment the verified (dirty) worktree is moved aside and its path replaced by a symlink
+# to a clean copy outside: git must still read the directory that was verified
+mkwt wtswap -b fix/s .claude/worktrees/wf_s; wtcommit wtswap .claude/worktrees/wf_s fix/s s.txt s
+cp -a "$(cw wtswap)/.claude/worktrees/wf_s" "$T/swapclean"
+cat > "$T/gitbin/git" <<EOS
+#!/bin/sh
+case " \$* " in *" --git-dir=.git/worktrees/wf_s "*" ls-files -s "*)
+  n=\$(cat "$T/swap.n" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$T/swap.n"
+  if [ "\$n" = 2 ]; then
+    prev=; for a in "\$@"; do [ "\$prev" = -C ] && d="\$a"; prev="\$a"; done
+    ( cd "\$d" && echo junk > .claude/worktrees/wf_s/junk.txt && mv .claude/worktrees/wf_s "$T/swapdirty" && ln -s "$T/swapclean" .claude/worktrees/wf_s )
+  fi ;;
+esac
+exec $REALGIT "\$@"
+EOS
+chmod +x "$T/gitbin/git"; rm -f "$T/swap.n"
+# (the junk is written by the swap itself, during the second judgment: the first one sees a clean worktree)
+EXTRA_PATH="$T/gitbin" prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 B r1 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtignored "ignored"
+kept_as $W/wtcommon "commondir"
+[ ! -e "$T/evil.ran" ] && ok || bad "r1 #2: a filter from the other repository's config ran"
+goes $W/.pruning-real-0123456789ab
+goes $W/.pruning-asidek-abcdefabcdef
+[ ! -e "$(cw .pruning-asidek-abcdefabcdef.home)" ] && ok || bad "r1 #3: the set-aside record outlived its move"
+kept_as $W/.pruning-asideu-abcdefabcdef "a worktree outside the clone"
+jq -e --arg c "$W/.pruning-asidek-abcdefabcdef.home" '[.kept[].clone] | index($c) | not' "$T/out/res.json" >/dev/null && ok \
+  || bad "r1 #3: a set-aside record was judged as a clone"
+[ "$(cat "$T/swap.n" 2>/dev/null)" -ge 2 ] 2>/dev/null && ok || bad "fixture: the swap never ran (calls: $(cat "$T/swap.n" 2>/dev/null))"
+case "$(why $W/wtswap)" in *"worktree"*) ok ;; *) bad "r1 #4: the swapped worktree was not caught: why='$(why $W/wtswap)' pruned=$(pruned $W/wtswap && echo yes || echo no)" ;; esac
+[ -e "$T/swapdirty/junk.txt" ] && ok || bad "fixture: the dirty worktree is not where the swap put it"
+
+# ── #250 B, review round 2 ──────────────────────────────────────────────────────────────────────────────────────
+W=2026-10-10; cw() { echo "$B/$W/$1"; }
+# r2 #3: a run that died between writing a set-aside record and the rename aside leaves a record no directory
+# carries: it is removed, so it neither holds the emptied night nor waits for a later directory of that name
+mkdir -p "$B/$W"; printf 'gone\n' > "$(cw .pruning-gone-0123456789ab.home)"
+# r2 #4: a CLEAN clone whose name matches the record pattern is an entry like any other: judged, and moved
+mkclone "$W" .pruning-proj-0123456789ab.home
+#   and a record-named PLAIN FILE whose directory exists stays (it is that directory's record)
+mkclone "$W" .pruning-held-0123456789ab; echo dirty > "$(cw .pruning-held-0123456789ab)/u.txt"
+printf 'held\n' > "$(cw .pruning-held-0123456789ab.home)"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 B r2 run: rc $rc $(head -3 "$T/out/err")"
+[ ! -e "$(cw .pruning-gone-0123456789ab.home)" ] && ok || bad "r2 #3: an orphan set-aside record was left in its night"
+pruned "$W/.pruning-proj-0123456789ab.home" && [ ! -e "$(cw .pruning-proj-0123456789ab.home)" ] && ok \
+  || bad "r2 #4: a clean clone named like a record was not judged: why='$(why "$W/.pruning-proj-0123456789ab.home")'"
+[ -f "$(cw .pruning-held-0123456789ab.home)" ] && ok || bad "r2 #3 control: a record whose directory exists was removed"
+kept_as "$W/.pruning-held-0123456789ab" "untracked"
+
+# ── #250 C: an agent worktree whose only ignored files are regenerable caches does not keep its clone ────────────
+# (measured 12-25: 5 of the 17 clones rule 5b kept held only __pycache__/.pytest_cache/.ruff_cache/.hypothesis/.venv)
+W=2026-10-09; cw() { echo "$B/$W/$1"; }
+IGN=$'__pycache__/\n.pytest_cache/\n.ruff_cache/\n.mypy_cache/\n.hypothesis/\n.venv/\nnode_modules/\nnotes/\n.venv-notes/'
+mkwt wtcache -b fix/cc .claude/worktrees/wf_cc; wtcommit wtcache .claude/worktrees/wf_cc fix/cc .gitignore "$IGN"
+d="$(cw wtcache)/.claude/worktrees/wf_cc"
+#   each cache laid out as its tool writes it (#762 r1 row 2 reads the top of each one)
+mkdir -p "$d/__pycache__" "$d/pkg/sub/__pycache__" "$d/.pytest_cache/v/cache" "$d/.ruff_cache/0.6.9" "$d/.mypy_cache/3.12" \
+  "$d/.hypothesis/examples/ab" "$d/.venv/bin" "$d/.venv/lib/python3.12/site-packages/p/__pycache__" "$d/node_modules/x" "$d/node_modules/.bin"
+for f in __pycache__/a.pyc pkg/sub/__pycache__/b.pyc .pytest_cache/v/cache/lastfailed .pytest_cache/README.md .pytest_cache/CACHEDIR.TAG \
+  .ruff_cache/0.6.9/123 .ruff_cache/CACHEDIR.TAG .mypy_cache/3.12/m.json .mypy_cache/CACHEDIR.TAG .hypothesis/examples/ab/cd \
+  .venv/pyvenv.cfg .venv/bin/g .venv/lib/python3.12/site-packages/p/__init__.py .venv/lib/python3.12/site-packages/p/__pycache__/i.pyc \
+  node_modules/x/package.json node_modules/x/index.js node_modules/.package-lock.json; do echo c > "$d/$f"; done
+ln -s lib "$d/.venv/lib64"; ln -s ../x/index.js "$d/node_modules/.bin/x"
+#   the same caches plus one ignored notes file: that note may be the only copy, so the clone stays
+mkwt wtcachenote -b fix/cn .claude/worktrees/wf_cn; wtcommit wtcachenote .claude/worktrees/wf_cn fix/cn .gitignore "$IGN"
+d="$(cw wtcachenote)/.claude/worktrees/wf_cn"; mkdir -p "$d/__pycache__" "$d/notes"; echo c > "$d/__pycache__/a.pyc"; echo draft > "$d/notes/n.txt"
+#   a directory whose name only CONTAINS a cache name (`.venv-notes`) is not a cache
+mkwt wtcachelike -b fix/cl .claude/worktrees/wf_cl; wtcommit wtcachelike .claude/worktrees/wf_cl fix/cl .gitignore "$IGN"
+d="$(cw wtcachelike)/.claude/worktrees/wf_cl"; mkdir -p "$d/.venv-notes"; echo draft > "$d/.venv-notes/n.txt"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#250 C run: rc $rc $(head -3 "$T/out/err")"
+goes $W/wtcache
+kept_as $W/wtcachenote "ignored"
+kept_as $W/wtcachelike "ignored"
+
+# ── #762 r1 rows: a cache counts only as a DIRECTORY that holds nothing but its tool's own output ────────────────────
+W=2026-10-10; cw() { echo "$B/$W/$1"; }
+IGN2=$'__pycache__/\n.venv\nnode_modules'      # no trailing "/": these patterns match a FILE of that name too
+#   row 1: an ignored regular FILE named like a cache is somebody's file: the clone stays
+mkwt wtcfile -b fix/cf .claude/worktrees/wf_cf; wtcommit wtcfile .claude/worktrees/wf_cf fix/cf .gitignore "$IGN2"
+d="$(cw wtcfile)/.claude/worktrees/wf_cf"; mkdir -p "$d/__pycache__"; echo c > "$d/__pycache__/a.pyc"; echo "my only notes" > "$d/.venv"
+mkwt wtcfilenm -b fix/cm .claude/worktrees/wf_cm; wtcommit wtcfilenm .claude/worktrees/wf_cm fix/cm .gitignore "$IGN2"
+d="$(cw wtcfilenm)/.claude/worktrees/wf_cm"; echo "my only notes" > "$d/node_modules"
+#   row 2: a hand-made file at the top of a venv: the clone stays
+mkvenv() { mkdir -p "$1/.venv/bin" "$1/.venv/lib"; echo c > "$1/.venv/pyvenv.cfg"; echo c > "$1/.venv/bin/python"; }
+mkwt wtvnote -b fix/vn .claude/worktrees/wf_vn; wtcommit wtvnote .claude/worktrees/wf_vn fix/vn .gitignore "$IGN2"
+d="$(cw wtvnote)/.claude/worktrees/wf_vn"; mkvenv "$d"; echo "my only notes" > "$d/.venv/NOTES.md"
+#   row 2: a repository with a commit no remote holds, checked out under .venv/src (pip install -e): the clone stays
+mkwt wtvgit -b fix/vg .claude/worktrees/wf_vg; wtcommit wtvgit .claude/worktrees/wf_vg fix/vg .gitignore "$IGN2"
+d="$(cw wtvgit)/.claude/worktrees/wf_vg"; mkvenv "$d"; git init -q "$d/.venv/src/pkg"
+echo w > "$d/.venv/src/pkg/w.py"; git -C "$d/.venv/src/pkg" add w.py; git -C "$d/.venv/src/pkg" commit -q -m unpushed
+#   row 2: a .git FILE deep in node_modules (a linked checkout): the clone stays
+mkwt wtnmgit -b fix/ng .claude/worktrees/wf_ng; wtcommit wtnmgit .claude/worktrees/wf_ng fix/ng .gitignore "$IGN2"
+d="$(cw wtnmgit)/.claude/worktrees/wf_ng"; mkdir -p "$d/node_modules/x/lib"; echo c > "$d/node_modules/x/package.json"
+echo "gitdir: /elsewhere/.git/worktrees/x" > "$d/node_modules/x/lib/.git"
+#   control: the same venv with nothing of anyone's in it goes, also under patterns without the "/"
+mkwt wtvok -b fix/vo .claude/worktrees/wf_vo; wtcommit wtvok .claude/worktrees/wf_vo fix/vo .gitignore "$IGN2"
+d="$(cw wtvok)/.claude/worktrees/wf_vo"; mkvenv "$d"; mkdir -p "$d/__pycache__"; echo c > "$d/__pycache__/a.pyc"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r1 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtcfile "ignored files (in a worktree they may be the only copy"   # rule 5b itself, not a later layer (r2 row 1)
+kept_as $W/wtcfilenm "ignored files (in a worktree they may be the only copy"   # rule 5b itself, not a later layer (r2 row 1)
+kept_as $W/wtvnote "a cache directory holding"
+kept_as $W/wtvgit "a git repository inside a cache directory"
+kept_as $W/wtnmgit "a git repository inside a cache directory"
+[ -f "$(cw wtcfile)/.claude/worktrees/wf_cf/.venv" ] && [ -d "$(cw wtvgit)/.claude/worktrees/wf_vg/.venv/src/pkg/.git" ] \
+  && ok || bad "#762 r1: a kept clone lost its file"
+goes $W/wtvok
+
+# ── #762 r2 rows: what a cache's top holds ─────────────────────────────────────────────────────────────────────────
+W=2026-10-11; cw() { echo "$B/$W/$1"; }
+#   row 2: a .venv with bin/ and lib/ but no pyvenv.cfg is not a venv its tool made: the clone stays
+mkwt wtvnocfg -b fix/vc .claude/worktrees/wf_vc; wtcommit wtvnocfg .claude/worktrees/wf_vc fix/vc .gitignore "$IGN2"
+d="$(cw wtvnocfg)/.claude/worktrees/wf_vc"; mkdir -p "$d/.venv/bin" "$d/.venv/lib"; echo c > "$d/.venv/bin/python"
+#   row 3: a hand-written package dir in node_modules (no package.json), in a scope dir, or a note in .venv/lib may be
+#   the only copy of an edit (before patch-package or a fork): the clone stays
+mkwt wtnmhand -b fix/nh .claude/worktrees/wf_nh; wtcommit wtnmhand .claude/worktrees/wf_nh fix/nh .gitignore "$IGN2"
+d="$(cw wtnmhand)/.claude/worktrees/wf_nh"; mkdir -p "$d/node_modules/mylib"; echo "my only edit" > "$d/node_modules/mylib/index.js"
+mkwt wtnmscope -b fix/ns .claude/worktrees/wf_ns; wtcommit wtnmscope .claude/worktrees/wf_ns fix/ns .gitignore "$IGN2"
+d="$(cw wtnmscope)/.claude/worktrees/wf_ns"; mkdir -p "$d/node_modules/@sc/p" "$d/node_modules/@sc/hand"
+echo c > "$d/node_modules/@sc/p/package.json"; echo "my only edit" > "$d/node_modules/@sc/hand/index.js"
+mkwt wtvlibnote -b fix/vl .claude/worktrees/wf_vl; wtcommit wtvlibnote .claude/worktrees/wf_vl fix/vl .gitignore "$IGN2"
+d="$(cw wtvlibnote)/.claude/worktrees/wf_vl"; mkvenv "$d"; echo "my only notes" > "$d/.venv/lib/NOTES.md"
+#   control: node_modules as npm and pnpm write it (package dirs, a scope, .bin, .pnpm, .cache) and a venv's lib go
+mkwt wtnmok -b fix/no .claude/worktrees/wf_no; wtcommit wtnmok .claude/worktrees/wf_no fix/no .gitignore "$IGN2"
+d="$(cw wtnmok)/.claude/worktrees/wf_no"; mkdir -p "$d/node_modules/x" "$d/node_modules/@sc/p" "$d/node_modules/.bin" \
+  "$d/node_modules/.pnpm/y@1.0.0/node_modules/y" "$d/node_modules/.cache/t"; mkvenv "$d"; mkdir -p "$d/.venv/lib/python3.12/site-packages"
+for f in x/package.json @sc/p/package.json .pnpm/y@1.0.0/node_modules/y/package.json .cache/t/c .package-lock.json; do echo c > "$d/node_modules/$f"; done
+echo c > "$d/.venv/lib/python3.12/site-packages/m.py"; ln -s ../x/index.js "$d/node_modules/.bin/x"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r2 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtvnocfg "a .venv without pyvenv.cfg"
+kept_as $W/wtnmhand "a cache directory holding"
+kept_as $W/wtnmscope "a cache directory holding"
+kept_as $W/wtvlibnote "a cache directory holding"
+[ -f "$(cw wtnmhand)/.claude/worktrees/wf_nh/node_modules/mylib/index.js" ] && ok || bad "#762 r2: a kept clone lost its file"
+goes $W/wtnmok
+
+# ── #762 r4 rows: the second level's own names, pinned ─────────────────────────────────────────────────────────────
+W=2026-10-12; cw() { echo "$B/$W/$1"; }
+#   row 2: a hand-made DIRECTORY in .venv/lib (not an interpreter's) and a hand-made dot dir in node_modules (not .bin,
+#   .pnpm or .cache) may each be the only copy of somebody's work: the clone stays
+mkwt wtvlibdir -b fix/vd .claude/worktrees/wf_vd; wtcommit wtvlibdir .claude/worktrees/wf_vd fix/vd .gitignore "$IGN2"
+d="$(cw wtvlibdir)/.claude/worktrees/wf_vd"; mkvenv "$d"; mkdir -p "$d/.venv/lib/mywork"; echo "my only notes" > "$d/.venv/lib/mywork/x"
+mkwt wtnmdot -b fix/nd .claude/worktrees/wf_nd; wtcommit wtnmdot .claude/worktrees/wf_nd fix/nd .gitignore "$IGN2"
+d="$(cw wtnmdot)/.claude/worktrees/wf_nd"; mkdir -p "$d/node_modules/.hand"; echo "my only edit" > "$d/node_modules/.hand/x"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r4 run: rc $rc $(head -3 "$T/out/err")"
+kept_as $W/wtvlibdir "a cache directory holding"
+kept_as $W/wtnmdot "a cache directory holding"
+[ -f "$(cw wtvlibdir)/.claude/worktrees/wf_vd/.venv/lib/mywork/x" ] && [ -f "$(cw wtnmdot)/.claude/worktrees/wf_nd/node_modules/.hand/x" ] \
+  && ok || bad "#762 r4: a kept clone lost its file"
+#   row 3: a free-threaded venv's lib dir (python3.13t, as `python3.13t -m venv` writes it) is an interpreter's: the
+#   clone goes like any other venv's
+W=2026-10-13; cw() { echo "$B/$W/$1"; }
+mkwt wtvlibt -b fix/vt .claude/worktrees/wf_vt; wtcommit wtvlibt .claude/worktrees/wf_vt fix/vt .gitignore "$IGN2"
+d="$(cw wtvlibt)/.claude/worktrees/wf_vt"; mkvenv "$d"; mkdir -p "$d/.venv/lib/python3.13t/site-packages"
+echo c > "$d/.venv/lib/python3.13t/site-packages/m.py"
+prune; rc=$?
+[ "$rc" = 0 ] && ok || bad "#762 r4 row 3 run: rc $rc $(head -3 "$T/out/err")"
+goes $W/wtvlibt
 
 echo "prune-nights: $pass passed, $fail failed"
 [ "$fail" = 0 ]

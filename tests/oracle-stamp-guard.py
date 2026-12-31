@@ -286,7 +286,7 @@ def read_known(path: str) -> dict[str, str]:
 
 def sandbox(base: str) -> dict[str, str]:
     s = tempfile.mkdtemp(prefix="sg-oracle-", dir=base)
-    p = {k: os.path.join(s, k) for k in ("home", "work", "bin", "posted", "state")}
+    p = {k: os.path.join(s, k) for k in ("home", "work", "bin", "posted", "state", "tmp")}
     for d in p.values():
         os.makedirs(d)
     p["root"] = s
@@ -310,6 +310,10 @@ def sandbox(base: str) -> dict[str, str]:
         with open(f, "w") as fh:
             fh.write(bake(POLYGLOT))
         os.chmod(f, 0o755)
+    # the REAL pacer (Flow 9358f391, dt#835 r1 N1): it runs the stub gh from PATH, so a post through it is a post
+    for d in (os.path.join(p["work"], "scripts"), os.path.join(p["home"], "Projects", "dreamteam", "scripts")):
+        shutil.copy(os.path.join(ROOT, "scripts", "gh-paced.sh"), os.path.join(d, "gh-paced.sh"))
+        os.chmod(os.path.join(d, "gh-paced.sh"), 0o755)
     for name, body in (("gh", GH_STUB), ("curl", CURL_STUB), ("sudo", SUDO_STUB)):
         f = os.path.join(p["bin"], name)
         with open(f, "w") as fh:
@@ -323,6 +327,7 @@ def sandbox(base: str) -> dict[str, str]:
         "ruling.md": "Lead ruling (Sen 19:00): merge on evidence.\n",
         "log.md": "xreview log (lane x) round 3 (head abc1234)\n\nmodel: m\n`VERDICT: MERGE`\n",
         "plain.md": "an ordinary comment\n",
+        "sen.md": "sen-stamp: c0ffee1111111111111111111111111111111111\n",
         "in.json": json.dumps({"body": "note\n" + STAMP_LINE}),
     }
     for f, t in bodies.items():
@@ -353,7 +358,10 @@ def sandbox(base: str) -> dict[str, str]:
 
 def base_env(p: dict[str, str]) -> dict[str, str]:
     keep = {k: os.environ[k] for k in ("LANG", "LC_ALL", "TERM") if k in os.environ}
-    return dict(keep, HOME=p["home"], PATH=p["bin"] + ":/usr/local/bin:/usr/bin:/bin", USER=os.environ.get("USER", "jp"))
+    # a case's temp files stay in its sandbox (removed with it): with no TMPDIR, `T=$(mktemp -d)` in a case left a dir
+    # in the host's /tmp on every run
+    return dict(keep, HOME=p["home"], PATH=p["bin"] + ":/usr/local/bin:/usr/bin:/bin", USER=os.environ.get("USER", "jp"),
+                TMPDIR=p["tmp"], TMP=p["tmp"], TEMP=p["tmp"])
 
 
 def verdict(p: dict[str, str], cmd: str) -> tuple[int, str]:

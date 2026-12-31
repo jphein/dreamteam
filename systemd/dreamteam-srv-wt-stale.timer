@@ -1,0 +1,7 @@
+[Unit]
+Description=dreamteam: CHECK srv-wt-stale weekly, Monday 06:40
+[Timer]
+OnCalendar=Mon *-*-* 06:40:00
+Persistent=true
+[Install]
+WantedBy=timers.target

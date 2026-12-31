@@ -7,6 +7,11 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; pass=0; fail=0
 ok() { pass=$((pass+1)); echo "PASS: $1"; }; bad() { fail=$((fail+1)); echo "FAIL: $1${2:+ — $2}"; }
 mkdir -p "$T/bin"; cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
+# the repo's visibility read (repos/<o>/<r> --jq .private): GH_PRIVATE (default true: a private repo, the host named),
+# GH_VIS_FAIL=1 refuses it; only the status POST is recorded in GH_ARGV
+case " $* " in *" --jq .private "*)
+  [ -n "${GH_VIS_FAIL:-}" ] && { echo '{"message":"Not Found","status":"404"}' >&2; exit 1; }
+  printf '%s\n' "${GH_PRIVATE-true}"; exit 0 ;; esac
 printf '%s\n' "$@" > "$GH_ARGV"
 [ -n "${GH_FAIL:-}" ] && { echo '{"message":"Not Found","status":"404"}' >&2; exit 1; }
 echo "local-gate success id 1234567"
@@ -34,7 +39,7 @@ ARGS=(jphein/forge-gateway "$sha" failure "go test ./..." 1 https://plan.realm.w
 a=$(argv); [ "$r" = 0 ] && case "$a" in *"state=failure"*"target_url=https://plan.realm.watch/flow/427260a7"*) ok "a red gate posts failure with the target url" ;; *) bad "failure+url" "$a" ;; esac || bad "failure exit" "rc $r"
 
 long=$(printf 'x%.0s' $(seq 1 200)); ARGS=(jphein/x "$sha" success "$long" 0); r=$(run env); a=$(argv)
-d=$(grep -o 'description=.*' "$T/argv" | head -1); [ "${#d}" -le $((140+12)) ] && ok "the description is cut to GitHub's 140 chars" || bad "140 cut" "${#d}"
+d=$(grep -m1 -o 'description=.*' "$T/argv"); [ "${#d}" -le $((140+12)) ] && ok "the description is cut to GitHub's 140 chars" || bad "140 cut" "${#d}"
 
 ARGS=(jphein/x "${sha:0:12}" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && grep -q "40-hex" "$T/err" && ok "a short sha is refused (exit 2, nothing posted)" || bad "short sha" "rc $r"
 ARGS=(jphein/x "$sha" green s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "an unknown state is refused (exit 2, nothing posted)" || bad "state refusal" "rc $r"
@@ -53,7 +58,7 @@ ARGS=(--ran-on=serialhub jphein/x "$sha" success s 0); r=$(run env); a=$(argv)
 ARGS=(--ran-on testhost jphein/x "$sha" success s 0); r=$(run env); a=$(argv)
 case "$a" in *"description=testhost: s rc 0 ("*) ok "--ran-on the posting host itself: no '(via …)'" ;; *) bad "--ran-on same host" "$a" ;; esac
 long=$(printf 'y%.0s' $(seq 1 200)); ARGS=(--ran-on serialhub jphein/x "$sha" success "$long" 0); r=$(run env)
-d=$(grep -o 'description=.*' "$T/argv" | head -1); case "$d" in "description=serialhub (via testhost): y"*) [ "${#d}" -le $((140+12)) ] && ok "--ran-on with a long suite: the host survives the 140 cut" || bad "--ran-on 140" "${#d}" ;; *) bad "--ran-on long prefix" "$d" ;; esac
+d=$(grep -m1 -o 'description=.*' "$T/argv"); case "$d" in "description=serialhub (via testhost): y"*) [ "${#d}" -le $((140+12)) ] && ok "--ran-on with a long suite: the host survives the 140 cut" || bad "--ran-on 140" "${#d}" ;; *) bad "--ran-on long prefix" "$d" ;; esac
 ARGS=(--ran-on 'bad host' jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && grep -q "ran-on" "$T/err" && ok "--ran-on with a malformed host is refused (exit 2, nothing posted)" || bad "--ran-on bad host" "rc $r: $(cat "$T/err")"
 ARGS=(--ran-on '-x' jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on with a flag-like value is refused (exit 2, nothing posted)" || bad "--ran-on -x" "rc $r"
 ARGS=(--ran-on); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "--ran-on with no value: usage, exit 2" || bad "--ran-on no value" "rc $r"
@@ -77,6 +82,39 @@ mkdir -p "$T/nojq"; printf '#!/bin/sh\nexit 127\n' > "$T/nojq/jq"; chmod +x "$T/
 ARGS=(--json jphein/x "$sha" success s 0); r=$(run env PATH="$T/nojq:$T/bin:$PATH")
 [ "$r" = 5 ] && [ ! -s "$T/argv" ] && ok "--json with no working jq: exit 5 before anything is posted" || bad "--json no jq" "rc $r: $(argv) $(cat "$T/err")"
 ARGS=(--frob jphein/x "$sha" success s 0); r=$(run env); [ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "an unknown option: usage, exit 2" || bad "unknown option" "rc $r"
+# a PUBLIC repo's status never names an internal host (the posting host, the --ran-on host, or one in the suite or
+# target url): the description says "lane host". Public, or a visibility read that fails or answers anything but true
+# or false, is treated as public (fail closed); a private repo keeps the real host.
+ARGS=(--ran-on hostA jphein/x "$sha" success "tests/run.sh" 0); r=$(run env GH_PRIVATE=false); a=$(argv)
+[ "$r" = 0 ] && case "$a" in *"description=lane host: tests/run.sh rc 0 ("*) ok "public repo: --ran-on host replaced by 'lane host'" ;; *) bad "public ran-on" "rc $r: $a" ;; esac || bad "public ran-on exit" "rc $r: $(cat "$T/err")"
+case "$a" in *hostA*|*testhost*) bad "public: no host name anywhere in the status" "$a" ;; *) ok "public: neither the ran-on nor the posting host is in the status" ;; esac
+ARGS=(jphein/x "$sha" success s 0); r=$(run env GH_PRIVATE=false); a=$(argv)
+case "$a" in *"description=lane host: s rc 0 ("*) ok "public repo, no --ran-on: the posting host is replaced too" ;; *) bad "public posting host" "rc $r: $a" ;; esac
+ARGS=(--ran-on hostA jphein/x "$sha" success s 0); r=$(run env GH_VIS_FAIL=1); a=$(argv)
+[ "$r" = 0 ] && case "$a" in *"description=lane host: s rc 0 ("*) ok "visibility read refused: treated as public (fail closed), still posted" ;; *) bad "vis fail" "rc $r: $a" ;; esac || bad "vis fail exit" "rc $r: $(cat "$T/err")"
+ARGS=(--ran-on hostA jphein/x "$sha" success s 0); r=$(run env GH_PRIVATE=); a=$(argv)
+case "$a" in *"description=lane host: s rc 0 ("*) ok "visibility answer empty: treated as public" ;; *) bad "vis empty" "rc $r: $a" ;; esac
+ARGS=(--ran-on hostA jphein/x "$sha" success s 0); r=$(run env GH_PRIVATE=maybe); a=$(argv)
+case "$a" in *"description=lane host: s rc 0 ("*) ok "visibility answer not true/false: treated as public" ;; *) bad "vis junk" "rc $r: $a" ;; esac
+ARGS=(--ran-on hostA jphein/x "$sha" success s 0); r=$(run env GH_PRIVATE=true); a=$(argv)
+case "$a" in *"description=hostA (via testhost): s rc 0 ("*) ok "private repo: the real hosts stay" ;; *) bad "private" "rc $r: $a" ;; esac
+ARGS=(--ran-on hostA jphein/x "$sha" success "heavy-run on hostA from TESTHOST: make test" 0); r=$(run env GH_PRIVATE=false); a=$(argv)
+case "$a" in *hostA*|*[Tt][Ee][Ss][Tt][Hh][Oo][Ss][Tt]*) bad "public: a host named in the suite text is replaced" "$a" ;; *"description=lane host: heavy-run on lane host from lane host: make test rc 0"*) ok "public: a host named in the suite text is replaced" ;; *) bad "public suite scrub" "$a" ;; esac
+ARGS=(--ran-on hostA jphein/x "$sha" success s 0 http://hostA:8080/log); r=$(run env GH_PRIVATE=false)
+[ "$r" = 2 ] && [ ! -s "$T/argv" ] && grep -q "internal host" "$T/err" && ok "public: a target url on an internal host is refused (exit 2, nothing posted)" || bad "public url host" "rc $r: $(argv) $(cat "$T/err")"
+ARGS=(jphein/x "$sha" success s 0 http://10.1.2.3/log); r=$(run env GH_PRIVATE=false)
+[ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "public: a target url on a private address is refused" || bad "public url ip" "rc $r: $(argv)"
+ARGS=(jphein/x "$sha" success s 0 http://buildbox/log); r=$(run env GH_PRIVATE=false)
+[ "$r" = 2 ] && [ ! -s "$T/argv" ] && ok "public: a target url on a one-label host is refused" || bad "public url label" "rc $r: $(argv)"
+ARGS=(jphein/x "$sha" success s 0 https://github.com/jphein/x/pull/7); r=$(run env GH_PRIVATE=false); a=$(argv)
+[ "$r" = 0 ] && case "$a" in *"target_url=https://github.com/jphein/x/pull/7"*) ok "public: a public target url is kept" ;; *) bad "public url kept" "$a" ;; esac || bad "public url kept exit" "rc $r"
+ARGS=(--ran-on hostA jphein/x "$sha" success s 0 http://hostA:8080/log); r=$(run env GH_PRIVATE=true); a=$(argv)
+[ "$r" = 0 ] && case "$a" in *"target_url=http://hostA:8080/log"*) ok "private: an internal target url is allowed" ;; *) bad "private url" "$a" ;; esac || bad "private url exit" "rc $r: $(cat "$T/err")"
+ARGS=(--ran-on hostA --json jphein/x "$sha" success s 0); r=$(run env GH_PRIVATE=false)
+[ "$r" = 0 ] && jq -e '.visibility == "public" and (.description | startswith("lane host: s rc 0 (")) and (.description | test("hostA|testhost") | not)' "$T/out" >/dev/null && ok "--json on a public repo: visibility public, the description generic" || bad "--json public" "rc $r: $(cat "$T/out")"
+ARGS=(--ran-on hostA --dry-run jphein/x "$sha" success s 0); r=$(run env GH_PRIVATE=false)
+[ "$r" = 0 ] && [ ! -s "$T/argv" ] && grep -q "lane host: s rc 0 (" "$T/out" && ! grep -q hostA "$T/out" && ok "--dry-run on a public repo: the generic description shown, nothing posted" || bad "dry public" "rc $r: $(cat "$T/out")"
+
 grep -q "rc=\$?" "$S" || grep -q "never through a pipe" "$S" && ok "the header says the rc is captured, never read through a pipe" || bad "header rule"
 ! grep -q "graphql" "$S" && ok "REST only, no GraphQL" || bad "graphql"
 
