@@ -222,6 +222,44 @@ then main was merged in, and a new gate line and restamp followed.
 "All comments must be resolved" as its own exit with the open thread ids, so a merge never tries to resolve threads
 itself. Tracked as Flow row 84fb2cfb, due 2026-12-31.
 
+## 11. One merger per repo (2026-12-30)
+
+**Rule (lead, 2026-12-30 07:04 and 07:19):** each repo has exactly one lane that merges into its main. A lead stamp
+on a PR anywhere means "ready for that repo's merger". It never means "merge it" for whichever lane holds the PR.
+
+| Repo | Merger |
+|---|---|
+| dreamteam | teamclaude, in its merge trains only |
+| claude-config | nebula-management |
+| mempalace, palace-daemon | morpheus-palace |
+| any other repo | the lane that owns it |
+
+The merger runs a fresh merge tree against the current main before each merge, checks the PR body for ordering
+words ("merge last", "after #N"), and posts the local-gate status on the new main. An author lane or a sibling that
+holds a stamped PR sends the merger a ready line (the PR, its stamped sha, the gate and mutant evidence) and waits.
+A merge order the lead gives names the merger. A stamp mail that names none still goes to the merger.
+
+**Why.** On the morning of 2026-12-30 at least five PRs were merged by a lane other than their repo's merger:
+
+| PR | Merged (PST) | By | Source |
+|---|---|---|---|
+| claude-config #476 | 05:42 | morpheus-raven | its merge comment |
+| claude-config #654 | 06:22 | money | the lead's Flow row 54bd268f (the PR names no merger) |
+| claude-config #711 | 07:01 | teamclaude | teamclaude's own word |
+| dreamteam #867 | 07:14 | realmwatch | its merge comment |
+| claude-config #725 | 07:14 | realmwatch | its merge comment |
+
+Each had a stamp at the sha that merged, so nothing was unsafe at the merge itself. But each one moved main under PRs
+that were already ordered and gated against the old main. #711 landed ahead of #710 and shared one test file with it
+(`hooks/tests/perturb-mktemp-tmp-guard.sh`), so #710's gate and mutants have to run again on a tree that includes
+#711. Two lanes that merge into one repo cannot both keep the merge order, and the second one finds out only from a
+moved main. GitHub's `merged_by` is the same account for every lane, so only a merge comment that names the lane
+makes a slip provable afterwards.
+
+**Mechanism.** None yet on main (2026-12-30). The rule is written here, and from now on the lead's stamp mails name
+the merger. Pending in dreamteam #874: `scripts/pr-merge.sh` refuses (exit 7) a caller whose `AGENT_MAIL_FROM` is not
+the repo's merger in `scripts/mergers.conf`. Tracked on Flow row 54bd268f.
+
 ## Sources
 
 1. Andrew S. Grove, *High Output Management*, Random House, 1983 (leverage, task-relevant maturity, indicators, one-on-ones).
