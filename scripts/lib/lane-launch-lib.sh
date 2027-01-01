@@ -68,11 +68,14 @@ LANE_HOST_RULE='ubox0 carries no lane (docs/MODEL-POLICY.md "Lane hosts") withou
 # lane_prio <host> <lane>: what a lane's Claude is started under on this host: "ionice -c3 nice -n 15 " on familiar (its
 # full name too), nothing anywhere else. Friction 2026-12-31 07:06: a lane there ran at I/O class none, and its reads (1 GB a
 # minute) stalled the NVMe until the lead set the class by hand. The fleet's rule for heavy work on familiar, given at the
-# start: every process the lane starts inherits both, and a user cannot take a nice value back. Limits: the class is
-# honoured only by an I/O scheduler that reads it (mq-deadline, bfq; `none` and io.cost do not, cat
-# /sys/block/<dev>/queue/scheduler); a server the lane asks keeps its own class; a pane teammate is started by tmux, not by
-# the lane, and gets neither. Without ionice or nice on PATH: nothing and one stderr note, since a lane that
-# does not start is worse.
+# start: every process the lane starts inherits both, and a user cannot take a nice value back.
+# What the class does there: familiar's disks run mq-deadline (read 2026-12-31), which has read the class since Linux 5.14
+# (block/mq-deadline.c, dd_dispatch_request): an idle request goes out only when no request of a higher class is queued, or
+# after prio_aging_expire (10 s). Nice alone would not do it: mq-deadline takes the class only, and `none` takes neither.
+# What it does NOT do: it orders a queue, it is no cap. A lane that reads alone still gets the whole disk, and what is
+# already in the device is not called back. A bound on lanes is io.cost with a weight (scripts/host/io-shield, lanes.slice).
+# Nor does it reach a server the lane asks, or a pane teammate: tmux starts that one, not the lane.
+# Without ionice or nice on PATH: nothing and one stderr note, since a lane that does not start is worse.
 lane_prio() {
   [ "${1%%.*}" = familiar ] || return 0
   if command -v ionice >/dev/null 2>&1 && command -v nice >/dev/null 2>&1; then printf 'ionice -c3 nice -n 15 '; return 0; fi
