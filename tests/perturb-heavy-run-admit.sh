@@ -95,7 +95,8 @@ mutant "$S" "bad ADMIT_POLL accepted"   '[[ "$APOLL" =~ ^[0-9]{1,5}$ ]] ||' 'tru
 mutant "$S" "bad ADMIT_SETTLE accepted" '[[ "$ASETTLE" =~ ^(0|[1-9][0-9]{1,2})$ ]] ||' 'true ||' 'HEAVY_RUN_ADMIT_SETTLE=x: rc'
 mutant "$S" "bad MAX_HOLD accepted"     'if [ "$CLASS" = heavy ] && ! [[ "${HEAVY_RUN_MAX_HOLD:-3600}"' 'if false && ! [[ "${HEAVY_RUN_MAX_HOLD:-3600}"' 'HEAVY_RUN_MAX_HOLD=[^:]*: rc|--host bad hold'
 mutant "$S" "--host forwards nothing"   '[ -z "${!v:-}" ] || run="$run && export $v=$(q "${!v}")"' ':' '--host forward: rc|run string'
-mutant "$S" "--host forwards hold only" 'for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do' 'for v in HEAVY_RUN_MAX_HOLD; do' '--host forward: rc|run string'
+mutant "$S" "--host forwards hold only" 'for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_PARALLEL; do' 'for v in HEAVY_RUN_MAX_HOLD; do' '--host forward: rc|run string'
+mutant "$S" "--host leaves the parallel cap" 'HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_PARALLEL; do' 'HEAVY_RUN_MAX_PAYLOAD; do' '--host parallel: rc'
 # heavy-run.sh: the settle record (round 1 of #681, item 1)
 mutant "$S" "settle 1-9 accepted"       '[[ "$ASETTLE" =~ ^(0|[1-9][0-9]{1,2})$ ]]' '[[ "$ASETTLE" =~ ^[0-9]{1,3}$ ]]' 'HEAVY_RUN_ADMIT_SETTLE=(1|9|05): rc'
 mutant "$S" "settle record not read"    '        recread
@@ -177,6 +178,8 @@ mutant "$MS" "meter: option values not skipped" '      -[BbcDEeFIiJLlmOoPpQRSWw]
 mutant "$S" "mark: a waiting mark is ignored"  '! mark_waits || return 2' ':' 'mark-admit: order '
 mutant "$S" "mark: a set-aside mark counts"    '[ "$AHEAD" -gt 0 ] && [ "$(nfree)" = 0 ]' '[ "$(nfree)" = 0 ]' 'mark-admit: a mark on a ticket set aside'
 mutant "$S" "mark: the slot is kept"           'rm -f -- "$HOLDER"; flock -u 9; flock -u "$QFD"; have=0' 'rm -f -- "$HOLDER"; flock -u "$QFD"; have=0' 'mark-admit: order '
+mutant "$S" "mark: the holder file stays"      'mark next; marked=next; rm -f -- "$HOLDER"; flock -u 9' 'mark next; marked=next; flock -u 9' 'mark-admit hand-over holder: '
+mutant "$S" "mark: its ticket is not set aside" 'mark next; marked=next; rm -f -- "$HOLDER"' 'marked=next; rm -f -- "$HOLDER"' 'mark-admit hand-over ticket: '
 mutant "$S" "mark: letting go is not said"     '(over the admission cap): the slot is let go to it$(nextsays)' '(over the admission cap)' 'mark-admit said: '
 echo "$n mutants, problems=$problems (logs: $LOGS)"
 [ $problems -eq 0 ]

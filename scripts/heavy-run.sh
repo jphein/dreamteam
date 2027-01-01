@@ -1044,9 +1044,10 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
     run="$run && export HEAVY_RUN_CALLER=ssh"
     [ -z "${HEAVY_RUN_CALLER_SILENT:-}" ] || run="$run && export HEAVY_RUN_CALLER_SILENT=$(q "$HEAVY_RUN_CALLER_SILENT")"
   fi
-  # the hold cap and the admission limits set here go with the run (friction 2026-12-25 04:26); ssh carries no
-  # environment, so without this the far side applied its own defaults. Each was checked above (a bad one is 22).
-  for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do
+  # the hold cap, the admission limits and the parallel cap set here go with the run (friction 2026-12-25 04:26); ssh carries no
+  # environment, so without this the far side applied its own defaults. Each was checked above (a bad one is 22);
+  # the parallel cap only where this host is a lane host, so the far side checks it again.
+  for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_PARALLEL; do
     [ -z "${!v:-}" ] || run="$run && export $v=$(q "${!v}")"
   done
   run="$run && exec bash $(q "$SELF")$att --wait $WAIT --who $(q "$WHO")"
