@@ -467,6 +467,51 @@ msha=${mline##*$'\t'}   # the merge commit GitHub created: its own answer (a mer
 newsha=$("$GH" api "repos/$repo/commits/$base" --jq '.sha' 2>/dev/null || echo "")
 echo "MERGED $repo#$pr into $base by $LABEL — new $base head: ${newsha:0:8}"
 
+# The merge ledger (realmwatch row 7fb540de, Sen 2026-12-29 22:18): one tab-separated line per merge (time, repo, pr, merge
+# sha, the paced user) appended to the merged repo's synced tree at scratch/pr-merge/merged-<host>.tsv, one file per host so
+# Syncthing never sees two writers. realmwatch's CHECK tree-behind-head reads every host's file to name who merged what
+# left a tree behind (rw#941, 12-29: merged with no align, and finding the merger took a hunt). A host without the repo's
+# tree under ~/Projects skips it and says so; a failed write is said and never fails the merge. The name is
+# GH_PACED_WHO, else ASK_WHO, reduced to plain characters; an unset one is written empty and said, and a set one with
+# no plain character (all non-ASCII, say) falls back to ASK_WHO and else the word unknown, never empty (dt#861 r1 N3).
+# The line is appended by a small python step that opens the file no-follow, append, create (0600) and non-blocking,
+# and writes only to a regular file: a symlink, FIFO or device there is refused with one logged line, never followed
+# and never waited on (dt#861 r1 N1: a FIFO there hung the script after the merge).
+ltree="${DREAMTEAM_LEDGER_ROOT:-$HOME/Projects}/${repo##*/}"
+lhost=$(printf '%s' "${DREAMTEAM_LEDGER_HOST:-$(hostname -s 2>/dev/null)}" | tr -cd 'A-Za-z0-9._-')
+lraw="${GH_PACED_WHO:-${ASK_WHO:-}}"
+lwho=$(printf '%s' "$lraw" | tr -cd 'A-Za-z0-9._@-'); lnote=""
+if [ -z "$lwho" ] && [ -n "$lraw" ]; then
+  lwho=$(printf '%s' "${ASK_WHO:-}" | tr -cd 'A-Za-z0-9._@-'); [ -n "$lwho" ] || lwho=unknown
+  lnote=", the name given had no plain characters"
+fi
+lfile="$ltree/scratch/pr-merge/merged-$lhost.tsv"
+lerr=""
+if ! [[ "$msha" =~ ^[0-9a-f]{40}$ ]] || [ -z "$lhost" ]; then
+  echo "ledger: skipped (no merge sha in GitHub's answer, or no host name)"
+elif [ ! -d "$ltree" ]; then
+  echo "ledger: skipped (no $ltree on this host)"
+elif mkdir -p "$ltree/scratch/pr-merge" 2>/dev/null \
+     && lerr=$(timeout 20 python3 -I -c '
+import os, stat, sys
+try:
+    fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+except OSError as e:
+    sys.exit("cannot open it: " + (e.strerror or "error"))
+try:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit("not a regular file, refused")
+    os.write(fd, (sys.argv[2] + "\n").encode())
+finally:
+    os.close(fd)
+' "$lfile" "$(printf '%s\t%s\t%s\t%s\t%s' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$repo" "$pr" "$msha" "$lwho")" 2>&1); then
+  if [ -n "$lwho" ]; then echo "ledger: $lfile ($lwho$lnote)"; else echo "ledger: $lfile (merger unnamed: set GH_PACED_WHO)"; fi
+else
+  echo "LEDGER NOT WRITTEN: $lfile$(lr=$(printf '%s' "$lerr" | tail -n 1 | tr -c '[:print:]' ' ' | cut -c1-160); [ -n "$lr" ] && printf ': %s' "$lr") (the merge stands)" >&2
+fi
+# a synced tree with its own .git on this host serves the old commit until it is aligned (rw#941, 12-29)
+[ -d "$ltree/.git" ] && echo "align: $ltree is behind $base until aligned: ~/.claude/scripts/align-synced-tree.sh --require-clean $ltree $base"
+
 # the local gate's line on the commit the merge created (its own answer, never the branch head read afterwards, which a
 # concurrent merge may already have moved)
 if [ "$HAS_RC" = 1 ]; then
