@@ -67,11 +67,11 @@ mutant "TERM not passed on"        "trap 'stop=1; kill -TERM -- \"-\$jp\" 2>/dev
 mutant "perturb bar gone"          'if [ "$ongate" = 1 ] && perturbish "$@"; then'  'if false; then'
 mutant "bar: by name only"         $'script=$(jobscript "$@") || return 1\n  # the whole file is read' $'return 1\n  # the whole file is read'
 mutant "bar: comments count"       "grep -vE '^[[:space:]]*#' -- \"\$script\" 2>/dev/null | grep -ciE" "cat -- \"\$script\" 2>/dev/null | grep -ciE"
-mutant "bar: whole path"           '[[ "${a##*/}" =~'                               '[[ "$a" =~'
+mutant "bar: whole path"           '[[ "$(lc "${a##*/}")" =~'                       '[[ "$(lc "$a")" =~'
 mutant "bar: auto not a gate"      'if [ "$HOST" = auto ]; then ongate=1'          'if [ "$HOST" = auto ]; then ongate=0'
 mutant "bar: everywhere"           'for a in "$@"; do
-    [[ "${a##*/}" =~'                                                               'return 0; for a in "$@"; do
-    [[ "${a##*/}" =~'
+    [[ "$(lc "${a##*/}")" =~'                                                               'return 0; for a in "$@"; do
+    [[ "$(lc "${a##*/}")" =~'
 mutant "floor: none"               'underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }' 'underfloor() { false; }'
 mutant "floor: default lower"      'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-6144}'          'FLOOR=${HEAVY_RUN_MEM_FLOOR_MB:-1024}'
 mutant "floor: never gives up"     'before_dl || { echo "heavy-run: MemAvailable stayed' 'true || { echo "heavy-run: MemAvailable stayed'

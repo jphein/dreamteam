@@ -26,7 +26,7 @@ cleanup() { [ "$BASHPID" = "$$" ] || return 0; local p; for p in "${BGS[@]}"; do
 trap cleanup EXIT
 mkdir -p -- "$T/cwd" "$T/home/.cache" "$T/sb" "$T/cg" "$T/proc" && cd -- "$T/cwd" || { echo "FAIL: cd"; exit 1; }
 REAL_SLEEP=$(type -P sleep); REAL_DATE=$(type -P date); REAL_FLOCK=$(type -P flock); REAL_ENV=$(type -P env); export REAL_SLEEP REAL_DATE REAL_FLOCK REAL_ENV
-unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_MEMINFO \
+unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE HEAVY_RUN_HOST_SLOTS HEAVY_RUN_MAX_HOLD HEAVY_RUN_PARALLEL HEAVY_RUN_MEMINFO \
   HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_ADMIT_POLL HEAVY_RUN_ADMIT_SETTLE HEAVY_RUN_ADMIT_LOCK HEAVY_RUN_METER HEAVY_RUN_SSH \
   HEAVY_RUN_CAPPED HEAVY_RUN_PROC HEAVY_RUN_CGROOT STUB_SC_FAIL STUB_SHOW_FAIL STUB_SLEEP_REAL STUB_SLEEP_ALLREAL STUB_ON_SLEEP \
   STUB_SLOW_LAUNCH STUB_SLOW_DATE STUB_SLOW_DATE_TAG STUB_FLOCK_SLOW_AT STUB_FLOCK_SLOW_SECS STUB_FLOCK_TAG SPAWNLOG   # never the caller's (xreview r1 of #681, item 7)
@@ -301,7 +301,7 @@ while [ "${1:-}" = -o ]; do shift 2; done
 h=$1; shift
 printf '%s\n' "$*" >> "$STUB_DIR/sshlog"
 mkdir -p "$STUB_DIR/hosts/$h/.cache"
-exec env -u HEAVY_RUN_LOCK -u HEAVY_RUN_MAX_HOLD -u HEAVY_RUN_MAX_LOAD -u HEAVY_RUN_MAX_PAYLOAD -u CLAUDECODE HOME="$STUB_DIR/hosts/$h" bash -c "$*"
+exec env -u HEAVY_RUN_LOCK -u HEAVY_RUN_MAX_HOLD -u HEAVY_RUN_MAX_LOAD -u HEAVY_RUN_MAX_PAYLOAD -u HEAVY_RUN_PARALLEL -u CLAUDECODE HOME="$STUB_DIR/hosts/$h" bash -c "$*"
 EOF
 chmod +x "$T/sb/ssh"; rm -f "$T/sshlog"
 show='echo "hold=${HEAVY_RUN_MAX_HOLD-unset} load=${HEAVY_RUN_MAX_LOAD-unset} pay=${HEAVY_RUN_MAX_PAYLOAD-unset}" > "$0"'
@@ -311,6 +311,12 @@ HEAVY_RUN_SSH="$T/sb/ssh" HEAVY_RUN_MAX_HOLD=7200 HEAVY_RUN_MAX_LOAD=40.5 HEAVY_
 HEAVY_RUN_SSH="$T/sb/ssh" bash "$S" --host gate-b --dir "$T/cwd" --wait 30 -- bash -c "$show" "$T/far2" 2> "$T/err"; rc=$?
 [ $rc -eq 0 ] && [ "$(cat "$T/far2" 2>/dev/null)" = "hold=unset load=unset pay=unset" ] && ok "--host: nothing set here, nothing sent" || bad "--host unset: rc $rc '$(cat "$T/far2" 2>/dev/null)'"
 grep -q 'export HEAVY_RUN_MAX_HOLD=7200 && export HEAVY_RUN_MAX_LOAD=40.5 && export HEAVY_RUN_MAX_PAYLOAD=9 && exec bash' "$T/sshlog" && ok "--host run string exports the three before heavy-run" || bad "run string: $(cat "$T/sshlog")"
+# the parallel cap set here goes too: a caller who asks for one at a time on a lane host got the far side's two
+HEAVY_RUN_SSH="$T/sb/ssh" HEAVY_RUN_PARALLEL=1 bash "$S" --host gate-b --dir "$T/cwd" --wait 30 -- \
+  bash -c 'echo "par=${HEAVY_RUN_PARALLEL-unset}" > "$0"' "$T/far3" 2> "$T/err"; rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$T/far3" 2>/dev/null)" = "par=1" ] && ok "--host: the far side sees the parallel cap" || bad "--host parallel: rc $rc '$(cat "$T/far3" 2>/dev/null)' $(tail -n 2 "$T/err")"
+rm -f "$T/sshlog"; HEAVY_RUN_SSH="$T/sb/ssh" bash "$S" --host gate-b --dir "$T/cwd" --wait 30 -- true 2> "$T/err"; rc=$?
+[ $rc -eq 0 ] && [ -s "$T/sshlog" ] && ! grep -q HEAVY_RUN_PARALLEL "$T/sshlog" && ok "--host: no parallel cap set here, none sent" || bad "--host no parallel: rc $rc $(cat "$T/sshlog" 2>&1)"
 # the far side applies the cap on the far host: over its load there, 75 with --wait 0
 setload 50.00
 HEAVY_RUN_SSH="$T/sb/ssh" bash "$S" --host gate-b --dir "$T/cwd" --wait 0 -- touch "$T/ran" 2> "$T/err"; rc=$?
@@ -548,6 +554,20 @@ grep -q 'the slot is let go to it; next: m-b (first please)' "$T/errA" && ok "ma
 setload 1.00; wait $B; rb=$?; wait $A; ra=$?
 [ "$ra $rb $(tr '\n' ' ' < "$T/order")" = "0 0 b a " ] && ok "mark-admit: then the first run takes the slot again and runs, each once" || bad "mark-admit end: a=$ra b=$rb order=$(tr '\n' ' ' < "$T/order") $(tail -n 3 "$T/errA")"
 [ -z "$(ls -A "$T/lock.queue")" ] && [ ! -e "$T/lock.next" ] && [ ! -e "$T/lock.holder" ] && ok "mark-admit: no ticket, mark or holder file left" || bad "mark-admit left: $(ls "$T/lock.queue") $(ls "$T"/lock.*)"
+# 20b. right after the hand-over, before the marked run has taken anything (a stand-in that never does): the lock is free, no
+#      holder file says otherwise, and the run that let go is back in the queue, set aside for the mark.
+reset; setload 50.00; rm -f "$T/order" "$T/errA"
+HEAVY_RUN_MAX_LOAD=12 bash "$S" --wait 90 --who m-a -- bash -c "echo a >> '$T/order'" 2> "$T/errA" & A=$!; BGS+=($A)
+for _i in $(seq 1 150); do grep -q 'over the cap' "$T/errA" 2>/dev/null && break; "$REAL_SLEEP" 0.1; done
+W="$(tick "$T/lock.queue")"; echo "who=m-d class=heavy since=x" > "$W"
+printf 'ticket=%s who=m-d by=lead@t at=x reason=stand-in\n' "${W##*/}" > "$T/lock.next"
+for _i in $(seq 1 200); do grep -q 'the slot is let go to it' "$T/errA" && break; "$REAL_SLEEP" 0.1; done
+gone=0; for _i in $(seq 1 30); do flock -n "$T/lock" true && { gone=1; break; }; "$REAL_SLEEP" 0.1; done
+[ "$gone" = 1 ] && [ ! -e "$T/lock.holder" ] && ok "mark-admit: after the hand-over the lock is free and no holder file is left" || bad "mark-admit hand-over holder: free=$gone holder=$(cat "$T/lock.holder" 2>&1)"
+qa=$(cat "$T/lock.queue"/* 2>/dev/null | grep -c '^mem who=m-a .* on=next$')
+[ "$qa" = 1 ] && [ "$(ls "$T/lock.queue" | wc -l)" = 2 ] && [ ! -e "$T/order" ] && ok "mark-admit: ...and its ticket is back in the queue, set aside for the mark" || bad "mark-admit hand-over ticket: $qa set aside, queue: $(cat "$T/lock.queue"/* 2>&1 | tr '\n' '|')"
+rm -f "$W" "$T/lock.next"; setload 1.00; wait $A; ra=$?
+[ "$ra" = 0 ] && [ "$(cat "$T/order" 2>/dev/null)" = a ] && [ -z "$(ls -A "$T/lock.queue")" ] && ok "mark-admit: the mark gone, it takes the slot and runs once" || bad "mark-admit hand-over end: rc $ra order '$(cat "$T/order" 2>&1)' $(tail -n 2 "$T/errA")"
 unset STUB_SLEEP_REAL; kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=(); rm -f "$T/lock.next"
 
 echo "test-heavy-run-admit: $pass passed, $fail failed"

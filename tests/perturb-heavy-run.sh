@@ -163,7 +163,7 @@ mutant "lists: comma not a separator" "tr ',;\\t\\r\\n' '     ')"               
 mutant "lists: entry case kept"    't=$(printf '"'"'%s'"'"' "$2" | LC_ALL=C tr '"'"'A-Z'"'"' '"'"'a-z'"'"'); t=' 't=$2; t='
 mutant "lists: bad entry dropped"  $'exit 22; }\n    HL+=("$e")'                   $'continue; }\n    HL+=("$e")'
 mutant "ident: case kept"          'ident() { local n; n=$(lc "$1");'               'ident() { local n; n=$1;'
-mutant "bar: host as written"      '[ -z "$HOST" ] || tgt=$(ident "$HOST")'         '[ -z "$HOST" ] || tgt=$HOST'
+mutant "bar: host as written"      'else tgt=$MYID; [ -z "$HOST" ] || tgt=$(ident "$HOST"); for g' 'else tgt=$MYID; [ -z "$HOST" ] || tgt=$HOST; for g'
 mutant "small: gates own reader"   'hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}")' 'read -r -a GL <<< "$GATES"'
 mutant "lane: own reader"          'hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}")' 'read -r -a LL <<< "$LANES"'
 mutant "bar: own reader"           'for g in "${GL[@]}"; do [ "$(ident "$g")" != "$tgt" ]' 'for g in $GATES; do [ "$(ident "$g")" != "$tgt" ]'

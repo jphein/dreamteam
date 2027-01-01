@@ -29,6 +29,7 @@ export HEAVY_RUN_MEM_FLOOR_MB=0   # section 9 sets the floor; elsewhere the host
 export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
 export HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host unless a case says so
+export HEAVY_RUN_NO_MUTANT_HOSTS=""   # test-heavy-run-lead-host.sh's; here the machine's own name never decides
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
 L="$T/lock"
 waitfor() { local _i; for _i in $(seq 1 200); do eval "$1" && return 0; sleep 0.05; done; return 1; }
@@ -189,7 +190,7 @@ HEAVY_RUN_HOSTS="gate-a gate-b" bash "$S" --wait 5 -- bash tests/perturb-x.sh; r
 [ $rc -eq 0 ] && [ -e "$T/ran8" ] && ok "off the gate list, a perturb runs" || bad "off-gate perturb: rc $rc"
 rm -f "$T/ran8"
 HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_SMALL_LOCK="$T/small" bash "$S" --small --wait 5 -- bash tests/perturb-x.sh 2>/dev/null; rc=$?
-[ $rc -eq 0 ] && [ -e "$T/ran8" ] && ok "--small runs a perturb on the lane's own host" || bad "--small perturb: rc $rc"
+[ $rc -eq 0 ] && [ -e "$T/ran8" ] && ok "--small runs a perturb on a host of no list" || bad "--small perturb: rc $rc"
 
 # 9. small jobs: one slot always, and the memory floor
 export HEAVY_RUN_HOSTS="gate-a" HEAVY_RUN_SMALL_LOCK="$T/small9"
