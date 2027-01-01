@@ -75,6 +75,11 @@ t "a '∷' wall followed by a later '●' block is not a wall" bash -c '! grep -
 # a quote of the notice inside another block (a report) is not a wall, whatever the glyph
 printf '%s\n' '● The lane showed: ∷ API Error: Request rejected (429) · all 8 accounts are at their quota or rate limit. Quota resets in 1h.' '' '────────' '❯ ' '────────' > "$T/pane"
 t "a quoted '∷ API Error' inside a '●' block is not a wall" bash -c '! grep -q "wait=" <<<"$1"' _ "$(run)"
+# a report that pastes the notice on its OWN indented line inside a block: a real bullet starts at column 0
+printf '%s\n' '● The lane showed:' '  ∷ API Error: Request rejected (429) · all 8 accounts are at their quota or rate limit. Quota resets in 1h.' '' '────────' '❯ ' '────────' > "$T/pane"
+t "an indented '∷ API Error' line inside a '●' block is not a wall" bash -c '! grep -q "wait=" <<<"$1"' _ "$(run)"
+printf '%s\n' '● The lane showed:' '  ● API Error: Request rejected (429) · all 8 accounts are at their quota or rate limit. Quota resets in 1h.' '' '────────' '❯ ' '────────' > "$T/pane"
+t "an indented '● API Error' line inside a '●' block is not a wall" bash -c '! grep -q "wait=" <<<"$1"' _ "$(run)"
 
 # ── 2026-11-21 (Sen, row 55bd0a23): the CHECK line names the walled panes; a lane host runs this itself ─────────
 # Fixture names are fx-…, never a real tmux session's name: nothing here may ever reach a live lane's pane.
