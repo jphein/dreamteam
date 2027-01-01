@@ -207,7 +207,7 @@ run_copy DREAMTEAM_SRVWT_LIST_SECS=1; has "a reader whose child holds the pipe i
 printf '#!/bin/bash\nhead -c 67108864 /dev/zero >&2\nexit 4\n' > "$C/scripts/lane-registry.sh"
 got=$(python3 -I - "$C/scripts/lib" "$T/err-mem" <<'PY'
 import os, resource, sys
-sys.path.insert(0, sys.argv[1])
+import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1])
 import srv_wt_stale as s
 os.environ.pop("DREAMTEAM_SRVWT_LANES", None)
 r = s.read_list("DREAMTEAM_SRVWT_LANES", "lane-registry.sh", 60, sys.argv[2])
@@ -221,7 +221,7 @@ chk "64 MiB of stderr: a fail, 4 KiB kept, max RSS under 48 MiB" "$got" "True Tr
 printf '#!/bin/bash\nprintf "lucid\\th1\\tno\\tsid-1\\t/elsewhere\\tm\\n"\nexit 0\n' > "$C/scripts/lane-registry.sh"
 got=$(python3 -I - "$C/scripts/lib" "$T/err-pipe" <<'PY'
 import errno, os, subprocess, sys
-sys.path.insert(0, sys.argv[1])
+import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1])
 import srv_wt_stale as s
 Real = subprocess.Popen
 class Flaky:   # the first read1 is the real one, every later read fails
@@ -251,7 +251,7 @@ chk "a pipe read that fails is a fail with its class name, not a list" "$got" \
 printf 'lucid\th1\tno\tsid-1\t/elsewhere\tm\n' > "$T/lanes-good"
 got=$(python3 -I - "$C/scripts/lib" "$T/lanes-good" <<'PY'
 import os, sys
-sys.path.insert(0, sys.argv[1])
+import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1])
 import srv_wt_stale as s
 k = "DREAMTEAM_SRVWT_LANES"
 os.environ[k] = "/no/such/lanes"
@@ -378,7 +378,7 @@ has "a dir whose entries cannot be stat'ed is a fail by stat" "$OUT" "fail · in
 # cannot tell the entry rule from the git-state rule): newest() raises, never skips the entry
 got=$(python3 -I - "$HERE/scripts/lib" "$W4/ent" <<'PY'
 import errno, os, sys
-sys.path.insert(0, sys.argv[1])
+import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1])
 import srv_wt_stale as s
 real = os.lstat
 def fake(p, *a, **k):

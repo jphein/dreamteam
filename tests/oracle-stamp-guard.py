@@ -250,7 +250,7 @@ exec "$@"
 
 
 def load_guard():
-    loader = importlib.machinery.SourceFileLoader("stamp_guard", os.path.join(ROOT, "scripts", "stamp-guard.py"))
+    import sys as _nobc; _nobc.dont_write_bytecode = True; loader = importlib.machinery.SourceFileLoader("stamp_guard", os.path.join(ROOT, "scripts", "stamp-guard.py"))
     spec = importlib.util.spec_from_loader("stamp_guard", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)

@@ -295,7 +295,7 @@ prune --dry-run
 # ── between judgment and the move (a driver wraps the tool's own functions to act at the exact moment) ──────────
 cat > "$T/drv.py" <<'EOP'
 import errno, importlib.util, os, shutil, sys
-spec = importlib.util.spec_from_file_location("pn", sys.argv[1]); pn = importlib.util.module_from_spec(spec); spec.loader.exec_module(pn)
+import sys as _nobc; _nobc.dont_write_bytecode = True; spec = importlib.util.spec_from_file_location("pn", sys.argv[1]); pn = importlib.util.module_from_spec(spec); spec.loader.exec_module(pn)
 mode, extra, qdir = sys.argv[4], sys.argv[5], sys.argv[6]
 real_judge, real_users, real_new, real_expire, real_listdir, seen = pn.judge, pn.users_of, pn.rename_new, pn.expire, os.listdir, {"n": 0, "c": 0, "j": 0, "l": 0}
 def judge(path, fd, now, dry, home=None):

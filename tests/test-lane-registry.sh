@@ -632,7 +632,7 @@ rel; [ "$?" = 1 ] && [ "$(calls '^new-session')" = 0 ] && n=$((n + 1)); rm -f "$
 #    the rule itself, with a stand-in stat (a directory of another user cannot be made without root)
 python3 -I - "$ROOT/scripts/lib/trusted_path.py" <<'PY' && ok "the ancestor rule on a stand-in stat: another user's directory, a shared group, everyone-writable, a file in the path, a missing part and an extended ACL on any component (or one that cannot be read) are refused; root's, sticky and the private group pass" || bad "trusted_path rule"
 import importlib.util, os, stat, sys
-sp = importlib.util.spec_from_file_location("tp", sys.argv[1]); tp = importlib.util.module_from_spec(sp); sp.loader.exec_module(tp)
+import sys as _nobc; _nobc.dont_write_bytecode = True; sp = importlib.util.spec_from_file_location("tp", sys.argv[1]); tp = importlib.util.module_from_spec(sp); sp.loader.exec_module(tp)
 class S:
     def __init__(s, mode, uid, gid=1000): s.st_mode, s.st_uid, s.st_gid = mode, uid, gid
 D = stat.S_IFDIR
@@ -956,7 +956,7 @@ grep -qx "sid=" "$T/out" && grep -qx "pane=" "$T/out" && grep -qx "model=" "$T/o
 #    round 3 (1) (2): the transcript reader is bounded and strict
 python3 -I - "$ROOT/scripts/lib/transcript_cwd.py" "$T" <<'PY' && ok "transcript_cwd.py: a line over the limit is refused before it is parsed (with and without a newline, also when it is valid JSON with the right cwd); a present cwd that is null, a number, a list or relative refuses; a line without the key is passed over; ONE open with O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC: a symlink is never followed, a directory and a FIFO are refused without blocking, a file fstat shows as another user's is refused" || bad "transcript_cwd bounds"
 import importlib.util, json, os, sys
-sp = importlib.util.spec_from_file_location("tc", sys.argv[1]); tc = importlib.util.module_from_spec(sp); sp.loader.exec_module(tc)
+import sys as _nobc; _nobc.dont_write_bytecode = True; sp = importlib.util.spec_from_file_location("tc", sys.argv[1]); tc = importlib.util.module_from_spec(sp); sp.loader.exec_module(tc)
 T = sys.argv[2]; f = os.path.join(T, "tc.jsonl")
 def w(b):
     open(f, "wb").write(b); return tc.first_cwd(f)
@@ -1016,7 +1016,7 @@ t0=$(date +%s); "${GQ[@]}" bash "$REG" list > "$T/out" 2> "$T/err"; rc=$?; t1=$(
   && ok "a getent that prints the right line and then hangs: refused after 3 s ($((t1 - t0)) s measured), and neither it nor the process it started is left running" || { bad "hanging getent: rc=$rc $((t1 - t0)) s $(cat "$T/err")"; kill "$(cat "$T/getent.pid" 2>/dev/null)" "$(cat "$T/getent.child" 2>/dev/null)" 2>/dev/null; }
 python3 -I - "$ROOT/scripts/lib/trusted_path.py" <<'PY' && ok "the capped read by itself: a short answer comes back whole, exactly 4096 bytes pass, 4097 do not, a non-zero exit and a missing program are no answer" || bad "capped_output"
 import importlib.util, sys
-sp = importlib.util.spec_from_file_location("tp", sys.argv[1]); tp = importlib.util.module_from_spec(sp); sp.loader.exec_module(tp)
+import sys as _nobc; _nobc.dont_write_bytecode = True; sp = importlib.util.spec_from_file_location("tp", sys.argv[1]); tp = importlib.util.module_from_spec(sp); sp.loader.exec_module(tp)
 assert tp.capped_output(["/bin/sh", "-c", "printf ok"]) == b"ok"
 assert tp.capped_output(["/bin/sh", "-c", "head -c 4096 /dev/zero"]) == b"\0" * 4096
 assert tp.capped_output(["/bin/sh", "-c", "head -c 4097 /dev/zero"]) is None

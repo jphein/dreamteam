@@ -183,7 +183,7 @@ agents:
   lane-b:     {host: serialhub}
 EOF
 export HEARTH_REGISTRY="$T/agents.yaml"
-py() { python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print($1)"; }
+py() { python3 -I -c "import sys; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, '$H'); import hearth_feed as F; print($1)"; }
 is "registry: alias resolves to the id" "$(py 'F.registry()[1]["plan-62"]')" "plan-chat"
 is "registry: spire is sen" "$(py 'F.registry()[1]["spire"]')" "sen"
 INFO='F.registry()[0]'
@@ -245,7 +245,7 @@ EOF2
 chmod +x "$T/bin/ssh"
 R=$(HEARTH_HOSTS=serialhub HEARTH_SSH="$T/bin/ssh -o BatchMode=yes -o ConnectTimeout=4" HEARTH_REMOTE_COLLECT="$H/hearth_collect.py" \
     HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" python3 -I -c "
-import sys, os; sys.path.insert(0, '$H'); import hearth_feed as F
+import sys, os; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, '$H'); import hearth_feed as F
 f = F.Feed(); a = f.tick(); open('$T/down', 'w').close(); b = f.tick()
 print([(l['name'], l['state'], len(l['lines'])) for l in a['lanes']], [(l['name'], l['state'], l['lines'], l['pane'], l['error'][:16]) for l in b['lanes']], b['hosts'][0]['reachable'])")
 is "an unreachable host keeps its last lanes as unknown" "$R" "[('sen', 'busy', 7)] [('sen', 'unknown', [], '%1', 'host unreachable')] False"

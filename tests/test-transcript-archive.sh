@@ -272,7 +272,7 @@ else bad "ssh without -n: $(grep -v '^n=1 ' "$C/sshlog" | head -3)"; fi
 
 # 16d. the last-writer rule (st_origin.py --last-writer) against the strict one
 lw=$(python3 -I - "$R/scripts/lib" <<'PY'
-import sys; sys.path.insert(0, sys.argv[1]); from st_origin import last_writer_is_me as f, origin_is_me as o
+import sys; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from st_origin import last_writer_is_me as f, origin_is_me as o
 me, B = "AAAAAAA", "BBBBBBB"
 g = lambda m, v: {"global": {"modifiedBy": m, "version": v}}
 cases = [(g(me, [me + ":1"]), True), (g(me, [B + ":1", me + ":2"]), True), (g(B, [me + ":1", B + ":2"]), False),

@@ -74,7 +74,7 @@ class _LeadStamp:
 
     def __getattr__(self, name):
         if _LeadStamp.mod is None:
-            loader = importlib.machinery.SourceFileLoader("lead_stamp", os.path.join(ROOT, "scripts", "lead-stamp"))
+            import sys as _nobc; _nobc.dont_write_bytecode = True; loader = importlib.machinery.SourceFileLoader("lead_stamp", os.path.join(ROOT, "scripts", "lead-stamp"))
             spec = importlib.util.spec_from_loader("lead_stamp", loader)
             mod = importlib.util.module_from_spec(spec)
             loader.exec_module(mod)

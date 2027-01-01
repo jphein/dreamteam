@@ -482,7 +482,7 @@ mkdir -p "$TMP/x9f"
 out9f=$(python3 -I - "$D" "$TMP/x9f" <<'PY9F'
 import importlib.util, json, os, sys, tempfile
 D, T = sys.argv[1], sys.argv[2]
-spec = importlib.util.spec_from_file_location('cfd', D); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; spec = importlib.util.spec_from_file_location('cfd', D); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 os.urandom = lambda n: b'\0' * n
 tries = []
 def names():

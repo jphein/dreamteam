@@ -75,7 +75,7 @@ L ember | grep -qF "[local model — never a Claude agent]" && ok "human line fl
 L sandman-x | grep -qF "[not spawnable: orchestrator]"    && ok "human line flags an orchestrator" || bad "sandman flag: $(L sandman-x)"
 L morpheus-org | grep -q "\[" && bad "spawnable role carries no flag: $(L morpheus-org)" || ok "spawnable role carries no flag"
 EJ="$(python3 -c "
-import sys, json; sys.path.insert(0,'$ROOT/scripts/lib'); import org_lookup as o
+import sys, json; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0,'$ROOT/scripts/lib'); import org_lookup as o
 print(json.dumps([o.enrich({'name':'ember-x'}).get('spawnable'), 'spawnable' in o.enrich({'name':'morpheus-org'})]))")"
 [ "$EJ" = "[false, false]" ] && ok "enrich: spawnable:false added only when false" || bad "enrich spawnable: $EJ"
 
@@ -87,7 +87,7 @@ print(json.dumps([o.enrich({'name':'ember-x'}).get('spawnable'), 'spawnable' in 
 mkdir -p "$TMP/root"
 printf '{"org":{"threeChannelOwners":["pat"]}}\n' > "$TMP/root/config.json"
 C="$(CLAUDE_PLUGIN_ROOT="$TMP/root" ORG_X=1 python3 -c "
-import sys; sys.path.insert(0,'$ROOT/scripts/lib'); import org_lookup as o
+import sys; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0,'$ROOT/scripts/lib'); import org_lookup as o
 print(o.resolve('dreamer')['channel'], o.resolve('morpheus-x')['channel'])")"
 [ "$C" = "three-channel slack+text" ] && ok "config .org.threeChannelOwners honoured" || bad "config owners: $C"
 H="$(L hypnos-agent-manager)"

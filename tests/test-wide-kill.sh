@@ -416,7 +416,7 @@ else fail "the sibling worktree's stand-in was killed (prefix match)"; fi
 # pidfd is open differ in ONE field at a time. Only an identical record is signalled. No real signal is sent.
 out="$(python3 -I - "$KM" <<'PY' 2>&1
 import importlib.util, sys
-spec = importlib.util.spec_from_file_location("kill_mine", sys.argv[1]); km = importlib.util.module_from_spec(spec); spec.loader.exec_module(km)
+import sys as _nobc; _nobc.dont_write_bytecode = True; spec = importlib.util.spec_from_file_location("kill_mine", sys.argv[1]); km = importlib.util.module_from_spec(spec); spec.loader.exec_module(km)
 sel = (10, "python3 -m pytest -q", "/wt/mine", 5000, "")      # ppid, command line, directory, start time, marker
 cases = {"same": sel, "reparented (ppid only)": (1,) + sel[1:], "later start": sel[:3] + (5001, ""),
          "other directory": sel[:2] + ("/wt/other", 5000, ""), "other command": (10, "python3 -m pytest -x", "/wt/mine", 5000, ""),
@@ -490,7 +490,7 @@ else fail "marked runner not taken: rc $rc, out: $out"; fi
 if alive markedother && alive other1; then pass "…and one started with another worktree's marker is not"; else fail "another worktree's marked runner was killed"; fi
 out="$(DREAMTEAM_WORKTREE="$MINE" python3 -I - "$KM" <<'PY' 2>&1
 import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("kill_mine", sys.argv[1]); km = importlib.util.module_from_spec(spec); spec.loader.exec_module(km)
+import sys as _nobc; _nobc.dont_write_bytecode = True; spec = importlib.util.spec_from_file_location("kill_mine", sys.argv[1]); km = importlib.util.module_from_spec(spec); spec.loader.exec_module(km)
 me = km.read_proc(os.getpid()); print("ok" if me and me[4] == os.path.realpath(os.environ["DREAMTEAM_WORKTREE"]) else f"bad {me}")
 PY
 )"

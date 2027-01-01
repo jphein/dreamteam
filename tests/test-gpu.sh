@@ -314,7 +314,7 @@ out=$(G drift-gems@team admit --card gpu1:0 --peak-ram 3000 2>&1)
 case "$out" in *"realm wol wake gpu1"*) pass "the admit-while-asleep refusal says how to wake the host" ;; *) fail "admit asleep text: $out" ;; esac
 # claim and admit both meet an asleep host at the LOCK step (r3 item 6), so the footprint's own reachable check is
 # pinned directly: a caller that forgot the lock still fails closed with the wake text
-out=$(cd "$ROOT" && python3 -c 'import json, sys; sys.path.insert(0, "scripts/lib"); import gpu_fleet as g
+out=$(cd "$ROOT" && python3 -c 'import json, sys; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, "scripts/lib"); import gpu_fleet as g
 f = json.load(open("gpu/fleet.json"))
 try:
     g.lane_footprint(f, "gpu1"); print("ADMITTED")
@@ -623,7 +623,7 @@ s0=$(date +%s%N); r=$(DREAMTEAM_AGENT_ID=x python3 "$LIB" detect "cat > loop.sh 
 check "$r" "false " "v1.3: a script that runs itself is bounded by MAX_DEPTH (not a launch, and no parse-error fail-open)"
 deep=$(python3 -c 'print("echo " + "$(echo " * 150 + "x" + ")" * 150)')
 check "$(DREAMTEAM_AGENT_ID=x python3 "$LIB" detect "$deep" | jq -r '"\(.launch) \(.why)"')" "false " "v1.3: 150 nested \$(…) parse (no parse-error fail-open)"
-check "$(DREAMTEAM_AGENT_ID=x python3 -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import gpu_detect as g; print(g.detect(None, json.load(open(sys.argv[2])), "katana", "/")["launch"])' "$ROOT/scripts/lib" "$ROOT/gpu/fleet.json")" "False" "v1.3: an empty command is not a launch"
+check "$(DREAMTEAM_AGENT_ID=x python3 -c 'import sys, json; import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import gpu_detect as g; print(g.detect(None, json.load(open(sys.argv[2])), "katana", "/")["launch"])' "$ROOT/scripts/lib" "$ROOT/gpu/fleet.json")" "False" "v1.3: an empty command is not a launch"
 [ "$ms" -lt 3000 ] && pass "v1.3: the self-running script is decided in ${ms} ms (< 3 s; the hook's timeout is 4 s)" || fail "self-running script took ${ms} ms"
 [ ! -e "$TMP/chain/fresh_idea.sh" ] && pass "v1.3: that control never wrote the file (the heredoc body alone was read)" || fail "fresh_idea.sh exists: the control is vacuous"
 
@@ -860,7 +860,7 @@ chmod +x "$TMP/issh/ssh"
 for t in cat mv; do printf '#!/bin/sh\necho "%s was called" >&2; exit 1\n' "$t" > "$TMP/nocp/$t"; chmod +x "$TMP/nocp/$t"; done
 inst() { IHOME="$IH" ISH="${ISH:-bash}" DREAMTEAM_GPU_SSH="$TMP/issh/ssh" python3 - "$ROOT" <<'PY' 2>&1
 import sys
-sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1] + "/scripts/lib")
 import gpu_fleet
 try:
     print("OK", gpu_fleet._install("h", "remote_run.sh"))

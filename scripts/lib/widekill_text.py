@@ -281,7 +281,7 @@ def main():
         return NOT_WIDE
     if "<<" in raw:
         try:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import nopoll_text
             if not wide(nopoll_text.data_text(raw)):
                 return NOT_WIDE

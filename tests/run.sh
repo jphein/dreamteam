@@ -9,8 +9,6 @@
 #        RUN_SHARD=a-g bash tests/run.sh   # only the suites scripts/split-suites.sh keeps for that range (below);
 #                                          # its last line is the shard's own; scripts/shard-cover.sh joins shards
 set -uo pipefail
-# friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
-export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # A suite's tests hold at any TMPDIR path length (2026-12-22: three teamclaude tests overflowed a fixed bound by the temp
 # path's length under heavy-run's private TMPDIR and passed everywhere else). Each suite's TMPDIR is padded to at least
@@ -56,6 +54,14 @@ if [ -z "$PRIV" ] || [ ! -d "$PRIV" ] || ! mkdir -p "$PRIV/home/.config" "$PRIV/
   echo "run.sh: cannot create a private test home; no suite run"; exit 1
 fi
 trap 'rm -rf -- "$PRIV"' EXIT
+# Bytecode (friction rows 537, 736, 743; tests/test-perturb-bytecode.sh): a .py mutant must never run a previous break's
+# bytecode, and no run reads another run's cache. The prefix is this run's own new dir (removed with $PRIV), so the
+# standard library is compiled once per run and read after that; the /dev/null/pyc this replaced hid the installed .pyc
+# and made every python3 start recompile what it imported (27 ms -> 135 ms). PYTHONDONTWRITEBYTECODE stays unset: it
+# would keep that cache from being written. python3 -I ignores both variables; tree-module loads set
+# sys.dont_write_bytecode in the code instead (the static rule in test-perturb-bytecode.sh).
+export PYTHONPYCACHEPREFIX="$PRIV/pyc"
+unset PYTHONDONTWRITEBYTECODE
 # node's compile cache (module.enableCompileCache(), used by tsc and eslint) goes to <os.tmpdir()>/node-compile-cache when
 # NODE_COMPILE_CACHE is unset, i.e. into a suite's own TMPDIR below, where it would read as that suite's leftover. It is
 # a cache, not a leftover: keep it in this run's private dir, outside every suite's TMPDIR (removed with it at exit).

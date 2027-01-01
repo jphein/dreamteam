@@ -39,7 +39,7 @@ import sys
 import datetime as dt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 import pane_plain  # noqa: E402  (the one reader of a capture: a faint suggestion is not typed text)
 
 ALIASES = {"spire": "sen"}               # session name -> raven agent name, beside the builder's --map

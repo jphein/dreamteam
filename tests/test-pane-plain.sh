@@ -73,7 +73,7 @@ is "no input box: no suggestion" "$(ghost "just output")" ""
 python3 -I "$PP" --nope </dev/null >/dev/null 2>&1; [ "$?" = 22 ] && ok || bad "an unknown option is not 22"
 # the helper never hides text when it fails inside: the input comes back with codes stripped
 out=$(printf '❯ \033[2mghost\033[0m' | python3 -I -c 'import importlib.util,sys
-s=importlib.util.spec_from_file_location("pp",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)
+import sys as _nobc; _nobc.dont_write_bytecode = True; s=importlib.util.spec_from_file_location("pp",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)
 def boom(t): raise RuntimeError("x")
 m.process=boom; sys.argv=["pane_plain.py"]; sys.exit(m.main(sys.argv))' "$PP"); rc=$?
 [ "$rc" = 0 ] && [ "$out" = "❯ ghost" ] && ok || bad "on an internal error the text was not passed through whole: rc=$rc out='$out'"

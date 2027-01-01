@@ -172,7 +172,7 @@ A fixture pane is never typed into: the run goes through every decision and logs
 import hashlib, json, os, re, socket, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "lib"))
+import sys as _nobc; _nobc.dont_write_bytecode = True; sys.path.insert(0, os.path.join(HERE, "lib"))
 from pane_plain import process as pane_state   # the one reader of the input box (typed | queued | ghost | empty | none)
 from pane_plain import split_line, is_prompt, BORDER as BOX_BORDER, PAD as BOX_PAD   # its line rule, used for the box too (W7 fix 3)
 from pane_plain import box_index, split_line_plain, RULE as BOX_RULE   # the composer check (#514)

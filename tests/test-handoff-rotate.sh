@@ -449,7 +449,7 @@ cat "$T/keep1" "$T/rest1" > "$H8"; cp "$H8" "$T/c-before"
 printf 'an earlier HANDOFF with a late writer line\n' > "$W8/.HANDOFF-c.md.rotate-4242-deadbeef"
 cp "$W8/.HANDOFF-c.md.rotate-4242-deadbeef" "$T/c-left"
 R8=$(env "${ENVV[@]}" timeout 20 python3 -I -B -c 'import importlib.util, os, secrets, sys
-spec = importlib.util.spec_from_file_location("hr", sys.argv[1]); hr = importlib.util.module_from_spec(spec)
+import sys as _nobc; _nobc.dont_write_bytecode = True; spec = importlib.util.spec_from_file_location("hr", sys.argv[1]); hr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hr)
 os.getpid = lambda: 4242
 secrets.token_hex = lambda n=None: "deadbeef"
@@ -462,7 +462,7 @@ has "a taken temp name: reported, not rotated" "$R8" "HANDOFF untouched"
 W9="$T/w8i"; mkdir -p "$W9"; H9="$W9/HANDOFF-c.md"
 cat "$T/keep1" "$T/rest1" > "$H9"
 R9=$(env "${ENVV[@]}" timeout 20 python3 -I -B -c 'import importlib.util, os, secrets, sys
-spec = importlib.util.spec_from_file_location("hr", sys.argv[1]); hr = importlib.util.module_from_spec(spec)
+import sys as _nobc; _nobc.dont_write_bytecode = True; spec = importlib.util.spec_from_file_location("hr", sys.argv[1]); hr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hr)
 os.getpid = lambda: 4242
 secrets.token_hex = lambda n=None: "deadbeef"
