@@ -363,6 +363,117 @@ is "feed: a known host keeps its half; an unknown host is the bare agent name; b
    "[('ha', 'sen@familiar'), ('sen@familiar', 'lane-x')]"
 case "$(cat "$T/state/stray.json" 2>/dev/null)" in *STRAYHOST-5d1e*) bad "a host outside the feed's list reached fleet.json" ;; *) ok ;; esac
 
+# agents work on the gate hosts gpu0 and gpu1 too (Flow d57dbe69: three on gpu1, none in the feed): the feed's own ssh
+# call must ask every host it reads for its lanes, by default, and a gate host keeps its gate beside them
+rm -f "$T/down"; printf 'lane-g\t0\t0\t%%1\tclaude\n' > "$T/panes.list"; printf '%s loaded active running x\n' "$U2" > "$T/units.list"
+for h in serialhub gpu0 gpu1; do
+  HEARTH_GITLEAKS="$GL_FAST" HEARTH_HOSTS=$h HEARTH_SSH="$T/bin/ssh -o BatchMode=yes -o ConnectTimeout=4" HEARTH_REMOTE_COLLECT="$H/hearth_collect.py" \
+    HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" python3 -I -c "
+import sys; sys.path.insert(0, '$H'); import hearth_feed as F
+info, names = F.registry(); got, _ = F.run_json(F.collect_cmd('$h', info, names), 6)
+print([(l['name'], l['host']) for l in F.Feed().tick()['lanes']], [u['lane'] for u in got['gate']])" > "$T/lanes.$h" 2>&1
+  is "$h: its lanes are in the feed, its gate is read" "$(tail -n 1 "$T/lanes.$h")" "[('lane-g', '$h')] ['lane-a']"
+done
+
+# Squire (Flow d57dbe69) runs on katana in the tmux session `ember`, whose pane command is the launcher's bash with claude
+# below it. katana is JP's desktop and the feed is served without a login: registered sessions only, and no pane line.
+mkdir -p "$T/proc/700/task/700" "$T/proc/701/task/701" "$T/proc/702" "$T/proc/800/task/800" "$T/proc/801"
+echo "701 " > "$T/proc/700/task/700/children"; echo bash > "$T/proc/700/comm"          # bash -> timeout -> claude
+echo "702 " > "$T/proc/701/task/701/children"; echo timeout > "$T/proc/701/comm"; echo 2.1.355 > "$T/proc/702/comm"
+echo "801 " > "$T/proc/800/task/800/children"; echo bash > "$T/proc/800/comm"; echo vim > "$T/proc/801/comm"
+printf 'registry: x\nagents:\n  squire: {host: katana}\n  sen: {host: familiar}\n' > "$T/kreg.yaml"
+{ echo "  PRIVATE-9c1d a page JP has open"; frame ""; echo "  esc to interrupt"; } > "$T/panes/7"
+cp "$T/panes/7" "$T/panes/8"
+printf 'ember\t0\t0\t%%7\tbash\t700\njp-own\t0\t0\t%%8\tclaude\t900\n' > "$T/panes.list"
+ktick() { HEARTH_REGISTRY="$T/kreg.yaml" HEARTH_GITLEAKS="$GL_FAST" HEARTH_HOSTS=katana HEARTH_SSH="$T/bin/ssh -o BatchMode=yes -o ConnectTimeout=4" \
+  HEARTH_REMOTE_COLLECT="$H/hearth_collect.py" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" python3 -I "$H/hearth_feed.py" --once --out "$T/state/k.json"; }
+kq() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$T/state/k.json" "$1" 2>&1 | tail -n 1; }
+ktick
+is "katana: Squire is in the feed by name, and nobody's own session is" "$(kq '[(l["name"], l["host"]) for l in d["lanes"]]')" "[('squire', 'katana')]"
+is "katana: Squire's state is read" "$(kq '[l["state"] for l in d["lanes"]]')" "['busy']"
+is "katana: no pane line is sent, and that is no error" "$(kq '[(l["lines"], l["error"]) for l in d["lanes"]]')" "[([], None)]"
+case "$(cat "$T/state/k.json")" in *PRIVATE-9c1d*|*jp-own*) bad "a desktop's pane text or own session reached fleet.json" ;; *) ok ;; esac
+# the desktop's own collector holds it before anything leaves the host, and the feed asks it to
+KD=$(python3 -I "$H/hearth_collect.py" --host katana --registered-only --map ember=squire:squire)
+case "$KD" in *PRIVATE-9c1d*|*jp-own*) bad "pane text or another session left the desktop" ;; *'"name": "squire"'*) ok ;; *) bad "the desktop's collector lists no Squire: ${KD:0:120}" ;; esac
+is "the feed asks a desktop, and only a desktop, for registered sessions only" "$(py '[h for h in F.HOSTS if "--registered-only" in " ".join(F.collect_cmd(h, {}, {}))]')" "['katana']"
+printf 'ember\t0\t0\t%%7\tbash\t800\n' > "$T/panes.list"; ktick
+is "katana: a shell with no claude below it is no lane" "$(kq 'd["lanes"]')" "[]"
+printf 'ember\t0\t0\t%%7\tbash\t999\n' > "$T/panes.list"; ktick
+is "katana: a process that is gone is no lane, and the host was read" "$(kq '(d["lanes"], d["hosts"][0]["reachable"])')" "([], True)"
+# an odd collector on katana (an edit in a synced tree): the feed itself lets only a registered agent's own values through
+cat > "$T/bin/oddkatana" <<'EOF'
+#!/bin/bash
+echo '{"host":"katana","sampled_at":"NOW","gate":[],"errors":["ODD-77aa err"],
+ "messages_error":"flights: ODD 77aa words","messages":[
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","at":"NOW","from":"sen@familiar","to":"squire@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAW","at":"NOW","from":"sen@familiar","to":"ODD-77aa@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","at":"NOW","from":"ODD-77aa@familiar","to":"squire@katana"},
+ {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAY","at":"NOW","from":"squire@katana","to":"sen@familiar"}, 7, {"to":["ODD-77aa"]}],
+ "lanes":[
+ {"name":"squire","host":"elsewhere","pane":"ODD-77aa","model":"ODD-77aa","ctx_pct":"ODD-77aa","state":"ODD-77aa","lines":["ODD-77aa"],"redactions":"ODD-77aa","raven_last":{"at":"ODD-77aa x","from":"ODD-77aa x"},"error":"ODD-77aa"},
+ {"name":"jp-own","host":"katana","pane":"%1","state":"busy","lines":[]}, "ODD-77aa", {"name":["ODD-77aa"]}]}'
+EOF
+sed -i "s/\"NOW\"/\"$(date +%FT%T%:z)\"/g" "$T/bin/oddkatana"      # the feed takes a recent time only
+chmod +x "$T/bin/oddkatana"
+HEARTH_REGISTRY="$T/kreg.yaml" HEARTH_HOSTS=katana HEARTH_SSH="$T/bin/oddkatana" HEARTH_FLOW_JSON="$T/flow.json" HEARTH_EDGES="$T/bin/edges" \
+  python3 -I "$H/hearth_feed.py" --once --out "$T/state/k.json"
+is "an odd collector on katana: Squire alone, on katana, unknown" "$(kq '[(l["name"], l["host"], l["state"], l["lines"], l["pane"], l["raven_last"]) for l in d["lanes"]]')" "[('squire', 'katana', 'unknown', [], None, None)]"
+is "and it is said to be in error" "$(kq '[l["error"] for l in d["lanes"]]')" "['collector error']"
+is "and only mail between registered agents, to one on that host" "$(kq '[(m["from"], m["to"]) for m in d["messages"]]')" "[('sen', 'squire@katana')]"
+is "and its mail error is a fixed word" "$(kq 'd["messages_error"]')" "katana: flights: error"
+case "$(cat "$T/state/k.json")" in *ODD-77aa*|*'ODD 77aa'*|*jp-own*|*elsewhere*) bad "an odd collector's text from a desktop reached fleet.json" ;; *) ok ;; esac
+is "a desktop's mail: from an agent, an alias or a lane read elsewhere this tick; nobody else, and no lane it claims itself" "$(cd "$ROOT/scripts/hearth" && python3 -c '
+import hearth_feed as F
+info, names = {"squire": {"host": "katana"}, "sen": {"host": "familiar"}}, {"squire": "squire", "sen": "sen", "spire": "sen"}
+m = [{"id": "01ARZ3NDEKTSV4RRFFQ69G5FA" + c, "at": F.now_iso(), "from": f, "to": "squire@katana"} for c, f in
+     zip("ABCDE", ("sen@familiar", "spire@familiar", "realm-atlas@gpu1", "jp-chat@katana", "own@katana"))]
+last = lambda f: [{"name": "squire", "raven_last": {"at": F.now_iso(), "from": f}}, {"name": "own"}]
+got = {"katana": ({"lanes": last("jp-chat@katana"), "messages": m}, None), "gpu1": ({"lanes": [{"name": "realm-atlas"}, 7, {"name": []}]}, None),
+       "gpu0": (None, "down"), "serialhub": ({"lanes": 5}, None)}
+s = F.senders(got, names)
+d = F.desktop_doc("katana", got["katana"][0], info, s)
+e = F.desktop_doc("katana", {"lanes": last("realm-atlas@gpu1")}, info, s)
+print([x["from"] for x in d["messages"]], d["lanes"][0]["raven_last"], e["lanes"][0]["raven_last"]["from"])')" "['sen@familiar', 'spire@familiar', 'realm-atlas@gpu1'] None realm-atlas@gpu1"
+is "the last raven's host is one the feed reads, or it is left out" "$(cd "$ROOT/scripts/hearth" && python3 -c '
+import hearth_feed as F
+def frm(f):
+    d = F.desktop_doc("katana", {"lanes": [{"name": "squire", "raven_last": {"at": F.now_iso(), "from": f}}]}, {"squire": {"host": "katana"}}, {"sen"})
+    return (d["lanes"][0]["raven_last"] or {}).get("from")
+print([frm(f) for f in ("sen@familiar", "sen", "sen@ODD-77aa.now", "sen@familiar@ODD-77aa", "@familiar", "ODD-77aa@familiar")])')" "['sen@familiar', 'sen', 'sen', 'sen', None, None]"
+is "no number, model, id or time of a desktop's can spell a word; an agent has one lane; mail is capped" "$(cd "$ROOT/scripts/hearth" && python3 -c '
+import datetime as dt, hearth_feed as F
+word, now, old = "JPREADSDXVRCEPAPERSTQNXGHT", F.now_iso(), "1234567890123456789012345678T:"
+def doc(at=now, n=1, mid=word, **lane):
+    return F.desktop_doc("katana", {"sampled_at": at, "lanes": [dict({"name": "squire", "raven_last": {"at": at, "from": "sen"}}, **lane)] * 2,
+        "messages": [{"id": mid, "at": at, "from": "sen@familiar", "to": "squire@katana"}] * n}, {"squire": {"host": "katana"}}, {"sen"})
+lane = lambda **k: doc(**k)["lanes"][0]
+print(len(doc()["lanes"]), [lane(ctx_pct=c)["ctx_pct"] for c in (0, 42, 100, 101, -1, True, int.from_bytes(b"JP reads"))])
+print([lane(model=m)["model"] for m in ("claude-opus-5-6", "claude-fable-5", "claude-jpdivorcepap-4-2", "claude-opus-5-6-7", "claude-opus-123456")])
+ids = [doc(mid=i)["messages"][0]["id"] for i in (word, word, word[::-1])]
+print(ids[0] == ids[1] != ids[2], word in ids, all(F.flight(m) for m in doc()["messages"]), len(doc(n=500)["messages"]))
+far = [(dt.datetime.now().astimezone() + dt.timedelta(days=x)).isoformat(timespec="seconds") for x in (-40, 3)]
+print([(d["sampled_at"], d["lanes"][0]["raven_last"], d["messages"]) for d in map(doc, far + [old, "9999-99-99T99:99:99+99:99", "0001-01-01T00:00:00+14:00"])] == [(None, None, [])] * 5,
+      doc()["sampled_at"] == now, lane()["raven_last"]["at"] == now, doc()["messages"][0]["at"] == now,
+      F.recent(dt.datetime.fromisoformat(now).astimezone(dt.timezone(dt.timedelta(hours=5, minutes=17))).isoformat().replace("+05:17", ".123456+05:17")) == now)')" "1 [0, 42, 100, None, None, None, None]
+['claude-opus-5-6', 'claude-fable-5', None, None, None]
+True False True 20
+True True True True True"
+is "the feed asks katana by default" "$(python3 -I -c "import sys; sys.path.insert(0, '$H'); import hearth_feed as F; print('katana' in F.HOSTS, 'katana' in F.GATE_HOSTS)" 2>&1 | tail -n 1)" "True False"
+# on every host a shell over claude is a lane only when the registry names the session; panes.list is put back after it
+printf 'plan-62\t0\t0\t%%3\tbash\t700\nother\t0\t0\t%%3\tbash\t700\n' > "$T/panes.list"
+is "a shell over claude counts for a mapped session only" "$(collect | python3 -I -c 'import json,sys; print([l["name"] for l in json.load(sys.stdin)["lanes"]])')" "['plan-chat']"
+# a real claude pane wins over a shell above one, wherever it stands; and claude four levels down is somebody else's
+printf 'plan-62\t0\t0\t%%4\tbash\t700\nplan-62\t0\t1\t%%3\tclaude\t9\n' > "$T/panes.list"
+is "a mapped session's own claude pane wins over a shell pane before it" "$(collect | python3 -I -c 'import json,sys; print([l["pane"] for l in json.load(sys.stdin)["lanes"]])')" "['%3']"
+for i in 900 901 902 903; do mkdir -p "$T/proc/$i/task/$i"; echo "$((i+1))" > "$T/proc/$i/task/$i/children"; echo bash > "$T/proc/$i/comm"; done
+mkdir -p "$T/proc/904"; echo claude > "$T/proc/904/comm"
+printf 'plan-62\t0\t0\t%%3\tbash\t900\n' > "$T/panes.list"
+is "claude four levels below a shell is no lane" "$(collect | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["lanes"])')" "[]"
+printf 'plan-62\t0\t0\t%%3\tbash\t901\n' > "$T/panes.list"
+is "claude three levels below it is" "$(collect | python3 -I -c 'import json,sys; print([l["name"] for l in json.load(sys.stdin)["lanes"]])')" "['plan-chat']"
+printf 'lane-g\t0\t0\t%%1\tclaude\n' > "$T/panes.list"
+
 # the user unit: one ExecStart, python3 -I on the feed script this repo ships (the synced checkout path), nothing else
 U="$ROOT/systemd/hearth-feed.service"
 is "the unit has one ExecStart" "$(grep -cE '^[[:space:]]*ExecStart[[:space:]]*=' "$U")" "1"

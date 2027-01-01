@@ -2,8 +2,8 @@
 """hearth feed: writes the hearth/1 feed (contract: ~/.local/state/hearth/CONTRACT.md on familiar; Flow 0e097724).
 
 Every tick (about 5 s) on familiar:
-  - hearth_collect.py here (familiar's lanes), and over ONE ssh each on serialhub (lanes + gate) and gpu0, gpu1 (gate
-    only), in parallel; each host's lines are redacted on that host before they leave it;
+  - hearth_collect.py here (familiar's lanes), and over ONE ssh each on serialhub, gpu0 and gpu1 (lanes + gate)
+    and katana (JP's desktop: registered sessions only, no pane line), in parallel; each host's lines are redacted on that host before they leave it;
   - the plan's /api/flow (one read): each lane's current row (in-progress, else blocked, else needs-jp, else ordered;
     the newest), blocked_since = state_at while the row is blocked;
   - hearth_edges.py in the hearth venv: the broker's per-subject counts as the read-only checker; an edge is the rise of
@@ -17,6 +17,7 @@ Seams (tests only): HEARTH_SSH, HEARTH_COLLECT (local command), HEARTH_REMOTE_CO
 HEARTH_EDGES (command), HEARTH_FLOW_JSON (a file instead of the plan), HEARTH_REGISTRY, HEARTH_HOSTS.
 """
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -33,7 +34,11 @@ sys.path.insert(0, HERE)
 from hearth_collect import flight  # noqa: E402  (one shape rule for a raven in flight, on the host and here)
 OUT = os.path.expanduser("~/.local/state/hearth/fleet.json")
 WINDOW_S, STALE_S = 5, 15
-LANE_HOSTS = ("familiar", "serialhub")
+DESKTOP_MAIL = 20       # ravens in flight a desktop may show at once
+MODEL_ID = r"claude-(opus|sonnet|haiku|fable|mythos)-[0-9]{1,2}(-[0-9]{1,2})?"      # what the collector's MODEL can give
+LANE_HOSTS = ("familiar", "serialhub", "gpu0", "gpu1", "katana")
+DESKTOPS = ("katana",)      # a person's own machine: only registered sessions, never a pane line (Flow d57dbe69)
+HOSTS = LANE_HOSTS
 GATE_HOSTS = ("serialhub", "gpu0", "gpu1")
 ORDER = {"in-progress": 0, "blocked": 1, "needs-jp": 2, "ordered": 3}
 OPEN = set(ORDER)
@@ -57,6 +62,7 @@ def registry(path=None):
         for al in a.get("aliases") or []:
             names.setdefault(al, aid)
     names.setdefault("spire", "sen")
+    names.setdefault("ember", "squire")      # Squire's tmux session on katana (raven's wake target there)
     return info, names
 
 
@@ -66,13 +72,66 @@ def raven_who(r):
     return {"at": r.get("at"), "from": r.get("from")} if isinstance(r, dict) else None
 
 
+def shaped(v, rx):
+    return v if isinstance(v, str) and re.fullmatch(rx, v) else None
+
+
+def recent(v):
+    """A time a desktop gives, parsed and written anew: within the last 31 days (or a day ahead), else None."""
+    try:
+        t = dt.datetime.fromisoformat(v).astimezone()
+        return t.isoformat(timespec="seconds") if -31 * 86400 < t.timestamp() - time.time() < 86400 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def opaque(mid):
+    """A raven's id as a digest in the same shape: enough to tell two apart, and nobody's choice of letters."""
+    return "0" + "".join("0123456789ABCDEFGHJKMNPQRSTVWXYZ"[b % 32] for b in hashlib.sha256(mid.encode()).digest()[:25])
+
+
+def senders(got, names):
+    """Who a desktop may name as a sender: the registry's agents and aliases, and the lanes the other hosts showed this
+    tick (a lane needs no registry row). Never a name only the desktop itself gives."""
+    out = set(names)
+    for h, (d, _) in got.items():
+        lanes = d.get("lanes") if h not in DESKTOPS and isinstance(d, dict) else None
+        out |= {ln["name"] for ln in (lanes if isinstance(lanes, list) else []) if isinstance(ln, dict) and isinstance(ln.get("name"), str)}
+    return out
+
+
+def desktop_doc(host, data, info, known):
+    """A desktop's document, held to the promise here too, whatever the collector there sent: agents the registry has on
+    that host, each value only in its own shape, no pane line, no text of the collector's (oracle 820 K1)."""
+    lanes = []
+    for ln in data.get("lanes") if isinstance(data.get("lanes"), list) else []:
+        name = ln.get("name") if isinstance(ln, dict) else None
+        if not isinstance(name, str) or info.get(name, {}).get("host") != host or name in [x["name"] for x in lanes]:
+            continue
+        r = raven_who(ln.get("raven_last")) or {}
+        at, frm = recent(r.get("at")), shaped(r.get("from"), r"[A-Za-z0-9._@-]{1,130}")
+        who, _, at_host = (frm or "").partition("@")
+        frm = None if who not in known else frm if at_host in HOSTS else who      # both halves are the desktop's own words
+        ctx = ln.get("ctx_pct")
+        lanes.append({"name": name, "host": host, "pane": shaped(ln.get("pane"), r"%[0-9]{1,6}"), "lines": [], "redactions": 0,
+                      "model": shaped(ln.get("model"), MODEL_ID), "ctx_pct": ctx if type(ctx) is int and 0 <= ctx <= 100 else None,
+                      "state": shaped(ln.get("state"), "busy|idle|dialog|walled") or "unknown",
+                      "raven_last": {"at": at, "from": frm} if at and frm else None,
+                      "error": "collector error" if ln.get("error") or data.get("errors") else None})
+    mail = [m for m in map(flight, data["messages"] if isinstance(data.get("messages"), list) else []) if m
+            and m["from"].partition("@")[0] in known and info.get(m["to"].partition("@")[0], {}).get("host") == host]
+    mail = [dict(m, id=opaque(m["id"]), at=recent(m["at"])) for m in mail if recent(m["at"])][-DESKTOP_MAIL:]
+    return {"sampled_at": recent(data.get("sampled_at")), "lanes": lanes, "gate": [], "errors": [],
+            "messages": mail, "messages_error": "flights: error" if data.get("messages_error") else None}
+
+
 def collect_cmd(host, info, names):
     maps = []
     for sess, aid in sorted(names.items()):
         if info.get(aid, {}).get("host") == host:
             maps += ["--map", f"{sess}={aid}:{info[aid]['mailbox']}"]
     lanes = host in LANE_HOSTS
-    args = ["--host", host] + ([] if lanes else ["--no-lanes"]) + (maps if lanes else [])
+    args = ["--host", host] + ([] if lanes else ["--no-lanes"]) + (maps if lanes else []) + (["--registered-only"] if host in DESKTOPS else [])
     if host == "familiar":
         return shlex.split(os.environ.get("HEARTH_COLLECT", f"python3 -I {HERE}/hearth_collect.py")) + args
     remote = os.environ.get("HEARTH_REMOTE_COLLECT", "~/Projects/dreamteam/scripts/hearth/hearth_collect.py")
@@ -211,7 +270,7 @@ class Feed:
 
     def tick(self):
         info, names = registry()
-        hosts = os.environ.get("HEARTH_HOSTS", "familiar,serialhub,gpu0,gpu1").split(",")
+        hosts = os.environ.get("HEARTH_HOSTS", ",".join(HOSTS)).split(",")
         with ThreadPoolExecutor(len(hosts) + 1) as ex:
             futs = {h: ex.submit(run_json, collect_cmd(h, info, names), 4 if h == "familiar" else 6) for h in hosts}
             efut = ex.submit(run_json, shlex.split(os.environ.get(
@@ -221,6 +280,8 @@ class Feed:
             except Exception as e:
                 rows, ferr = [], f"flow: {type(e).__name__}"
             got = {h: f.result() for h, f in futs.items()}
+            known = senders(got, names)
+            got = {h: (desktop_doc(h, d, info, known) if d is not None and h in DESKTOPS else d, e) for h, (d, e) in got.items()}
             edata, eerr = efut.result()
         out_hosts, lanes, units = [], [], {}
         for h in hosts:

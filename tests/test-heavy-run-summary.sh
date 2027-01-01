@@ -194,13 +194,15 @@ bash "$S" --failed "$T/logs/lone.log" > "$T/out" 2>"$T/err"; rc=$?
 [ $rc = 22 ] && [ ! -s "$T/out" ] && ok "--failed of an end line with no matching start: 22" || bad "--failed lone rc $rc [$(cat "$T/out")]"
 # a FIFO that HAS a reader opens without blocking: only the regular-file check keeps the run out of it
 lg="$T/logs/sw-fr.log"
-printf '%s\necho "z: 1 passed, 0 failed"\n' "rm -f '$lg'; mkfifo '$lg'; ( exec cat '$lg' > '$T/fr.got' ) & sleep 0.3" > "$T/sw.sh"
+printf '%s\necho "z: 1 passed, 0 failed"\n' "rm -f '$lg'; mkfifo '$lg'; ( exec env -u HEAVY_RUN_JOB_IDS cat '$lg' > '$T/fr.got' ) & sleep 0.3" > "$T/sw.sh"
 out=$(timeout 30 bash "$S" --wait 5 --who t-sum --summary "$lg" -- bash "$T/sw.sh" 2>/dev/null); rc=$?
 [ $rc = 74 ] && re "$out" "LOG NOT WRITTEN \(.*not a regular file\)" && ! grep -q 'z: 1 passed' "$T/fr.got" 2>/dev/null \
   && ok "LOG swapped for a FIFO with a reader: refused as not a regular file, nothing sent" || bad "fifo+reader rc $rc [$out]"
 rm -f -- "$(printf '%s\n' "$out" | sed -n -E 's/.*output kept at ([^ ]+).*/\1/p')"; timeout 2 cat "$lg" > /dev/null 2>&1 || true
 # a job that leaves a background child holding its output: the line comes when the run ends, not when the child does
-printf 'sleep 40 & echo $! > "%s"\necho "k: 1 passed, 0 failed"\n' "$T/bg.pid" > "$T/bg.sh"
+# (the child clears HEAVY_RUN_JOB_IDS, so the run's leftovers sweep leaves it alone, as one that cleared its environment;
+# the FIFO's reader above does the same)
+printf 'env -u HEAVY_RUN_JOB_IDS sleep 40 & echo $! > "%s"\necho "k: 1 passed, 0 failed"\n' "$T/bg.pid" > "$T/bg.sh"
 t0=$SECONDS; out=$(hrt --summary "$T/logs/bg.log" -- bash "$T/bg.sh" 2>/dev/null); rc=$?
 kill "$(cat "$T/bg.pid" 2>/dev/null)" 2>/dev/null; printf '%s\n' "$out" > "$T/bg.out"
 [ $rc = 0 ] && [ $((SECONDS - t0)) -lt 20 ] && re "$out" " · 1 passed, 0 failed · log " && ok "a background child left holding the output does not hold the line" \
