@@ -1076,6 +1076,19 @@ for kind in dangling dir; do
   { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/gl.calls" ]; } && ok "19 a deny-list that is a $kind: refused (3), no gitleaks fallback" || bad "19 list $kind: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
 done
 rm -rf "$T/home/.config/fax-console"
+# the scanner from a lane-host clone (Flow 0a43ba3f, Sen 12-27 16:41): ~/Projects/fax-console first, then ~/srv/wt/fax-console
+mkdir -p "$T/home/srv/wt/fax-console/scripts" "$T/home/Projects/fax-console/scripts"
+printf '#!/bin/bash\ntouch "%s/fx/wt.called"\nexec bash "%s/bin/scrub-check" "$@"\n' "$T" "$T" > "$T/home/srv/wt/fax-console/scripts/scrub-check.sh"
+printf '#!/bin/bash\ntouch "%s/fx/proj.called"\nexec bash "%s/bin/scrub-check" "$@"\n' "$T" "$T" > "$T/home/Projects/fax-console/scripts/scrub-check.sh"
+mv "$T/home/Projects/fax-console/scripts/scrub-check.sh" "$T/home/Projects/fax-console/scripts/hold.sh"
+rm -f "$T/fx/wt.called" "$T/fx/proj.called"; base; SCRUB="" NOGLX="$T/none" run "the tool" "it blocked a read on quillhost" "open"; rc=$?
+{ [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && [ -e "$T/fx/wt.called" ]; } && ok "19 only ~/srv/wt/fax-console has the scanner: it scans the row and a name refuses (22)" || bad "19 srv/wt scanner: rc=$rc puts=$(puts) wt=$([ -e "$T/fx/wt.called" ] && echo y) err=[$(cat "$T/err")]"
+rm -f "$T/fx/wt.called"; base; SCRUB="" NOGLX="$T/none" run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ -e "$T/fx/wt.called" ] && ! grep -q 'NOT checked' "$T/err"; } && ok "19 negative control: a clean row through the ~/srv/wt scanner is written, names checked" || bad "19 srv/wt clean: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+mv "$T/home/Projects/fax-console/scripts/hold.sh" "$T/home/Projects/fax-console/scripts/scrub-check.sh"
+rm -f "$T/fx/wt.called" "$T/fx/proj.called"; base; SCRUB="" NOGLX="$T/none" run "the tool" "it blocked a read" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ -e "$T/fx/proj.called" ] && [ ! -e "$T/fx/wt.called" ]; } && ok "19 both clones: ~/Projects/fax-console wins" || bad "19 both: rc=$rc proj=$([ -e "$T/fx/proj.called" ] && echo y) wt=$([ -e "$T/fx/wt.called" ] && echo y) err=[$(cat "$T/err")]"
+rm -rf "$T/home/srv" "$T/home/Projects/fax-console" "$T/fx/wt.called" "$T/fx/proj.called"
 # --lane-names-ok covers the row, never the commit message (smol, finding 3)
 base; rm -f "$T/fx/message"; run --lane-names-ok "the ledger names lanes by design" "the quillhost tool" "it misfired" "open"; rc=$?
 { [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ -s "$T/fx/message" ] && ! grep -qi quillhost "$T/fx/message"; } && ok "19 --lane-names-ok: the row carries the name, the commit message does not" || bad "19 lnok msg: rc=$rc msg=[$(cat "$T/fx/message" 2>/dev/null)] err=[$(cat "$T/err")]"
