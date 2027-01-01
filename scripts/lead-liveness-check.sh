@@ -91,6 +91,9 @@ if [ -z "$JP_SLACK" ] && [ -n "$cfgjson" ]; then
     JP_SLACK=$(jq -r '.leadOutput.slackUser? // empty | strings' <<<"$cfgjson" 2>/dev/null)
 fi
 [[ "$JP_SLACK" =~ ^[UW][A-Z0-9]{6,20}$ ]] || JP_SLACK=""
+# ask's filer is ASK_WHO, else the tmux session, else the project folder. The unit sets none of them, and `ask withdraw`
+# lets only the filer withdraw, so the card is filed and withdrawn under this one name (dt#895 F1).
+export ASK_WHO=lead-output
 STALL="$STATE/lead-output.stall"
 TOLD="$STATE/lead-output.told"       # one delivered channel per line, for the stall in $STALL
 CARD="$STATE/lead-output.card"       # the id of the card on JP's list; it outlives the stall until the card is withdrawn
