@@ -21,11 +21,14 @@
 # hold it waits), so no uv can link an entry between the check and the removal. A busy lock means nothing is
 # reclaimed this run: a fact, not a failure. A cache with no .lock is refused (a uv that does not lock).
 #
-# An entry is renamed to <cache>/.reclaim-trash/<id> first and deleted there (Flow f05bfb5f). The index still names the entry, so
-# a run stopped in the middle of a plain rm -rf would leave half a package that uv installs as it is; a missing one it fetches
-# again. The move is one rename call, never `mv`, which copies and then deletes when a rename is refused: archive-v0 as a
-# mount of its own does that, a bind mount too, whose device number is the cache's (Flow 2e790020). Such an entry stays.
-# What a stopped run left in the trash is cleared by the next --commit, under the same lock.
+# An entry is renamed to archive-v0/.reclaim-trash/<id> first and deleted there (Flow f05bfb5f). The index still names the entry,
+# so a run stopped in the middle of a plain rm -rf would leave half a package that uv installs as it is; a missing one it fetches
+# again. The move is one rename call, never `mv`, which copies and then deletes when a rename is refused (Flow 2e790020); an
+# entry that cannot be renamed stays. The trash is inside archive-v0 because that can be a mount of its own, and a rename
+# never crosses a mount (Flow 28f696f6).
+# What a stopped run left in the trash is cleared by the next --commit, under the same lock, or by any `uv cache prune`:
+# it deletes what the index does not name in archive-v0, dot-directories too, and waits for the lock while this script holds
+# it (probed 2027-01-01, uv 0.13.9).
 #
 # Fails closed (rc 1, nothing removed): a symlink scan that fails or times out, a cache, archive or trash dir that is a
 # symlink, no .lock. A removal or the closing `uv cache prune` that fails is rc 1 after the rest is done.
@@ -71,10 +74,12 @@ fi
 exec 9<> "$cache/.lock" || { echo "uv archive: $cache/.lock not openable; nothing reclaimed"; exit 1; }
 if ! flock -n -x 9; then echo "uv archive: uv is running (its cache lock is held); nothing reclaimed this run"; exit 0; fi
 
+trash="$A/.reclaim-trash"
 declare -A why=()
 eligible=() total=0 notdir=0
 for e in "$A"/* "$A"/.[!.]*; do
   [ -e "$e" ] || [ -L "$e" ] || continue
+  [ "$e" != "$trash" ] || continue   # looked at below
   total=$((total+1))
   id=${e##*/}
   if [ -L "$e" ] || [ ! -d "$e" ]; then notdir=$((notdir+1)); continue; fi
@@ -86,7 +91,6 @@ done
 kept=""
 for r in symlinked linked recent; do [ -z "${why[$r]-}" ] || kept+="${kept:+, }$r ${why[$r]}"; done
 kept=${kept:-none}; [ "$notdir" = 0 ] || kept+=", not dirs $notdir (untouched)"
-trash="$creal/.reclaim-trash"
 if [ -L "$trash" ] || { [ -e "$trash" ] && [ ! -d "$trash" ]; }; then echo "uv archive: $trash is not a real directory; nothing reclaimed"; exit 1; fi
 stale=0 note=""
 for e in "$trash"/* "$trash"/.[!.]*; do if [ -e "$e" ] || [ -L "$e" ]; then stale=$((stale+1)); fi; done
@@ -112,7 +116,7 @@ for e in ${eligible[@]+"${eligible[@]}"}; do
     printf 'removed %q (%s KiB)\n' "$e" "${k:-?}" >&2
   else failed+="${failed:+, }removing ${e##*/} failed"; fi
 done
-[ "$stuck" = 0 ] || failed+="${failed:+, }$stuck not moved out of archive-v0 in one step (the first: $first; is archive-v0 a mount of its own or not writable, or is there a leftover of the same name in $trash?)"
+[ "$stuck" = 0 ] || failed+="${failed:+, }$stuck not moved out of archive-v0 in one step (the first: $first; is archive-v0 not writable, is $trash a mount of its own, or is there a leftover of the same name in $trash?)"
 rmdir -- "$trash" 2>/dev/null   # stays only with something in it
 flock -u 9; exec 9>&-
 # the index may still point at what is gone: uv fetches it again when asked (the probe above); prune drops what dangles
