@@ -68,6 +68,9 @@ chmod +x "$TMP/gh"
 LOG="$TMP/calls.log"; : > "$LOG"
 . "$ROOT/tests/lib/sen-stamp-key.sh"   # a THROWAWAY key in this test's temp dir: a merge counts only a signed stamp
 sen_stamp_key "$TMP/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
+# pr-merge.sh's merge ledger (main's 706e36bb) goes to this test's temp dir, never a real ~/Projects tree; both copies see
+# the same root, so its line compares like every other
+export DREAMTEAM_LEDGER_ROOT="$TMP/ledger" DREAMTEAM_LEDGER_HOST=testhost
 GHENV=(DREAMTEAM_GH="$TMP/gh" STUB_FIX="$FIX" STUB_LOG="$LOG")
 
 fixture() { cat > "$FIX/$1.json"; }
