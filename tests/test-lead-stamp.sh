@@ -287,6 +287,20 @@ for c in "2026-12-27T17:26:59Z:refused" "2026-12-27T17:27:00Z:signed" "2027-03-0
 done
 AT=2027-04-01T00:00:00Z rule "$LINE"; ok "an xreview line has no such dates (rc $rc)" '[ "$rc" = 0 ]'
 
+# The gate's Oracle dates and line, as realmwatch plugins/system-updates/fleetwatch_infra_prs.py has them (ORACLE_FROM,
+# ORACLE_UNTIL, _ORACLE). The signer holds a copy, and a ruling signed by another rule never counts at the gate. To change one:
+# change the gate, the signer and this row together, then regenerate realmwatch's fixture (fixtures/lead_stamp_oracle_rulings.json).
+# The one intended difference: the signer takes at most 3 leading spaces, because more is a code block to a reader.
+cat > "$T/gate-oracle" <<'GATE'
+2026-12-27T17:27:00Z
+2027-03-01T08:00:00Z
+^\s*(?i:oracle):\s*(DO-NOT-MERGE|CHANGES|MERGE-AFTER-FIXES|MERGE-AFTER-NITS|MERGE-WITH-ROWS|MERGE)\s*[·|]\s*((?:claude-)?opus[-\w.]*)\s*[·|]\s*rounds?\s*(\d+)\s*[·|]\s*([0-9a-f]{40})\s*$
+GATE
+python3 -I -B -c 'import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("ls", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ls", ld)); ld.exec_module(m)
+print(m.ORACLE_FROM, m.ORACLE_UNTIL, m.ORACLE.pattern.replace("^ {0,3}", r"^\s*", 1), sep="\n")' "$LS" > "$T/signer-oracle" 2>&1
+ok "the signer's Oracle dates and line are the gate's" 'cmp -s "$T/gate-oracle" "$T/signer-oracle"'
+
 # ---- --am-i-lead
 FAKE_PANE=lanes:0.0
 ok "--am-i-lead: the record's session id is the lead from any pane" 'python3 -I "$LS" --am-i-lead --session "$SID"'
