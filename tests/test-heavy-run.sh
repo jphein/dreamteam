@@ -1048,10 +1048,25 @@ mf gm "gm"
 hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm,bad/name" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m5"; rc=$?
 [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'HEAVY_RUN_MUTANT_HOSTS holds an entry that is not a host name: bad/name' "$T/e18m5" \
   && ok "18m: a bad entry in the mutant list: 22, said, CMD not run" || bad "18m bad entry: rc $rc $(cat "$T/e18m5")"
-mf gm "gm bad/name"
+# a bad entry in the host's own file: the file is ignored (an empty set, said when the bar is read); every other run
+# on that host goes on as before, never 22 for a file that only mutant runs read
+mf gm "gm bad/name"; rm -f t18h/ran-g
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 20 -- touch t18h/ran-g 2> "$T/e18m18"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-g ] && ok "18m: a bad entry in the host's own file: a gate run on that host still runs" || bad "18m bad file entry, gate run: rc $rc $(cat "$T/e18m18")"
+rm -f t18h/ran-g
 hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m12"; rc=$?
-[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -qF "$T/mutok/gm holds an entry that is not a host name: bad/name" "$T/e18m12" \
-  && ok "18m: a bad entry in the host's own file: 22, the file named" || bad "18m bad file entry: rc $rc $(cat "$T/e18m12")"
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -qF "mutant-ok file $T/mutok/gm is ignored: it holds an entry that is not a host name: bad/name" "$T/e18m12" \
+  && ok "18m: a bad entry in the host's own file: the file ignored, said, the mutant run 22" || bad "18m bad file entry: rc $rc $(cat "$T/e18m12")"
+# not a regular file: a symlink to a good file, and a directory, are ignored and said
+printf 'gm\n' > "$T/mutok-target"; chmod 644 "$T/mutok-target"; rm -f "$T/mutok/gm"; ln -s "$T/mutok-target" "$T/mutok/gm"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m19"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'mutant-ok file .* ignored: not a regular file' "$T/e18m19" \
+  && ok "18m: a symlink to a good file at MUTOK_FILE: ignored, said, 22" || bad "18m symlink: rc $rc $(cat "$T/e18m19")"
+rm -f "$T/mutok/gm"; mkdir -m 755 "$T/mutok/gm"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m20"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'mutant-ok file .* ignored: not a regular file' "$T/e18m20" \
+  && ok "18m: a directory at MUTOK_FILE: ignored, said, 22" || bad "18m directory: rc $rc $(cat "$T/e18m20")"
+rmdir "$T/mutok/gm"
 # a file its owner is not alone in writing is not the host's: ignored, said
 mf gm "gm"; chmod 664 "$T/mutok/gm"
 hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m13"; rc=$?
@@ -1063,11 +1078,11 @@ mf gm "gm"
 hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$M18/scripts/heavy-run-o.sh" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m17"; rc=$?
 [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'mutant-ok file .* ignored: not owned by uid' "$T/e18m17" \
   && ok "18m: a mutant-ok file another uid owns: ignored, said, 22" || bad "18m wrong owner: rc $rc $(cat "$T/e18m17")"
-# the host the lead gates on (MUTOK_NEVER, serialhub) refuses even when its own file lists it
+# MUTOK_NEVER (serialhub) refuses even when its own file lists it: the lane host's heavy slot stays for gates
 mf serialhub "serialhub"
 hn serialhub HEAVY_RUN_HOSTS="go serialhub" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m14"; rc=$?
-[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'the host the lead gates on' "$T/e18m14" \
-  && ok "18m: the host the lead gates on refuses though its own file lists it (22)" || bad "18m pinned: rc $rc $(cat "$T/e18m14")"
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q "the lane host's heavy slot stays for gates; its mutants use --small and --long" "$T/e18m14" \
+  && ok "18m: MUTOK_NEVER refuses though its own file lists it (22), the reason said" || bad "18m pinned: rc $rc $(cat "$T/e18m14")"
 # the same queue: with the heavy lock held, a mutant job there waits its turn (--wait 0: 75), never ahead of it
 mf gm "gm"
 flock "$L" sleep 3 & BG=$!; waitfor "! flock -n '$L' true"
