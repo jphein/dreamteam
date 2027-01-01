@@ -21,7 +21,8 @@
 #                                    record names (sid=, by that Claude's own sessions file), or its tmux session exists AND a Claude process runs in one of its panes; 1 otherwise. THE instrument for "is this lane there": a
 #                                    mailbox, a socket, a pane position or a session name alone never answers it
 #   lane-registry.sh indir <name>    exit 0 and the pid when an interactive Claude of this user already runs in the directory of that
-#                                    lane's record and its session is no other record's (lane-relaunch.sh asks before a fresh start); 1 none
+#                                    lane's record and its session is no other record's (lane-relaunch.sh asks before a fresh start); after the pid, the
+#                                    name of another record of this host in that directory, if any; 1 none; 2 cannot tell
 #   lane-registry.sh trust           exit 0 only when the registry dir and every directory above it can be believed
 #   lane-registry.sh check           CHECK lane-liveness[-<host>]: every registered, unparked lane of this host is
 #                                    alive, else fail naming the ones that are not (docs/CHECKS.md)
@@ -311,20 +312,25 @@ alive() {
 # whose working directory is the record's (both physical) and whose session no OTHER record of this host names (sid_of;
 # lanes may share a directory). For a record with no session id (review of PR 894): alive() sees such a lane only in the
 # tmux session its record gives, so one brought up anywhere else would be started a second time. A Claude whose session
-# cannot be read counts: a lane held back is said on its line, a second Claude in one directory is not.
+# cannot be read counts: a lane held back is said on its line, a second Claude in one directory is not. After the pid comes the
+# name of another record in the same directory, when there is one. Exit 1 = looked, none there; 2 = cannot tell (the record,
+# its directory or the process table cannot be read): never to be taken for none.
 indir() {
-  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" dir n p s sids=" "
-  read_record "$1" 2>/dev/null && [ "$R_host" = "$HOST" ] || return 1
-  dir=$(cd -- "$R_cwd" 2>/dev/null && pwd -P) || return 1
+  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" dir n p s table twin="" sids=" "
+  read_record "$1" 2>/dev/null && [ "$R_host" = "$HOST" ] || return 2
+  dir=$(cd -- "$R_cwd" 2>/dev/null && pwd -P) || return 2
+  table=$(ps -e -o pid=,ppid= 2>/dev/null) || return 2
   while IFS= read -r n; do
     [ -n "$n" ] && [ "$n" != "$1" ] || continue
-    s=$( read_record "$n" 2>/dev/null && [ "$R_host" = "$HOST" ] && printf '%s' "$R_sid" ) && [ -n "$s" ] && sids="$sids$s "
+    s=$( read_record "$n" 2>/dev/null && [ "$R_host" = "$HOST" ] && printf '%s\n%s' "$R_sid" "$(cd -- "$R_cwd" 2>/dev/null && pwd -P)" ) || continue
+    [ "${s#*$'\n'}" != "$dir" ] || twin=$n
+    s=${s%%$'\n'*}; [ -z "$s" ] || sids="$sids$s "
   done < <(names)
   while read -r p _; do
     [ "$(readlink -- "$root/$p/cwd" 2>/dev/null)" = "$dir" ] && cc_pid "$p" interactive || continue
     if sid_of "$p"; then case "$sids" in *" $SID_OF "*) continue ;; esac; fi
-    printf '%s\n' "$p"; return 0
-  done < <(ps -e -o pid=,ppid= 2>/dev/null)
+    printf '%s\n' "$p${twin:+ $twin}"; return 0
+  done <<< "$table"
   return 1
 }
 # Which Claude Code process is this hook running under, and is it the kind that IS a lane? The NEAREST Claude Code

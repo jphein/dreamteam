@@ -233,8 +233,11 @@ while IFS= read -r name; do
   lane_host_ok "$HOST" "$HREASON" || { say "lane $name: not started: $LANE_HOST_RULE$now" >&2; rc=1; continue; }
   ! lane_host_is_ubox0 "$HOST" || say "lane $name: on $HOST, reason given: $HREASON" >&2
   [ -d "$cwd" ] || { say "lane $name: skipped: its directory $cwd is not there$now"; rc=1; continue; }
-  if [ -z "$sid" ] && [ "$DOWN" = 0 ] && p=$(bash "$REG" indir "$name" 2>/dev/null); then
-    say "lane $name: not started: Claude (pid $p) already runs in its directory $cwd and the record names no session: if that is the lane, record its id (lane-registry.sh record $name --sid ...)"; rc=1; continue; fi
+  if [ -z "$sid" ] && [ "$DOWN" = 0 ]; then p=$(bash "$REG" indir "$name" 2>/dev/null); st=$?
+    [ "$st" -le 1 ] || { say "lane $name: not started: cannot tell whether Claude already runs in its directory $cwd (lane-registry.sh indir: exit $st), and the record names no session"; rc=1; continue; }
+    [ "$st" = 1 ] || {
+    say "lane $name: not started: Claude (pid ${p%% *}) already runs in its directory $cwd and the record names no session: if that is the lane, record its id (lane-registry.sh record $name --sid ...)$(case "$p" in *" "*) printf '; lane %s%s' "${p#* }" "'s record names this directory too, so it may be that one" ;; esac)"; rc=1; continue; }
+  fi
   if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else true; fi     # no session id: nothing to resume, a fresh start
   case "$?" in
     0) ;;

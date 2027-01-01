@@ -40,7 +40,7 @@ case "$1" in
   *) exit 1 ;;
 esac
 EOS
-printf '#!/usr/bin/env bash\ncat "$TMUX_STUB/ps"\n' > "$T/bin/ps"
+printf '#!/usr/bin/env bash\n[ ! -e "$TMUX_STUB/nops" ] || exit 1\ncat "$TMUX_STUB/ps"\n' > "$T/bin/ps"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/raven"
 chmod +x "$T/bin/"*
 E=(env -u TMUX -u TMUX_PANE -u DREAMTEAM_TMUX_SOCKET -u DREAMTEAM_LEAD_SESSION -u LANE_RAVEN "PATH=$T/bin:$PATH" "TMUX_STUB=$T/st"
@@ -122,6 +122,20 @@ names 8100 "$GONE"; rm -rf "$T/st/sess" "$T/st/log"; mkdir -p "$T/st/sess"; : > 
 rel; rc=$?
 [ "$rc" = 1 ] && none && grep -q '^lane nosid: not started: Claude (pid 8100)' "$T/out" && ok "…one whose session no record names still holds it" || bad "unnamed session: rc=$rc [$(cat "$T/out")]"
 rm -rf "$T/sess"
+
+fresh; reg record nosid --cwd "$T/work/b"; : > "$T/st/nops"
+rel; rc=$?
+[ "$rc" = 1 ] && none && [ "$(cat "$T/out")" = "lane nosid: not started: cannot tell whether Claude already runs in its directory $T/work/b (lane-registry.sh indir: exit 2), and the record names no session" ] && ok "the process table cannot be read: not taken for an empty directory" || bad "no ps: rc=$rc [$(cat "$T/out")]"
+"${E[@]}" bash "$REG" indir nosid > "$T/out" 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "…indir says so with exit 2" || bad "indir, no ps: rc=$rc"
+"${E[@]}" bash "$REG" indir nobody > "$T/out" 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "…and with exit 2 for a record it cannot read" || bad "indir, no record: rc=$rc"
+rm "$T/st/nops"; "${E[@]}" bash "$REG" indir nosid > "$T/out" 2>&1; rc=$?
+[ "$rc" = 1 ] && [ ! -s "$T/out" ] && ok "…exit 1 still means that no Claude is there" || bad "indir, none: rc=$rc [$(cat "$T/out")]"
+
+fresh; ln -s "$T/work/b" "$T/work/l"; reg record nosid --cwd "$T/work/b"; reg record else --cwd "$T/work/a" --parked yes; reg record twin --cwd "$T/work/l" --parked yes; running 8100 "$T/work/b"
+rel; rc=$?
+[ "$rc" = 1 ] && none && grep -qxF "$held; lane twin's record names this directory too, so it may be that one" "$T/out" && ok "a directory that another record names too: the line says it is shared, and with whom" || bad "shared: rc=$rc [$(cat "$T/out")]"
 
 fresh; reg record has --cwd "$T/work/a" --sid "$SID"; running 8100 "$T/work/a"
 rel; rc=$?
