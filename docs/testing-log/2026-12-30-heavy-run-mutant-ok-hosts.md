@@ -5,30 +5,54 @@
 **Why:** the perturb bar refused every perturbation or mutant run on every gate host, so mutant runs had a single host.
 When that host was dark for 3 h on 2026-12-30, every mutant run in the fleet stalled.
 
-**What it pins:** `HEAVY_RUN_MUTANT_HOSTS` is a host list (read by `hostlist()`, default empty).
+## Round 2 (the r1 read was CHANGES: a bar its own caller can lift is not a bar)
 
-Red on main (commit 16fd057b):
-- A heavy perturb job aimed at a gate host on the list runs there, matched by gate identity (case, domain, root dot,
-  `;` separators). A job script that runs a perturb is covered too.
-- A bad entry in the list is 22, and the message names the list.
-- With the heavy lock held, the job is 75 at `--wait 0` and does not run. It takes the same queue as any heavy job and
-  never goes ahead of it.
-- A `--host` run to a flagged host carries the list. The stub ssh drops it, as real ssh carries no environment.
+In r1 the set came from the caller's `HEAVY_RUN_MUTANT_HOSTS` and went over ssh, so any caller could widen it. In r2:
+- **Host-owned.** The set is the host's own file, `MUTOK_FILE=/etc/heavy-run/mutant-ok-hosts`, one host list. It counts
+  only when it is a regular file, not a symlink, owned by `MUTOK_OWNER=0` and writable by that owner alone; otherwise it
+  is ignored and said. No file means an empty set, and the bar is as before. Both values are literal constants in the
+  script, not environment. `HEAVY_RUN_HOSTS` and `HEAVY_RUN_LANE_HOSTS` have no host file today (script defaults plus
+  environment), so this path is new.
+- **Narrow only.** `HEAVY_RUN_MUTANT_HOSTS`, when set, must name the target too. An entry the file does not list is
+  ignored and said. Set and empty turns mutant runs off.
+- **Never over ssh.** A `--host` run is checked on the caller's side against the caller's own file, then on the far side
+  against the far host's own file, so both files must list the target.
+- **The host the lead gates on** (`MUTOK_NEVER=serialhub`) refuses even when its own file lists it.
 
-Green on main and kept:
-- An unflagged gate host beside a flagged one is still 22: run on it directly, or aimed at it with `--host`.
-- `--host auto` is still 22.
-- With no list (the default), every gate host still refuses.
+Red at bb999c98 (the rows only, against the heavy-run.sh of the merge of main):
+- fixture: one `MUTOK_FILE` line and one `MUTOK_OWNER` line (the fixture copy points them at per-stub-host files);
+- both are literal constants;
+- the host's own file lists it: runs; by gate identity;
+- caller env adds a host, with no file or with a file that lists another host: 22, said;
+- a bad entry in the file: 22, the file named;
+- a group-writable file, and a file another uid owns: ignored, said, 22;
+- the host the lead gates on: 22 though listed;
+- the queue row (75 at `--wait 0`);
+- `--host`: no list in the ssh command; the far side has no file, so 22 there though the caller's file and env name it.
 
-**Mutants:**
-- list ignored
-- any gate host
-- auto lifts too
-- raw names
-- no host list
-- not over ssh
+Kept green (they passed on the old code as well, and pin the narrowing side):
+- an unflagged target beside a flagged one, `--host auto`, and no file: 22;
+- caller narrows (another host, or set and empty): 22; naming the host keeps it;
+- a bad env entry: 22;
+- `--host gm` with the caller narrowed to go: 22 at the caller, nothing sent.
+
+**Mutants (13):**
+- the six of r1, re-anchored on the file's set: list ignored, any gate host, auto lifts too, raw names, no host list,
+  over ssh (r1's "not over ssh" inverted: it puts the list back into the ssh command);
+- added: env widens, narrow ignored, any owner, others may write, lead host listed, file from env, owner from env.
+
+No mutant for the symlink check: a symlink's own mode is 777, so the group/other-write check refuses it anyway.
+
+## Round 1
+
+Red on main (commit 16fd057b): a flagged gate host runs a heavy perturb job, by gate identity; a bad entry is 22; the
+queue row; `--host` carries the list. Kept green: an unflagged gate host beside a flagged one, `--host auto`, and no
+list. Six mutants.
 
 **Not covered:**
 - The lane cap and the load hold for such a job: it goes through the ordinary heavy path after the bar, with no new
   branch, and `test-heavy-run-lane-cap.sh` and `test-heavy-run-admit.sh` cover that path.
-- Which hosts to flag: that is configuration, the caller's environment, as for the other two lists.
+- Writing the file on any host. That is deployment by root, one line per host; no host has it yet, so every host keeps
+  the bar until one does.
+- A same-user caller running a copy of the script it changed. The header says this is not a privilege boundary; the set
+  is out of reach of heavy-run's own inputs (flags, environment, ssh).
