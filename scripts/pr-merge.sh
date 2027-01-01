@@ -360,12 +360,25 @@ stamp_at_head() {
   done <<< "$cm"
   return 0
 }
+# stamp_read: stamp_at_head, and once more after a short pause when the read fails (friction 2026-12-16 00:33, claude-config#288:
+# one read failed and the same read answered seconds later). A second failure fails closed as before; never a third read.
+# the pause before the one retry: 0-30 whole seconds, else the 3 s default (#703: a typo is never a long stall)
+case "${DREAMTEAM_PR_READ_RETRY_S:-3}" in
+  ''|*[!0123456789]*|???*) RETRY_S=3 ;;   # the ten ASCII digits named: [0-9] can match a locale's other digits (smol r1 row 3)
+  *) RETRY_S=$((10#${DREAMTEAM_PR_READ_RETRY_S:-3})); [ "$RETRY_S" -le 30 ] || RETRY_S=3 ;;
+esac
+stamp_read() {
+  stamp_at_head && return 0
+  echo "stamp gate: the comments of $repo#$pr could not be read; read again in $RETRY_S s" >&2
+  sleep "$RETRY_S"
+  stamp_at_head
+}
 # the signers file first: none, unreadable or with no key line, and no stamp can be believed (fail closed)
 if [ ! -f "$SIGNERS" ] || [ ! -r "$SIGNERS" ] || ! grep -q '^[^#[:space:]]' "$SIGNERS" 2>/dev/null; then
   echo "NOT MERGED: the stamp's allowed_signers file $SIGNERS is missing, unreadable or has no key line: no sen-stamp can be verified (the stamp gate fails closed)" >&2
   exit 3
 fi
-stamp_at_head \
+stamp_read \
   || { echo "NOT MERGED: cannot read the comments of $repo#$pr (the stamp gate fails closed)" >&2; exit 3; }
 if [ "$stamped" != 1 ]; then
   if [ -n "$hits" ]; then
@@ -425,7 +438,7 @@ fi
 
 # r1 #3: the stamp again, just before the merge call (or the dry run's answer): a comment deleted or edited during the
 # gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
-stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
+stamp_read || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
 [ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }
 
 if [ "$DRY" -eq 1 ]; then

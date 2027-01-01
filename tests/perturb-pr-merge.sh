@@ -35,7 +35,7 @@ M = {
  # xreview dt#637 r1: where a stamp line may stand, the second read, the dry run's head, the pages
  "M16 an indented stamp counts again":  (G, "SIGNED_RE=$'^sen-stamp:", "SIGNED_RE=$'^[[:space:]]*sen-stamp:"),
  "M17 dry run's head re-read dropped":  (G, '  [ "$head3" = "$headsha" ] \\\n', '  true \\\n'),
- "M18 pre-merge re-read dropped":       (G, 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''),
+ "M18 pre-merge re-read dropped":       (G, 'stamp_read || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''),
  "M19 comments not paginated":          (G, '"$GH" api --paginate "repos/$repo/issues/$pr/comments"', '"$GH" api "repos/$repo/issues/$pr/comments"'),
  # xreview dt#637 r2 (r1's awk mutants M20-M23 went with the awk: closer indent, HTML comments, lone CR, lazy quote)
  "M20 text after the stamp counts":     (G, "={0,2})[[:space:]]*$'", "={0,2})([[:space:]]|$)'"),
@@ -43,8 +43,8 @@ M = {
  "M21 text before the stamp counts":    (G, "SIGNED_RE=$'^sen-stamp:", "SIGNED_RE=$'^.*sen-stamp:"),
  "M22 the answer's shape not checked":  (G, '\'if type == "array" and all(.[]; type == "object" and (.author_association | type) == "string" and (.body | type) == "string") then "page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64)) else error("unexpected comments answer") end\'', '\'"page", (.[] | select(.author_association | IN("OWNER","MEMBER")) | "c" + (.body | @base64))\''),
  "M23 a NUL in a body dropped":         (G, " | tr '\\0' '?')", ")"),
- "M24 second read before the gate":     (G, [('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''), ('# Gate unless the caller already cleared THIS head.', 'stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n# Gate unless the caller already cleared THIS head.')]),
- "M25 dry run's head read first":       (G, [('  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\n', ''), ('stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', '  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\nstamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n')]),
+ "M24 second read before the gate":     (G, [('stamp_read || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', ''), ('# Gate unless the caller already cleared THIS head.', 'stamp_read || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n# Gate unless the caller already cleared THIS head.')]),
+ "M25 dry run's head read first":       (G, [('  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\n', ''), ('stamp_read || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n', '  head3=$("$GH" api "repos/$repo/pulls/$pr" --jq \'.head.sha\' 2>/dev/null) || head3=""\nstamp_read || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }\n[ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }\n')]),
  # Flow 9358f391: the signed stamp's head check is exact; the mutant lets a fragment of the signed sha anywhere in the head do
  "M26 a fragment anywhere in the head": (G, '[ "$sha" = "${headsha,,}" ] || continue', '[[ "${headsha,,}" == *"${sha:0:7}"* ]] || continue'),
  "M27 any other line skipped":          (G, 'c*) b64=${line#c} ;; *) return 1 ;; esac', 'c*) b64=${line#c} ;; *) continue ;; esac'),
@@ -97,6 +97,12 @@ M = {
  "M68 base not re-read before refresh":    (G, '[ "$base2" = "$base" ] || { echo "NOT MERGED: $repo#$pr was retargeted', 'true || { echo "NOT MERGED: $repo#$pr was retargeted'),
  # cb11 (2026-12-29): every exit between the file list's temp file and its removal removes it (run.sh refuses a leftover)
  "M69 the temp file's EXIT trap dropped":  (G, "trap 'rm -f -- \"$lerr_f\"' EXIT\n", ''),
+ # #740 (claude-config#288 / #703): one retry of a failed comments read, its pause clamped (renumbered from M60-M63, taken on main)
+ "M70 a long pause not clamped":       (G, '[ "$RETRY_S" -le 30 ] || RETRY_S=3', 'true'),
+ "M71 a long digit string not clamped": (G, "''|*[!0123456789]*|???*) RETRY_S=3", "''|*[!0123456789]*) RETRY_S=3"),
+ "M74 a locale digit read as a digit":  (G, "''|*[!0123456789]*|???*) RETRY_S=3", "''|*[!0-9]*|???*) RETRY_S=3"),
+ "M72 leading zero read as octal":     (G, 'RETRY_S=$((10#${DREAMTEAM_PR_READ_RETRY_S:-3}))', 'RETRY_S=$((${DREAMTEAM_PR_READ_RETRY_S:-3}))'),
+ "M73 a failed read never retried":     (G, '  sleep "$RETRY_S"\n  stamp_at_head\n}', '  return 1\n}'),
 }
 if sys.argv[1] == "--list":
     print("\n".join(M)); sys.exit(0)
@@ -120,10 +126,12 @@ mk() {
   cp "$ROOT/tests/lib/sen-stamp-key.sh" "$WORK/t/tests/lib/"
 }
 suite() { # RC 0 = all passed; 1 = every failing suite failed by its own FAIL lines; anything else = BROKEN (rc 99)
+  # each suite under 300 s (#740: the stamp suite's retry rows really pause, 26 s in all; with main's signed rows it ran 123-125 s on a
+  # loaded gpu1, and the old 120 s bound read the BASELINE as broken)
   local o1 o2 o3 r1 r2 r3 ok1 ok2 ok3
-  o1="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-tools.sh" </dev/null 2>&1)"; r1=$?
-  o2="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-merge-stamp.sh" </dev/null 2>&1)"; r2=$?
-  o3="$(timeout -k 5 120 bash "$WORK/t/tests/test-pr-merge-gate-line.sh" </dev/null 2>&1)"; r3=$?
+  o1="$(timeout -k 5 300 bash "$WORK/t/tests/test-pr-tools.sh" </dev/null 2>&1)"; r1=$?
+  o2="$(timeout -k 5 300 bash "$WORK/t/tests/test-pr-merge-stamp.sh" </dev/null 2>&1)"; r2=$?
+  o3="$(timeout -k 5 300 bash "$WORK/t/tests/test-pr-merge-gate-line.sh" </dev/null 2>&1)"; r3=$?
   OUT="$o1"$'\n'"$o2"$'\n'"$o3"
   # test-pr-tools exits 1 with a SUMMARY line; test-pr-merge-stamp exits with its count of FAILs and says so
   ok1=0; { [ "$r1" -eq 0 ] || { [ "$r1" -eq 1 ] && grep -q '^FAIL:' <<<"$o1" && grep -q '^SUMMARY:' <<<"$o1"; }; } && ok1=1

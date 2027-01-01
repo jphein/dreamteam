@@ -31,11 +31,13 @@ case "$*" in
     # page with the real jq (xreview dt#637 r1 #4), page by page under --paginate (gh applies --jq per page and prints
     # each page's answer as it goes; a page that fails exits 1 after the earlier pages were printed). Without
     # $T/cpage.1.json the plain fixture $T/comments is one page: comments split on a line of ----, all by ${ASSOC-OWNER}.
-    # COMMENTS_FROM=N serves $T/later/ from the Nth read on; COMMENTS_FAIL_FROM=N fails the Nth read and later ones.
+    # COMMENTS_FROM=N serves $T/later/ from the Nth read on; COMMENTS_FAIL_FROM=N fails the Nth read and later ones;
+    # COMMENTS_FAIL_AT=N fails the Nth read only (a one-off API error).
     n=$(( $(cat "$T/creads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/creads"
     [ -n "${MOVE_HEAD_AT-}" ] && [ "$n" -ge "$MOVE_HEAD_AT" ] && touch "$T/head-moved"   # this read moves the head (r2 #5)
     [ "${COMMENTS_FAIL-}" = 1 ] && exit 1
     [ -n "${COMMENTS_FAIL_FROM-}" ] && [ "$n" -ge "$COMMENTS_FAIL_FROM" ] && exit 1
+    [ -n "${COMMENTS_FAIL_AT-}" ] && [ "$n" = "$COMMENTS_FAIL_AT" ] && exit 1
     d="$T"; [ -n "${COMMENTS_FROM-}" ] && [ "$n" -ge "$COMMENTS_FROM" ] && d="$T/later"
     q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done
     [ -n "$q" ] || { echo "fake: the comments are read without a --jq filter" >&2; exit 1; }
@@ -62,7 +64,7 @@ case "$*" in
 esac
 FAKE
 printf '#!/bin/sh\nexit 0\n' | tee "$t/gate" > "$t/lgs"; chmod +x "$t/gh" "$t/gate" "$t/lgs"   # a poster that works: /bin/true run by bash is exit 126
-export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
+export T="$t" HEAD DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs" DREAMTEAM_PR_READ_RETRY_S=0
 # The stamp every positive case uses: SIGNED (Flow 9358f391) by a THROWAWAY key in this test's own temp dir
 # (tests/lib/sen-stamp-key.sh, DREAMTEAM_STAMP_SIGNERS). SS is the body; SSF the same as a printf %b / JSON string.
 . "$(dirname "$0")/lib/sen-stamp-key.sh"
@@ -76,6 +78,10 @@ LIM=${PR_MERGE_TEST_LIMIT:-60}   # a call that never returns is ended, and the s
 spun(){ case $rc in 124|137) echo "FAIL: pr-merge.sh was still running after ${LIM}s: ended, the suite stops here"; exit 1 ;; esac; }
 run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved" "$t/refreshed"; rm -rf "$t/tmpx"; mkdir "$t/tmpx"
   out=$(TMPDIR="$t/tmpx" timeout -k 5 "$LIM" bash "$M" "$@" "${REPO-o/r}" 7 2>&1); rc=$?; spun
+  local left; left=$(ls -A "$t/tmpx"); [ -z "$left" ] || bad "exit $rc left a temp file ($left): ${out:0:100}"; }
+# runq: as run, under a 15 s bound: a retry pause that is not clamped stalls, 124, never a hung suite (#740)
+runq(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved" "$t/refreshed"; rm -rf "$t/tmpx"; mkdir "$t/tmpx"
+  out=$(TMPDIR="$t/tmpx" timeout -k 2 15 bash ${BASHX:-} "$M" "$@" o/r 7 2>&1); rc=$?   # BASHX: shell options for one row (word-split on purpose)
   local left; left=$(ls -A "$t/tmpx"); [ -z "$left" ] || bad "exit $rc left a temp file ($left): ${out:0:100}"; }
 patched(){ grep -q -- "-X PATCH repos/o/r/pulls/7 -f base=main" "$t/calls"; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }
@@ -339,6 +345,20 @@ printf '%s\n' "$SS" > "$t/comments"
 COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && ok "r1 #3: comments unreadable at the second read: exit 3, no merge" || bad "r1 #3 fail [$rc $out]"
 run; [ "$rc" = 0 ] && merged && [ "$(grep -c '/issues/7/comments' "$t/calls")" = 2 ] \
   && ok "r1 #3: a merge reads the comments twice, the second after the gate" || bad "r1 #3 twice [$rc $(grep -c '/issues/7/comments' "$t/calls")]"
+# friction 2026-12-16 00:33 (claude-config#288): one comments read failed and the same read answered seconds later; a one-off
+# failure is read once more before the gate fails closed, at either read; a read that keeps failing is tried twice, never more
+COMMENTS_FAIL_AT=1 run; [ "$rc" = 0 ] && merged && grep -q "read again" <<<"$out" && ok "a one-off failure of the first comments read is read again and merges" || bad "retry first [$rc $out]"
+COMMENTS_FAIL_AT=2 run; [ "$rc" = 0 ] && merged && ok "a one-off failure of the read before the merge is read again and merges" || bad "retry second [$rc $out]"
+COMMENTS_FAIL=1 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 2 ] && ok "a read that keeps failing is tried twice, then exit 3, no merge" || bad "retry bounded [$rc reads $(cat "$t/creads" 2>/dev/null)]"
+COMMENTS_FAIL_FROM=2 run; [ "$rc" = 3 ] && ! merged && [ "$(cat "$t/creads")" = 3 ] && ok "a pre-merge read that keeps failing: one retry, exit 3, no merge (#703)" || bad "retry bounded 2nd [$rc reads $(cat "$t/creads" 2>/dev/null) $out]"
+for v in 99999 31 abc -1 007x 18446744073709551615; do DREAMTEAM_PR_READ_RETRY_S=$v COMMENTS_FAIL_AT=1 runq; [ "$rc" = 0 ] && merged && grep -q "read again in 3 s" <<<"$out" && ok "a pause of [$v], not 0-30 whole seconds, is the 3 s default (#703: never a long stall)" || bad "retry clamp $v [$rc $out]"; done
+DREAMTEAM_PR_READ_RETRY_S=08 COMMENTS_FAIL_AT=1 runq; [ "$rc" = 0 ] && merged && grep -q "read again in 8 s" <<<"$out" && ok "a pause of 08 is 8 s (base 10, not octal)" || bad "retry 08 [$rc $out]"
+# smol r1 row 3 (#740): a locale digit such as an Arabic-Indic three is no digit. In en_US.UTF-8 with globasciiranges off (the
+# default of older bashes), [0-9] matches it, 10# then fails, and a failed read exited 1, not 3. [!0123456789] names the digits.
+if locale -a 2>/dev/null | grep -qix "en_US.utf-\?8"; then
+  BASHX="+O globasciiranges" LC_ALL=en_US.UTF-8 DREAMTEAM_PR_READ_RETRY_S="٣" COMMENTS_FAIL_AT=1 runq
+  [ "$rc" = 0 ] && merged && grep -q "read again in 3 s" <<<"$out" && ok "a pause of a locale digit (٣, en_US.UTF-8, globasciiranges off) is the 3 s default" || bad "retry locale digit [$rc $out]"
+else echo "SKIP: no en_US.UTF-8 locale here: the locale-digit pause row did not run"; fi
 # r2 #5: a gate that deletes the stamp (as a comment deleted during a long CI gate would): the second read must see it
 printf '#!/bin/sh\n: > "$T/comments"\nexit 0\n' > "$t/gate-del"; chmod +x "$t/gate-del"
 printf '%s\n' "$SS" > "$t/comments"; nopages
