@@ -63,6 +63,22 @@ From the first ticket submitted until the last merge, nothing else merges to tha
 the lead when the freeze starts and names the PRs that are waiting. Other lanes' PRs wait for the owner's word. A merge
 that lands anyway is handled as in Run.
 
+`pr-merge.sh` holds the freeze (exit 23), a stamped PR included. The train owner sets the marker before the first ticket
+and clears it after the last merge:
+
+    scripts/train-freeze.sh set owner/repo train-N <train head sha40> <PR>=<PR head sha40> [...]
+    scripts/train-freeze.sh clear owner/repo train-N
+
+A train rebuilt with other PRs or heads is cleared and set again. `scripts/train-freeze.sh show owner/repo` says what is
+set, by which session and how long ago. A marker does not expire: one left by a crashed train is cleared by hand, by the
+lead. Only the train owner sets and clears it, by convention; nothing enforces that. A merge made outside `pr-merge.sh`
+does not see the marker.
+
+The marker directory is made once, by hand, on the fleet's shared disk. On a host where it is **absent**, nothing is
+frozen: `pr-merge.sh` prints one line that says so and merges. A directory that is there but **cannot be read**, or a
+marker that cannot be read whole, refuses every merge into that branch (exit 3). A marker in the first format, without
+its `set` line, is one of those: it refuses every merge, the train's own too, until `clear`.
+
 ## 6. Bisect
 
 A red range: read its `GATE:` line first. A suite that is red at base too (`at_base`) is not the train's: the lead

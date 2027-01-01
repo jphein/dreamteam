@@ -79,11 +79,13 @@
 #   4  not merged — no Sen stamp at the head (at the first read, or at the second one just before the merge)
 #   5  MERGED, but --delete-branch kept the branch: a PR stacked on it could not be retargeted (or the list not read)
 #   22 not merged — the PR's base is not the repo's default branch and --allow-base does not name it (below)
+#   23 not merged — the default branch is frozen for a merge train and this PR, at this head, is not in it (below)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DREAMTEAM_GH:-gh}"
 GATE="${DREAMTEAM_PR_GATE:-$HERE/pr-gate.sh}"
 LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
+FZDIR="${DREAMTEAM_TRAIN_FREEZE_DIR:-/srv/fleet/scratch/dreamteam/train-freeze}"; FZABSENT=0
 usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> --gate-rc 0 --suite <cmd> [--ran-on HOST]] [--method squash|merge] [--allow-base REF] <owner/repo> <pr>" >&2; exit 2; }
 DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""; ALLOW_BASE=""
 while [ $# -gt 0 ]; do
@@ -157,6 +159,38 @@ if [ "$base" != "$default" ] && [ "$base" != "$ALLOW_BASE" ]; then
   echo "NOT MERGED: $repo#$pr targets '$base', not the default branch '$default'; a stacked PR squashed into a side branch is not on $default. If '$base' is meant: --allow-base $base" >&2
   exit 22
 fi
+
+# TRAIN FREEZE (Flow 7d8ce926: a frozen main moved twice in one evening, 2026-12-29, each time on a valid stamp). While a
+# train's marker is set (scripts/train-freeze.sh, docs/TRAIN-GATE.md part 5), only the PRs it lists, each at the head it
+# lists, merge into the default branch; every other PR is refused (exit 23), stamped or not. Read here and again just
+# before the merge call. A marker directory that is not there means no freeze (Sen 2026-12-29: a missing mount must not
+# stop every merge), and one line on stderr says so. A directory that is there but cannot be listed within 10 s, and a
+# marker that cannot be read whole, refuse (exit 3). Limits: a host without the directory does not see a freeze set on
+# another; a marker set between the last read and the merge call is not seen.
+FZ_RE=$'^train ([A-Za-z0-9][A-Za-z0-9._-]{0,39})\ntip [0-9a-f]{40}\nset [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z [A-Za-z0-9][A-Za-z0-9._@-]{0,63}(\npr [1-9][0-9]* [0-9a-f]{40})+$'
+freeze_check() {
+  [ "$base" = "$default" ] || return 0
+  local k names body train prs mine
+  k=${repo,,}; k=${k/\//__}
+  if ! names=$(LC_ALL=C timeout 10 ls -a -- "$FZDIR/" 2>&1); then
+    if [[ "$names" == *": No such file or directory" ]]; then
+      [ "$FZABSENT" = 1 ] || echo "train freeze: no marker directory on this host ($FZDIR); $repo is taken as not frozen" >&2
+      FZABSENT=1; return 0
+    fi
+    echo "NOT MERGED: cannot tell whether $repo's $default is frozen for a train: $FZDIR cannot be listed on this host (${names:-no answer in 10 s})" >&2; exit 3
+  fi
+  grep -qxF -- "$k" <<< "$names" || return 0
+  body=""; [ -f "$FZDIR/$k" ] && body=$(timeout 10 cat -- "$FZDIR/$k" 2>/dev/null)
+  [[ "$body" =~ $FZ_RE ]] || { echo "NOT MERGED: $repo has a train marker that cannot be read whole: $FZDIR/$k (fails closed)" >&2; exit 3; }
+  train=${BASH_REMATCH[1]}
+  prs=$(sed -n 's/^pr \([0-9]*\) .*/#\1/p' <<< "$body" | paste -sd ' '); mine=$(sed -n "s/^pr $pr //p" <<< "$body")
+  [ "$mine" != "$headsha" ] || return 0
+  if [ -n "$mine" ]; then echo "NOT MERGED: $repo's $default is frozen for train $train, which gated $repo#$pr at ${mine:0:8}; its head is ${headsha:0:8}." >&2
+  else echo "NOT MERGED: $repo's $default is frozen for train $train ($prs); $repo#$pr is not in it." >&2; fi
+  echo "  A stamp does not lift this. Wait for the train's owner to clear it (scripts/train-freeze.sh show $repo)." >&2
+  exit 23
+}
+freeze_check
 
 # SEN-STAMP GATE (Sen 2026-12-15 16:00, after claude-config#275 (vault code) and dreamteam#450 (a systemd drop-in) were
 # merged on a lane's own gate; friction row 0caf645; Flow 696adf23, Sen 2026-12-23 12:4x: EVERY merge, not only a
@@ -427,6 +461,7 @@ fi
 # gate is seen. Same filter, failing closed the same way. Still not atomic with the merge (header).
 stamp_at_head || { echo "NOT MERGED: cannot read the comments of $repo#$pr again before the merge (the stamp gate fails closed)" >&2; exit 3; }
 [ "$stamped" = 1 ] || { echo "NOT MERGED: the Sen stamp at ${headsha:0:8} is gone from $repo#$pr (read again before the merge)" >&2; exit 4; }
+freeze_check
 
 if [ "$DRY" -eq 1 ]; then
   # r1 #2: the head, read last; a dry run has no sha= guard, so a head that moved is refused here (exit 3)
