@@ -121,6 +121,7 @@ LGS="${DREAMTEAM_LOCAL_GATE_STATUS:-$HERE/local-gate-status.sh}"
 usage() { echo "usage: pr-merge.sh [--dry-run] [--delete-branch] [--merged-by FILE] [--gated-sha <sha> --gate-rc 0 --suite <cmd> [--ran-on HOST]] [--method squash|merge] [--allow-base REF] <owner/repo> <pr>" >&2; exit 2; }
 DRY=0; DELETE=0; GATED_SHA=""; METHOD=squash; GATE_RC=""; SUITE=""; RAN_ON=""; HAS_RC=0; HAS_SUITE=0; HAS_RAN=0; MERGED_BY=""; ALLOW_BASE=""
 JSON=0; R=""; GSTATE=""; grc=""; DELETED=""; newsha=""; SIG=""; INFLIGHT=""; MERGED=false
+lerr_f=""; merr_f=""   # the temp files; never a value from the environment, which the --json emitter would remove
 skip=0; for a in "$@"; do   # find --json before the parse, so a usage error is reported in JSON too
   if [ "$skip" = 1 ]; then skip=0; continue; fi
   case "$a" in --) break ;; --gated-sha|--method|--gate-rc|--suite|--ran-on|--merged-by|--allow-base) skip=1 ;; --json) JSON=1 ;; -*) ;; *) break ;; esac
@@ -159,6 +160,7 @@ merge_obj() {   # the object for exit status $1, on stdout
 merge_json() {   # the EXIT trap under --json: one object on the saved stdout (fd 3)
   local rc=$1 obj
   [ -z "${lerr_f:-}" ] || rm -f -- "$lerr_f"   # the file list's temp file: without --json its own EXIT trap removes it
+  [ -z "${merr_f:-}" ] || rm -f -- "$merr_f"   # the merge answer's temp file, left by a signal during the merge call
   # TERM/HUP/INT while the object is built are only recorded, the first one wins (xreview r3, r4): an exit here would
   # print nothing. Then the publication boundary: all three are IGNORED from before the last look at the record until
   # the exit (children inherit that, so a signal to the whole group cannot kill the rebuild's jq either). A signal
