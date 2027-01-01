@@ -11,6 +11,7 @@ trap '[ -n "$HOLD" ] && kill "$HOLD" 2>/dev/null; chmod -R u+rwx "$TMP" 2>/dev/n
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
+HOME0=$HOME UV0=$(command -v uv)   # the real uv, for 8.14 and 8.15 only
 export HOME="$TMP/home"
 mkdir -p "$TMP/bin" "$HOME"
 cat > "$TMP/bin/uv" <<EOF
@@ -149,6 +150,33 @@ fresh; mkdir -p "$T/orphan/pkg"; echo x > "$T/orphan/pkg/mod.py"; chmod 555 "$T/
 rm -rf "$T"
 fresh; entry .odd; run --commit
 { [ $rc = 0 ] && [ ! -e "$A/.odd" ] && has "3 of 7 entries removed"; } && ok "8.12 only the trash is no entry: another dot-directory is judged like the rest" || bad "8.12 ($rc: $out)"
+# `uv cache prune` deletes what the index does not name in archive-v0, the trash too (probed, uv 0.13.9). That is safe because it
+# waits for the cache lock, and the lock is held for everything done in the trash. Both halves are pinned here.
+mkdir -p "$TMP/peek"
+for c in rm python3; do
+  printf '#!/usr/bin/env bash\nflock -n -s "%s/.lock" true && l=free || l=held\necho "%s $l ${*: -1}" >> "%s/peeks"\nexec %q "$@"\n' "$C" "$c" "$TMP" "$(command -v "$c")" > "$TMP/peek/$c"
+done
+cat > "$TMP/peek/uv" <<EOF
+#!/usr/bin/env bash
+flock -n -s "$C/.lock" true && l=free || l=held
+[ -e "$T" ] && t=trash || t=none
+echo "uv \$l \$t" >> "$TMP/peeks"
+EOF
+chmod +x "$TMP/peek/"*
+fresh; mkdir -p "$T/left"; /usr/bin/rm -f "$TMP/peeks"; PATH="$TMP/peek:$PATH" run --commit
+want="rm held $T|python3 held $T/orphan|rm held $T/orphan|python3 held $T/orphan2|rm held $T/orphan2|uv free none|"
+got=$(tr '\n' '|' < "$TMP/peeks")
+{ [ $rc = 0 ] && [ "$got" = "$want" ]; } && ok "8.13 the cache lock is held for every move into the trash and every delete there, and free with the trash gone when uv's prune starts" || bad "8.13 ($rc: $got)"
+ruv() { HOME="$HOME0" UV_CACHE_DIR="$C" UV_NO_CONFIG=1 timeout -k 5 "$1" "$UV0" "${@:2}" > /dev/null 2>&1; }
+if [ -n "$UV0" ] && ruv 20 --version; then
+  fresh; mkdir -p "$T/half"; echo x > "$T/half/mod.py"
+  ( flock -x 9; exec sleep 30 ) 9< "$C/.lock" & HOLD=$!; sleep 0.3
+  ruv 4 cache prune; r1=$?; [ -f "$T/half/mod.py" ] && k=kept || k=gone
+  kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; HOLD=""
+  { [ $r1 = 124 ] && [ $k = kept ]; } && ok "8.14 the real uv cache prune waits while the lock is held, the trash is untouched" || bad "8.14 (rc $r1, trash $k)"
+  ruv 60 cache prune; r2=$?
+  { [ $r2 = 0 ] && [ ! -e "$T" ]; } && ok "8.15 control: with the lock free it runs and clears the trash" || bad "8.15 (rc $r2: $(ls -A "$A" | tr '\n' ' '))"
+else echo "SKIP: 8.14-8.15 need a real uv"; fi
 
 # 9. an entry leaves in one rename or not at all (Flow 2e790020). `mv` copies and then deletes when a rename is refused, which a
 #    mount does. archive-v0 on a disk of its own, or a bind mount, is reclaimed like any other: the trash is inside it (Flow 28f696f6).
