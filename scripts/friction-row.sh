@@ -14,7 +14,7 @@
 #   friction-row.sh --closed <row> '<reason>'                          close one row: "; closed: <reason> <today>"
 #   friction-row.sh --reopen <row> '<reason>'                          reopen a closed row: "; reopened: <reason> <today>"
 #   friction-row.sh --count [--since YYYY-MM-DD]                       print shipped= since= marked= rows= dated= closed=
-#   friction-row.sh --count --by-lane [--out <file>]                   open rows per lane as JSON (the plan's burn-down)
+#   friction-row.sh --count --by-lane [--out <file>]                   rows per lane as JSON: open, and by bucket (the plan)
 #   friction-row.sh --migrate-lane --lanes <file>                      give every row its Lane cell (once; then stragglers)
 #
 # Why this exists (lead's order 2026-12-01, Flow row "Friction rows need a mechanism"): docs/TOOLING-FRICTION.md lives
@@ -124,7 +124,12 @@
 #   log of this repository are public. (Until 2026-12-24 the commit name fell back to them and any name was reduced to
 #   plain characters; that is gone on purpose.) The same incident is still the same date, tool and what happened:
 #   the lane is not part of it.
-# --count --by-lane prints {"lanes": {lane: n}, "unparsed": u, "at": <ISO time>, "main": <blob sha>}, reading rows
+# --count --by-lane prints {"lanes": {lane: n}, "unparsed": u, "at": <ISO time>, "main": <blob sha>, "taken_at": <at>,
+#   "by_lane": {lane: {rows, shipped, closed, dated, unmarked}}, "fleet": {the same five, summed}} (Flow 127a0b36). Each
+#   row is in ONE bucket, by the marks --shipped, --closed and --dated write in its Fix cell, first match in that order,
+#   else unmarked; a mark quoted in What happened is not one. unmarked is not n: "fixed in PR 12" as free text has no
+#   mark, yet is not open. Both take the lane by the one rule below. The plan's /finish reader takes taken_at, by_lane
+#   and fleet; its burn-down reader takes lanes. Rows are read
 #   with the one parser: u = dated rows inside the ledger the parser refuses (in no lane; repair them); a structural
 #   problem counts nothing (3, the last --out file kept). n = that lane's OPEN rows, a row
 #   being open when its Fix cell names none of closed, shipped, fixed, merged, done (whole word, any case: the plan's
@@ -326,11 +331,26 @@ function due_owner(fix,   rest, o, i, w) { o = ""; rest = fix                 # 
     if (rest ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(;|$)/) {
       w = substr(rest, 12); sub(/[ ;].*/, "", w); if (lname(w) != "") o = lname(w) } }
   return o }
-# a "reopened:" mark sets aside all before it (and its own reason): only what follows can close the row again
-function is_open(fix,   p, n, i, from, rest) { n = split(fix, p, "; "); from = 1
+# the ONE bucket of a row, by the marks this script writes in its Fix cell (MARK, CLOSED and DUE below, without the {n}
+# intervals), first match: shipped, closed, dated, else unmarked. Free text ("fixed in PR 12") is no mark
+function has_fixed(fix,   rest, i, w) { rest = fix
+  while ((i = index(rest, "fixed: ")) > 0) { rest = substr(rest, i + 7); w = rest
+    sub(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@/, "", w)
+    if (w ~ /^[0-9a-f]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) { i = index(w, " ") - 1; if (i >= 7 && i <= 40) return 1 } }
+  return 0 }
+function bucket(fix) { fix = live(fix)
+  if (has_fixed(fix)) return "shipped"
+  if (fix ~ /; closed: [^;|]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9](; |$)/) return "closed"
+  if (fix ~ /; due: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(; |$)/) return "dated"
+  return "unmarked" }
+# a "reopened:" mark sets aside all before it (and its own reason): only what follows can close, date or ship the row
+# again; is_open and bucket both read the row through this, so a reopened row is never open and shipped at once
+function live(fix,   p, n, i, from, rest) { n = split(fix, p, "; "); from = 1
   for (i = 2; i <= n; i++) if (p[i] ~ /^reopened: .+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) from = i + 1
-  rest = ""; for (i = from; i <= n; i++) rest = rest " " p[i]
-  return tolower(rest) !~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/ }
+  if (from == 1) return fix
+  rest = "open"; for (i = from; i <= n; i++) rest = rest "; " p[i]
+  return rest }
+function is_open(fix) { return tolower(live(fix)) !~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/ }
 function ledger_hdr(t) { return t ~ /^\| *Date *\| *Tool *\| *What happened *\|( *Lane *\|)? *Fix *\|$/ }
 function ledger_sep(t) { return t ~ /^\|( *:?-+:? *\|)+$/ }
 # lenient shapes, used ONLY to refuse (xreview r4 on PR 544): leading blanks gone, tabs as blanks, any case; the
@@ -682,13 +702,14 @@ if [ "$MODE" = count ] && [ "$BYLANE" = 1 ]; then
     { t = rtrim($0); k = lp(t)
       if (k == "bad" && dated(t)) { un++; next }
       if (k != "row") next
-      n = ucells(t); fix = ucell(t, n); if (!is_open(fix)) next
+      n = ucells(t); fix = ucell(t, n)
       L = due_owner(fix)
       if (L == "" && n == 5) L = lname(ucell(t, 4))
       if (L == "") L = "fleet"
-      cnt[L]++ }
+      all[L]++; bk[L, bucket(fix)]++; if (is_open(fix)) cnt[L]++ }
     END { lp_end(); if (LP_NS) { print LP_S1 > "/dev/stderr"; exit 3 }
-          for (k in cnt) print k "\t" cnt[k]; print (un + 0) > UNF }' UNF="$W/unparsed" "$W/cur" 2> "$W/blerr" | sort > "$W/lanes"
+          for (k in all) print k "\t" (cnt[k] + 0) "\t" all[k] "\t" (bk[k, "shipped"] + 0) "\t" (bk[k, "closed"] + 0) "\t" (bk[k, "dated"] + 0) "\t" (bk[k, "unmarked"] + 0)
+          print (un + 0) > UNF }' UNF="$W/unparsed" "$W/cur" 2> "$W/blerr" | sort > "$W/lanes"
   ps=("${PIPESTATUS[@]}")   # every stage, read at once: a failed sort must not leave a partial count (xreview r4)
   [ "${ps[0]}" -ne 3 ] || die 3 "$FPATH on $BRANCH does not parse as one ledger ($(head -c 300 "$W/blerr")): nothing counted"
   [ "${ps[0]}" -eq 0 ] && [ "${ps[1]}" -eq 0 ] || die 3 "counting by lane failed (awk ${ps[0]}, sort ${ps[1]}): nothing counted, the last file left as it was"
@@ -697,7 +718,11 @@ if [ "$MODE" = count ] && [ "$BYLANE" = 1 ]; then
   at=$(date -Iseconds) && [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$ ]] \
     && [ "$(date -d "$at" -Iseconds 2>/dev/null)" = "$at" ] || die 3 "no valid time to stamp the count with: nothing counted, the last file left as it was"
   jq -Rn --arg at "$at" --arg main "$sha" --argjson un "$(cat "$W/unparsed")" \
-    '{lanes: ([inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}), unparsed: $un, at: $at, main: $main}' < "$W/lanes" > "$W/json" \
+    '["rows", "shipped", "closed", "dated", "unmarked"] as $b
+     | [inputs | split("\t") | {lane: .[0], open: (.[1] | tonumber), n: (.[2:] | map(tonumber))}] as $l
+     | {lanes: ([$l[] | select(.open > 0) | {(.lane): .open}] | add // {}), unparsed: $un, at: $at, main: $main, taken_at: $at,
+        by_lane: ([$l[] | . as $x | {(.lane): ([range(5) | {($b[.]): $x.n[.]}] | add)}] | add // {}),
+        fleet: ([range(5) | . as $i | {($b[$i]): ([$l[].n[$i]] | add // 0)}] | add)}' < "$W/lanes" > "$W/json" \
     || die 3 "the by-lane JSON failed"
   if [ -z "$OUT" ]; then cat "$W/json"; exit 0; fi
   [ ! -d "$OUT" ] || die 22 "--out $OUT is a directory (or a link to one): name the file itself"
