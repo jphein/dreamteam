@@ -14,4 +14,4 @@ one is a finding.
 - No caller makes a paid call, so no tag reaches the gateway's log yet and the weekly check keeps saying so.
 - A digest's numbers and plain claims are not checked: only the file names and the quoted text in it.
 - The stubs stand in for the model and the gateway; no live call was made.
-- 43 mutants, every one applies. Not run yet: they wait for their turn.
+- The 43 mutants run by hand, in a ticket on a gate host: the count of that run is on the PR, not here.
