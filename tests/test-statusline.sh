@@ -123,6 +123,48 @@ esac
 OUT=$(echo "$BASE" | run); RC=$?
 [ "$RC" -eq 0 ] && ok "exits 0 with scope active" || bad "exit $RC with scope active"
 
+# 8. Right after /compact the payload reads ctx 0% until the first request (friction 30f23f2, ORD-W3-1040): when the
+# transcript's LAST compact_boundary has no real assistant turn after it, the ctx segment says so, with postTokens.
+# A real turn is an assistant line whose model is not "<synthetic>" (a 429 is written as a synthetic assistant line).
+ZERO='"context_window":{"used_percentage":0,"total_input_tokens":0,"context_window_size":1000000}'
+TWO='"context_window":{"used_percentage":2,"total_input_tokens":20000,"context_window_size":1000000}'
+BND='{"type":"system","subtype":"compact_boundary","content":"Conversation compacted","compactMetadata":{"trigger":"manual","preTokens":272554,"postTokens":17677}}'
+BND0='{"type":"system","subtype":"compact_boundary","content":"Conversation compacted","compactMetadata":{"trigger":"manual"}}'
+SUM='{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued ..."}}'
+ATT='{"type":"attachment","attachment":{"type":"hook_success"}}'
+TURN='{"type":"assistant","message":{"model":"claude-opus-5-5","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":2}}}'
+SYN='{"type":"assistant","isApiErrorMessage":true,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: 429"}]}}'
+USR='{"type":"user","message":{"role":"user","content":"x"}}'
+slrun() { # slrun <ctx json> <transcript lines…>: the statusline over a transcript made of those lines
+  local c=$1; shift; printf '%s\n' "$@" > "$TMP/tc.jsonl"
+  echo "{\"model\":{\"display_name\":\"Opus\"},\"effort\":\"high\",$c,\"transcript_path\":\"$TMP/tc.jsonl\"}" | run; }
+OUT=$(slrun "$ZERO" "$USR" "$TURN" "$BND" "$SUM" "$ATT" "$ATT")
+case "$OUT" in *"ctx compacted, awaiting turn (18k)"*) ok "boundary, no turn after it: compacted, awaiting turn (18k)";; *) bad "boundary, no turn after it ($OUT)";; esac
+case "$OUT" in *"ctx 0%"*|*"0k/"*) bad "boundary, no turn after it: still shows 0 ($OUT)";; *) ok "boundary, no turn after it: no 0% / 0k reading";; esac
+OUT=$(slrun "$ZERO" "$USR" "$TURN" "$BND0" "$SUM")
+case "$OUT" in *"ctx compacted, awaiting turn ·"*|*"ctx compacted, awaiting turn") ok "boundary without postTokens: compacted, awaiting turn, no figure";; *) bad "boundary without postTokens ($OUT)";; esac
+OUT=$(slrun "$TWO" "$USR" "$TURN" "$BND" "$SUM" "$ATT" "$TURN")
+case "$OUT" in *"ctx 2% (20k/1M)"*) ok "boundary followed by a turn: the payload's ctx again";; *) bad "boundary followed by a turn ($OUT)";; esac
+case "$OUT" in *compacted*) bad "boundary followed by a turn: still says compacted ($OUT)";; *) ok "boundary followed by a turn: no compacted note";; esac
+OUT=$(slrun "$ZERO" "$USR" "$TURN" "$BND" "$SUM" "$SYN")
+case "$OUT" in *"ctx compacted, awaiting turn (18k)"*) ok "boundary then only a synthetic (429) line: still awaiting turn";; *) bad "boundary then a synthetic line ($OUT)";; esac
+OUT=$(slrun "$TWO" "$USR" "$TURN" "$USR" "$TURN")
+case "$OUT" in *"ctx 2% (20k/1M)"*) ok "no boundary at all: the payload's ctx";; *) bad "no boundary at all ($OUT)";; esac
+case "$OUT" in *compacted*) bad "no boundary at all: says compacted ($OUT)";; *) ok "no boundary at all: no compacted note";; esac
+OUT=$(slrun "$TWO" "$BND" "$SUM" "$TURN" "$USR" "$TURN")
+case "$OUT" in *compacted*) bad "an older boundary with turns after it: says compacted ($OUT)";; *"ctx 2%"*) ok "an older boundary with turns after it: the payload's ctx";; *) bad "older boundary ($OUT)";; esac
+OUT=$(slrun "$ZERO" "$BND" "$SUM" "$TURN" "$USR" "$TURN" "$BND" "$SUM")
+case "$OUT" in *"ctx compacted, awaiting turn (18k)"*) ok "two boundaries, the last with no turn after it: awaiting turn";; *) bad "two boundaries, last untouched ($OUT)";; esac
+# the boundary's text inside a message (a tool result that printed a transcript) is not a boundary
+ESC='{"type":"user","message":{"role":"user","content":"{\"type\":\"system\",\"subtype\":\"compact_boundary\"}"}}'
+OUT=$(slrun "$TWO" "$USR" "$TURN" "$ESC")
+case "$OUT" in *compacted*) bad "boundary text inside a message: taken as a boundary ($OUT)";; *"ctx 2%"*) ok "boundary text inside a message: not a boundary";; *) bad "escaped boundary ($OUT)";; esac
+# a half-written last line (the harness appends as it goes) does not hide the boundary before it
+OUT=$(slrun "$ZERO" "$TURN" "$BND" "$SUM" '{"type":"attachment","attach')
+case "$OUT" in *"ctx compacted, awaiting turn (18k)"*) ok "a half-written last line: the boundary is still seen";; *) bad "half-written last line ($OUT)";; esac
+OUT=$(echo "{\"model\":{\"display_name\":\"Opus\"},\"effort\":\"high\",$TWO,\"transcript_path\":\"$TMP/no-such.jsonl\"}" | run); RC=$?
+case "$OUT" in *"ctx 2% (20k/1M)"*) [ "$RC" = 0 ] && ok "missing transcript: the payload's ctx, exit 0" || bad "missing transcript: exit $RC";; *) bad "missing transcript ($OUT)";; esac
+
 echo "────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
 [ "$FAIL" -eq 0 ]
