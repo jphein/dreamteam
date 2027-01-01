@@ -143,6 +143,10 @@ chmod -R u+rwx "$T" 2>/dev/null
 fresh; mkdir -p "$T/orphan"; ( flock -s 9; sleep 30 ) 9< "$C/.lock" & HOLD=$!; sleep 0.3; run --commit
 { [ $rc = 0 ] && has "uv is running" && [ -d "$T/orphan" ]; } && ok "8.10 under a held cache lock the trash is left too" || bad "8.10 ($rc: $out)"
 kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; HOLD=""
+fresh; mkdir -p "$T/orphan/pkg"; echo x > "$T/orphan/pkg/mod.py"; chmod 555 "$T/orphan/pkg"; run --commit; chmod 755 "$T/orphan/pkg"
+{ [ $rc = 1 ] && whole orphan && [ ! -e "$A/orphan2" ] && has "1 left by a stopped run not cleared" && has "1 not moved out of archive-v0 in one step (the first: orphan;" \
+  && has "a leftover of the same name in $T"; } && ok "8.11 a leftover that cannot be cleared keeps its namesake whole, and the hint names it" || bad "8.11 ($rc: $out)"
+rm -rf "$T"
 
 # 9. an entry leaves in one rename or not at all (Flow 2e790020). `mv` copies and then deletes when a rename is refused, which a
 #    mount does: archive-v0 on a disk of its own, or a bind mount, whose device number is the cache's own (so stat cannot tell).
