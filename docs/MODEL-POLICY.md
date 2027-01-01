@@ -108,6 +108,11 @@ lane goes on the first host in this order that has room:
 without a dated reason of the last 7 days (`--host-reason "YYYY-MM-DD: why"`), so a boot relaunch never does. The order itself is not
 enforced: the scripts know the host they run on, not whether an earlier one has room.
 
+**On familiar a lane starts in the idle I/O class at nice 15** (`lane_prio` in `scripts/lib/lane-launch-lib.sh`, friction
+2026-12-31 07:06), and so does everything it starts. A lane that was already running keeps what it has until its next
+launch. Pane teammates are started by tmux and get neither. The class does something only where the disk's I/O scheduler
+reads it (mq-deadline or bfq, not `none`).
+
 ## Fleet default
 
 The fleet default is **an Opus model**: the `.model` in `~/.claude/settings.json` on every fleet host (familiar,

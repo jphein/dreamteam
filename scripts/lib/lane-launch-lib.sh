@@ -1,7 +1,8 @@
 # lane-launch-lib.sh — how a lane is started and briefed: ONE implementation, sourced by scripts/lane-launch.sh (the
 # lead starts a lane) and scripts/lane-relaunch.sh (a boot brings the registered ones back). Sourced, never run.
 #
-# The caller sets: ROOT, ENVF (the env file a lane's shell sources: a plain absolute path, checked by the caller),
+# The caller sets: ROOT, HOST (this host's name, lower case: lane_prio reads it; unset is any host but familiar),
+# ENVF (the env file a lane's shell sources: a plain absolute path, checked by the caller),
 # PROJECTS (Claude Code's projects dir), PANE_PLAIN, READY_S, PAUSE_S, STEP_S, and BRIEF before calling brief().
 #
 # What this is NOT: an authorization boundary. Every process of this user can run `claude --resume <any session id>`
@@ -63,6 +64,20 @@ lane_host_ok() {
   [ "$(date -d "$d" +%F 2>/dev/null)" = "$d" ] && [[ ! "$d" > "$(date +%F)" ]] && [[ ! "$d" < "$(date -d "$(date +%F) -7 days" +%F)" ]]
 }
 LANE_HOST_RULE='ubox0 carries no lane (docs/MODEL-POLICY.md "Lane hosts") without --host-reason "YYYY-MM-DD: why" (a date of the last 7 days, and a word or more)'
+
+# lane_prio <host> <lane>: what a lane's Claude is started under on this host: "ionice -c3 nice -n 15 " on familiar (its
+# full name too), nothing anywhere else. Friction 2026-12-31 07:06: a lane there ran at I/O class none, and its reads (1 GB a
+# minute) stalled the NVMe until the lead set the class by hand. The fleet's rule for heavy work on familiar, given at the
+# start: every process the lane starts inherits both, and a user cannot take a nice value back. Limits: the class is
+# honoured only by an I/O scheduler that reads it (mq-deadline, bfq; `none` and io.cost do not, cat
+# /sys/block/<dev>/queue/scheduler); a server the lane asks keeps its own class; a pane teammate is started by tmux, not by
+# the lane, and gets neither. Without ionice or nice on PATH: nothing and one stderr note, since a lane that
+# does not start is worse.
+lane_prio() {
+  [ "${1%%.*}" = familiar ] || return 0
+  if command -v ionice >/dev/null 2>&1 && command -v nice >/dev/null 2>&1; then printf 'ionice -c3 nice -n 15 '; return 0; fi
+  echo "lane-launch-lib: lane $2: no ionice or nice on PATH: it starts without the idle I/O class" >&2
+}
 
 # resumable <cwd> <sid>: may this session id be resumed in this directory?
 #   0 yes: its transcript is a plain file under the project dir Claude Code derives from <cwd> (every character
@@ -302,6 +317,7 @@ launch() {
     echo "lane-launch-lib: raven where $1 failed (exit $wrc: $(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)): AGENT_MAIL_FROM=$1 kept" >&2
   fi
   lane_diff_panel_closed 9>&- || :   # the diff panel never opens by itself in this lane (a842ef11); never the result
+  mf+=$(lane_prio "${HOST:-}" "$1")   # familiar: the idle I/O class and nice 15, right before the word claude
   local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions --model \"${4:-$LANE_DEFAULT_MODEL}\"${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
