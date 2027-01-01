@@ -1,0 +1,10 @@
+[Unit]
+Description=dreamteam: CHECK audit-push-url (an audit clone under ~/Projects or ~/srv that can push to a public repository)
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Projects/dreamteam
+ExecStart=/usr/bin/bash %h/Projects/dreamteam/scripts/audit-push-url-check.sh
+# git config reads over the top-level repositories and one GitHub read per pushable audit remote
+IOSchedulingClass=idle
+Nice=15
+TimeoutStartSec=15min
