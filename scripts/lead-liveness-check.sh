@@ -23,26 +23,25 @@
 #
 # On a stall (both stale, inside the window) the line is fail, naming both ages. A stall is recorded BEFORE anything
 # is sent (LEAD_OUTPUT_STATE/lead-output.stall, "since=<epoch>"); what was DELIVERED is recorded apart, channel by
-# channel, as each one goes (lead-output.told), and the Enter has its own guard (lead-output.enter, written before
-# it is tried). A tick in the same stall sends each channel not yet delivered, never one that was, and never a second
-# Enter (r1 #2, #6). An output newer than the recorded `since` ends that stall even if no tick saw it fresh: a later
+# channel, as each one goes (lead-output.told). A tick in the same stall sends each channel not yet delivered, never one
+# that was (r1 #2, #6). An output newer than the recorded `since` ends that stall even if no tick saw it fresh: a later
 # stall is a new one, told again (r1 #3). Delivered means: speech answered 2xx, Slack answered "ok": true, the card
 # was filed. The channels, for each stall:
 #   - gnome-speaks (curl -K its curl.conf; never "interrupt"),
 #   - one Slack DM to JP from the familiar bot. His Slack user id is the lead's Slack id from the host overlay
 #     (`.leadOutput.slackUser` in config.<host>.json beside config.json, merged by lib/config.sh; LEAD_OUTPUT_SLACK_USER
 #     overrides), never in this public repo. No id, or not one, is fail closed: no DM, never a default, said on the
-#     line and on stderr; the speech, the card and the Enter still run. SLACK_BOT_TOKEN is read from plan.realm.watch's
+#     line and on stderr; the speech and the card still run. SLACK_BOT_TOKEN is read from plan.realm.watch's
 #     rendered slack-mirror.env as a secret (ours, no link, no group/other bits) and handed to curl on STDIN as a
 #     header (`-K -`): never in argv, never printed,
 #   - one `ask add` card on JP's queue (the durable text channel; merged by its key),
-#   - ONE Enter typed into the lead's pane: the pane named in lead.session (lib/lead-record.sh), found on a tmux
-#     socket by lib/pane-resolve.sh; exactly one match or nothing is typed. It runs FIRST, and the speech, the DM
-#     and the card say what it did: "One Enter was sent to its pane" only when tmux took it, otherwise
-#     "No Enter was sent (<reason>)". The pane is read first (pane_plain.py --state): only an EMPTY input box with no dialog
-#     on screen gets the Enter; a dialog, a draft, a queued message or no box gets none (r2 #2).
-# Never a kill, never a restart, never a second Enter in the same stall. Channels per skills/dreamteam/SKILL.md
-# "REACHING JP".
+# Nothing is typed into the lead's pane (Flow b2c35c95; an earlier form sent one Enter to an empty box, where it does nothing).
+# The pane named in lead.session (lib/lead-record.sh), found on a tmux socket by lib/pane-resolve.sh (exactly one match, or none
+# is read), is READ with pane_plain.py, and the messages say what it shows: one of our own phrases, never the pane's text.
+# While a turn is running there (--busy), a silence under 180 min (LEAD_OUTPUT_BUSY_MAX_MIN) is warn and alerts nobody: the
+# heartbeat is written only when a turn ends (Flow 99143a75). Past it the alert goes, turn or not: an 18 h stall can look like one.
+# The card's id is kept (LEAD_OUTPUT_STATE/lead-output.card) and the card is withdrawn when the lead writes again (Flow e316a133).
+# Never a kill, never a restart, never a key. Channels per skills/dreamteam/SKILL.md "REACHING JP".
 #
 # CHECK lead-output <ok|fail|warn> · <detail> · every 10 min, owner Sen      (dreamteam docs/CHECKS.md)
 # (Not "lead-liveness": that name and its line file are lead-watchdog.sh's.)
@@ -76,6 +75,7 @@ STATE="${LEAD_OUTPUT_STATE:-$HOME/.local/state/dreamteam}"
 CHECKS="${CHECKS_DIR:-$HOME/.local/state/checks}"
 RECORD="${LEAD_OUTPUT_RECORD:-${LEAD_WATCHDOG_STATE:-$HOME/.local/state/dreamteam}/lead.session}"
 MAX_MIN="${LEAD_OUTPUT_MAX_MIN:-45}"
+BUSY_MAX="${LEAD_OUTPUT_BUSY_MAX_MIN:-180}"
 FROM_H="${LEAD_OUTPUT_FROM_H:-6}"
 TO_H="${LEAD_OUTPUT_TO_H:-22}"
 SKEW="${LEAD_OUTPUT_SKEW_S:-120}"
@@ -93,7 +93,7 @@ fi
 [[ "$JP_SLACK" =~ ^[UW][A-Z0-9]{6,20}$ ]] || JP_SLACK=""
 STALL="$STATE/lead-output.stall"
 TOLD="$STATE/lead-output.told"       # one delivered channel per line, for the stall in $STALL
-ENTER="$STATE/lead-output.enter"     # the one Enter of this stall: its result, or "trying" while it is tried
+CARD="$STATE/lead-output.card"       # the id of the card on JP's list; it outlives the stall until the card is withdrawn
 TURNS="$STATE/lead-output.turn"      # "<turn> <epoch>": the last turn seen and when it was written
 OUT="$CHECKS/lead-output.line"
 mkdir -p "$STATE" "$CHECKS" 2>/dev/null
@@ -102,7 +102,7 @@ line() {  # <status> <detail>: the one fixed-shape line (control characters in t
     local d=${2//[$'\n\r\t']/ }
     printf 'CHECK lead-output %s · %s · every 10 min, owner Sen\n' "$1" "$d" | tee "$OUT"
 }
-for v in "$MAX_MIN" "$FROM_H" "$TO_H" "$NOW" "$SKEW"; do
+for v in "$MAX_MIN" "$BUSY_MAX" "$FROM_H" "$TO_H" "$NOW" "$SKEW"; do
     [[ "$v" =~ ^[0-9]+$ ]] || { line fail "a setting is not a whole number: nothing judged"; exit 0; }
 done
 
@@ -154,7 +154,18 @@ LIMIT=$(( MAX_MIN * 60 ))
 if { [ -n "$AGE_HB" ] && [ "$AGE_HB" -lt "$LIMIT" ]; } || { [ -n "$AGE_LOG" ] && [ "$AGE_LOG" -lt "$LIMIT" ]; }; then
     cleared=""
     [ -e "$STALL" ] && rm -f -- "$STALL" && cleared="; the stall recorded earlier is over"
-    rm -f -- "$TOLD" "$ENTER"
+    rm -f -- "$TOLD"
+    if [ -f "$CARD" ]; then   # the card's premise is gone: off JP's list
+        id=$(head -c 40 -- "$CARD" 2>/dev/null | head -n 1)
+        if [[ "$id" =~ ^[0-9a-f]{6,16}$ ]]; then
+            timeout -k 5 20 ask withdraw "$id" --who lead-output --why "The lead takes turns again: $desc_hb, $desc_log." >/dev/null 2>&1; rc=$?
+            case "$rc" in
+                0)  rm -f -- "$CARD"; cleared+="; card $id withdrawn" ;;
+                22) rm -f -- "$CARD"; cleared+="; card $id left as it is (answered or closed)" ;;
+                *)  cleared+="; card $id not withdrawn yet (rc $rc), tried again next tick" ;;
+            esac
+        else rm -f -- "$CARD"; fi
+    fi
     line ok "$desc_hb, $desc_log (live under ${MAX_MIN} min)$cleared"
     exit 0
 fi
@@ -174,11 +185,51 @@ latest=0
 for a in "$AT_HB" "$AT_LOG"; do [ -n "$a" ] && [ "$a" -gt "$latest" ] && latest=$a; done
 if [ -e "$STALL" ]; then
     since=$(sed -n 's/^since=\([0-9]\{1,12\}\)$/\1/p' -- "$STALL" 2>/dev/null | head -n 1)
-    if [ -z "$since" ] || [ "$latest" -gt "$since" ]; then rm -f -- "$STALL" "$TOLD" "$ENTER"; fi
+    if [ -z "$since" ] || [ "$latest" -gt "$since" ]; then rm -f -- "$STALL" "$TOLD"; fi
+fi
+# How long the lead has been quiet: the age of the FRESHER output that could be read (0 when neither could).
+if [ -n "$AGE_HB" ] && [ -n "$AGE_LOG" ]; then quiet=$(( AGE_HB < AGE_LOG ? AGE_HB : AGE_LOG ))
+else quiet=${AGE_HB:-${AGE_LOG:-0}}; fi
+stale_min=$(( quiet / 60 ))
+
+# What the lead's pane shows, in one of our own phrases: "shows <…>", or "was not read (<why>)". The reader's answer counts only
+# when it is one of its own words: on an error it prints the whole pane and exits 0.
+read_pane() {
+    # shellcheck source=lib/lead-record.sh
+    . "$here/lib/lead-record.sh" 2>/dev/null || { echo "was not read (cannot read lib/lead-record.sh)"; return; }
+    lead_record_read "$RECORD" || { echo "was not read ($LR_ERR)"; return; }
+    # shellcheck source=lib/pane-resolve.sh
+    . "$here/lib/pane-resolve.sh" 2>/dev/null || { echo "was not read (cannot read lib/pane-resolve.sh)"; return; }
+    pr_sweep_panes
+    local entry sock rest addr hits=0 hsock="" haddr="" cap state busy pp="$here/lib/pane_plain.py"
+    for entry in "${PR_PANES[@]:-}"; do
+        [ -n "$entry" ] || continue
+        sock=${entry%%$'\t'*}; rest=${entry#*$'\t'}; addr=${rest%%$'\t'*}
+        [ "$addr" = "$LR_PANE" ] && { hits=$((hits + 1)); hsock=$sock; haddr=$addr; }
+    done
+    [ "$hits" = 1 ] || { echo "was not read ($hits panes named $LR_PANE)"; return; }
+    cap=$(tmux -S "$hsock" capture-pane -p -e -t "$haddr" 2>/dev/null) || { echo "was not read (tmux did not show $haddr)"; return; }
+    state=$(printf '%s\n' "$cap" | python3 -I "$pp" --state 2>/dev/null)
+    busy=$(printf '%s\n' "$cap" | python3 -I "$pp" --busy 2>/dev/null)
+    case "$state" in typed|queued|ghost|empty|none) ;; *) echo "was not read (the pane reader gave no answer)"; return ;; esac
+    case "$busy" in busy|idle|unknown|none) ;; *) echo "was not read (the pane reader gave no answer)"; return ;; esac
+    if printf '%s\n' "$cap" | tail -n 20 | grep -qiE 'enter to confirm|esc to cancel'; then echo "shows a dialog that waits for an answer"
+    elif [ "$busy" = busy ]; then echo "shows a running turn"
+    else case "$state" in
+        typed)  echo "shows typed words that were not sent" ;;
+        queued) echo "shows a queued message" ;;
+        none)   echo "shows no input box" ;;
+        *)      echo "shows an empty input box" ;;   # ghost: the box's own grey suggestion
+    esac; fi
+}
+pane=$(read_pane)
+if [ ! -e "$STALL" ] && [ "$pane" = "shows a running turn" ] && [ "$quiet" -gt 0 ] && [ "$quiet" -lt $(( BUSY_MAX * 60 )) ]; then
+    line warn "a turn is running in the lead's pane: $desc_hb, $desc_log; JP is told at ${BUSY_MAX} min without output"
+    exit 0
 fi
 if [ ! -e "$STALL" ]; then
     # Recorded FIRST: "a stall was seen", never "JP was told" (that is $TOLD, written as each channel goes).
-    rm -f -- "$TOLD" "$ENTER"
+    rm -f -- "$TOLD"
     printf 'since=%s\n' "$NOW" > "$STALL.tmp" && mv -f -- "$STALL.tmp" "$STALL" \
         || { line fail "no lead output: $desc_hb, $desc_log; cannot record the stall in $STATE, so nothing was sent"; exit 0; }
 fi
@@ -190,62 +241,17 @@ if told_has speech && told_has slack && told_has card; then
 fi
 before=""; [ -s "$TOLD" ] && before=$(paste -sd, -- "$TOLD" 2>/dev/null); before=${before//,/, }   # delivered on an earlier tick
 
-# How long the lead has been quiet: the age of the FRESHER output that could be read (0 when neither could).
-if [ -n "$AGE_HB" ] && [ -n "$AGE_LOG" ]; then quiet=$(( AGE_HB < AGE_LOG ? AGE_HB : AGE_LOG ))
-else quiet=${AGE_HB:-${AGE_LOG:-0}}; fi
-stale_min=$(( quiet / 60 ))
 title_min=$(( stale_min > 0 ? stale_min : MAX_MIN ))   # neither readable: at least the limit
 words="The fleet lead has written no output for at least ${MAX_MIN} minutes (${desc_hb}, ${desc_log})."
 [ "$stale_min" -gt 0 ] && words="The fleet lead has written no output for ${stale_min} minutes (${desc_hb}, ${desc_log})."
 sent=()
-
-# ONE Enter into the lead's pane FIRST: the three messages below say what it did, never what it was meant to do.
-enter_lead() {
-    # shellcheck source=lib/lead-record.sh
-    . "$here/lib/lead-record.sh" 2>/dev/null || { echo "no Enter (cannot read lib/lead-record.sh)"; return; }
-    lead_record_read "$RECORD" || { echo "no Enter ($LR_ERR)"; return; }
-    # shellcheck source=lib/pane-resolve.sh
-    . "$here/lib/pane-resolve.sh" 2>/dev/null || { echo "no Enter (cannot read lib/pane-resolve.sh)"; return; }
-    pr_sweep_panes
-    local entry sock rest addr hits=0 hsock="" haddr=""
-    for entry in "${PR_PANES[@]:-}"; do
-        [ -n "$entry" ] || continue
-        sock=${entry%%$'\t'*}; rest=${entry#*$'\t'}; addr=${rest%%$'\t'*}
-        [ "$addr" = "$LR_PANE" ] && { hits=$((hits + 1)); hsock=$sock; haddr=$addr; }
-    done
-    [ "$hits" = 1 ] || { echo "no Enter ($hits panes named $LR_PANE)"; return; }
-    # The Enter answers nothing it has not seen (r2 #2): an unattended Enter would pick a dialog's highlighted default or
-    # send JP's unsent draft, and a lead waiting on a question for JP is exactly the lead that has gone quiet. So the pane
-    # is read first, colour kept, and the Enter goes only to an EMPTY input box with no dialog on screen.
-    local cap kind pp="$here/lib/pane_plain.py"
-    [ -r "$pp" ] || { echo "no Enter (cannot read lib/pane_plain.py)"; return; }
-    cap=$(tmux -S "$hsock" capture-pane -p -e -t "$haddr" 2>/dev/null) || { echo "no Enter (could not read the pane $haddr)"; return; }
-    kind=$(printf '%s\n' "$cap" | python3 -I "$pp" --state 2>/dev/null) || kind=none
-    [ "$kind" = empty ] || { echo "no Enter (the pane shows state ${kind:-none}: a dialog, a draft or a running turn)"; return; }
-    if printf '%s\n' "$cap" | tail -n 20 | grep -qiE 'enter to confirm|esc to cancel'; then echo "no Enter (a dialog is on the pane's screen)"; return; fi
-    if tmux -S "$hsock" send-keys -t "$haddr" Enter >/dev/null 2>&1; then echo "one Enter to $haddr"; else echo "Enter to $haddr not sent"; fi
-}
-# ONE Enter per stall: its guard is written before it is tried, and a later tick reads the result from it.
-entered_now=""
-if [ -f "$ENTER" ]; then entered=$(cat -- "$ENTER" 2>/dev/null)
-else
-    printf 'trying\n' > "$ENTER" 2>/dev/null
-    entered=$(enter_lead); entered_now=$entered
-    printf '%s\n' "$entered" > "$ENTER" 2>/dev/null
-fi
-case "$entered" in
-    "one Enter to "*) enter_words="One Enter was sent to its pane." ;;
-    "no Enter ("*)    enter_words="No Enter was sent (${entered#no Enter (}." ;;
-    trying)           enter_words="An Enter may have been sent earlier in this stall; none is sent again." ;;
-    *)                enter_words="No Enter was sent (tmux did not take it)." ;;
-esac
 
 # 1. gnome-speaks (the token stays in its curl.conf). The body is built by jq, whatever the words hold (r1 #5), and
 #    it counts as delivered only on a 2xx answer (r1 #6).
 speak() {
     [ -r "$SPEAK_CONF" ] || { echo "speech not sent (no curl.conf)"; return; }
     local body code
-    body=$(jq -cn --arg t "lead-output: $words $enter_words" '{text: $t, source: "lead-output"}' 2>/dev/null) \
+    body=$(jq -cn --arg t "lead-output: $words Its pane $pane." '{text: $t, source: "lead-output"}' 2>/dev/null) \
         || { echo "speech not sent (no body)"; return; }
     code=$(printf '%s' "$body" | curl -s -o /dev/null -w '%{http_code}' --max-time 10 -K "$SPEAK_CONF" -X POST "$SPEAK_URL" \
         -H 'Content-Type: application/json' --data-binary @- 2>/dev/null)
@@ -274,7 +280,7 @@ slack_dm() {
     [[ "$tok" =~ ^xoxb-[A-Za-z0-9-]{20,250}$ ]] || { tok=""; echo "SLACK_BOT_TOKEN not well formed"; return; }
     case "$SLACK_URL" in https://*|http://127.0.0.1:*) ;; *) tok=""; echo "slack url not https"; return ;; esac
     local reply body
-    body=$(jq -cn --arg c "$JP_SLACK" --arg t "lead-output: $words $enter_words A card is on your list." \
+    body=$(jq -cn --arg c "$JP_SLACK" --arg t "lead-output: $words Its pane $pane. A card is on your list." \
         '{channel: $c, text: $t, unfurl_links: false}' 2>/dev/null) || { tok=""; echo "slack not sent (no body)"; return; }
     # The token goes to curl on STDIN as a config line (-K -): never in argv, never on screen. No redirects, no proxy.
     reply=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
@@ -288,22 +294,27 @@ if ! told_has slack; then r=$(slack_dm); sent+=("$r"); [ "$r" = slack ] && told_
 # 3. a card on JP's queue (durable text; merged by its key). Its words pass the plan's card lint (no loss words:
 #    the reasons above say "no heartbeat file", never "missing"). A card the gateway refuses for any reason is filed
 #    again with constant words (as realmwatch's decoy cards do), so a lint rule cannot keep the stall off his list.
-card() {  # <title> <why>
-    ask add --key "dreamteam:lead-output" --project dreamteam --owner lead-output --title "$1" \
+card_end="Answering this card starts nothing by itself; it leaves your list when the lead writes again."
+card() {  # <title> <why>: files it and keeps its id, which the gateway prints as "filed <id>" or "merged into <id>"
+    local out
+    out=$(timeout -k 5 30 ask add --key "dreamteam:lead-output" --project dreamteam --owner lead-output --title "$1" \
         --action "do: open tmux spire and see why the lead takes no turns" --why "$2" \
         --lane admin --minutes 5 --due "$(date -d "@$NOW" +%Y-%m-%dT%H:%M)" --hard --close manual \
-        --why-jp his-decision --choices "Wake the lead*=go,Leave it=no" >/dev/null 2>&1
+        --why-jp his-decision --choices "I'll look at it*=go,Leave it=no" 2>/dev/null) || return 1
+    CARD_ID=""
+    [[ "${out%%$'\n'*}" =~ ^(filed|merged\ into)\ ([0-9a-f]{6,16})(\ .*)?$ ]] && CARD_ID=${BASH_REMATCH[2]}
+    if [ -n "$CARD_ID" ]; then printf '%s\n' "$CARD_ID" > "$CARD" 2>/dev/null || CARD_ID=""; fi
+    no_id=""; [ -n "$CARD_ID" ] || no_id=" (no id read: it stays until someone closes it)"
 }
 if told_has card; then :
 elif card "Look at the fleet lead: no output for ${title_min}+ min" \
-        "$words Lanes' mail and your taps wait until it takes a turn. $enter_words Nothing was killed or restarted."
-then sent+=("card"); told_add card
+        "$words Lanes' mail and your taps wait until it takes a turn. Its pane $pane. $card_end"
+then sent+=("card$no_id"); told_add card
 elif card "Look at the fleet lead: it takes no turns" \
-        "The fleet lead has written no output for a while. Lanes' mail and your taps wait until it takes a turn. $enter_words"
-then sent+=("card (plain words)"); told_add card
+        "The fleet lead has written no output for a while. Lanes' mail and your taps wait until it takes a turn. Its pane $pane. $card_end"
+then sent+=("card (plain words)$no_id"); told_add card
 else sent+=("card not filed"); fi
 
-[ -n "$entered_now" ] && sent+=("$entered_now")
 detail=$(IFS=,; echo "${sent[*]}"); detail=${detail//,/, }
-line fail "no lead output: $desc_hb, $desc_log; sent for this stall: $detail${before:+ (delivered earlier: $before)}"
+line fail "no lead output: $desc_hb, $desc_log; sent for this stall: $detail; its pane $pane${before:+ (delivered earlier: $before)}"
 exit 0
