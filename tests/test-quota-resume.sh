@@ -61,6 +61,21 @@ t "a reset under the cap holds exactly its own wait" grep -q 'hold=420s' <<<"$(r
 pane 'Try again later.'
 t "a notice naming no reset waits the 300 s default" grep -q 'wait=300s' <<<"$(run)"
 
+# ── 2026-12-31 (Sen 17:05): Claude Code 2.1.358 draws the API error block with "∷", not "●". The fixture is the
+# real text of a worker pane at the 12:46 wall; with only "●" accepted no pane was ever walled (CHECK "0 walled"
+# through a 3 h wall, no resume line on any host since 12-29).
+cp "$ROOT/tests/fixtures/error-glyph-1231-pane.txt" "$T/pane"
+quota '"live_seats":0,' "$(seat claude active 0.98 0.95)"
+out=$(run)
+t "a '∷ API Error' block is a wall (Claude Code 2.1.358)" grep -q 'wait=5280s' <<<"$out"
+t "a '∷' wall with live_seats 0 holds" grep -q 'serves=False' <<<"$out"
+# the '∷' block must still be the LATEST block: a later '●' block means the turn went on, no wall
+printf '%s\n' '∷ API Error: Request rejected (429) · No account can serve this request for claude-opus-5-5: all 8 accounts are at their quota or rate limit. Quota resets in 1h 28m.' '' '● Background command "x" completed (exit code 0)' '' '────────' '❯ ' '────────' > "$T/pane"
+t "a '∷' wall followed by a later '●' block is not a wall" bash -c '! grep -q "wait=" <<<"$1"' _ "$(run)"
+# a quote of the notice inside another block (a report) is not a wall, whatever the glyph
+printf '%s\n' '● The lane showed: ∷ API Error: Request rejected (429) · all 8 accounts are at their quota or rate limit. Quota resets in 1h.' '' '────────' '❯ ' '────────' > "$T/pane"
+t "a quoted '∷ API Error' inside a '●' block is not a wall" bash -c '! grep -q "wait=" <<<"$1"' _ "$(run)"
+
 # ── 2026-11-21 (Sen, row 55bd0a23): the CHECK line names the walled panes; a lane host runs this itself ─────────
 # Fixture names are fx-…, never a real tmux session's name: nothing here may ever reach a live lane's pane.
 # Real (not --dry-run) runs over FIXTURE panes: every decision is taken, the state and the line are written, and a

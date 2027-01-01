@@ -1,0 +1,7 @@
+● Background command "Start chain 15 in the background" completed (exit code 0)
+
+∷ API Error: Request rejected (429) · No account can serve this request for claude-opus-5-5: all 8 accounts are at their quota or rate limit. Quota resets in 1h 28m.
+
+────────
+❯ 
+────────
