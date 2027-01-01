@@ -56,6 +56,8 @@
 #   not started: ubox0 …           this host is ubox0, which carries no lane, and no dated --host-reason was given; stderr
 #   not started: its settings …    the lane's sidecar <name>.settings is refused (lane_settings in the lib says why)
 #   started fresh (no session …)   as "relaunched" below, for a record with no session id (see above)
+#   not started: Claude (pid N) …  the record names no session id and an interactive Claude already runs in its directory, which
+#                                  no other record's session id explains: it may be this lane, so no second one is started
 #   skipped: …                     a cwd that is gone, a session id whose transcript is gone or is
 #                                  NOT under the project dir of the record's own directory (see "What may be resumed")
 #   relaunched, brief submitted    started in its own tmux session, and the one-line brief was typed and taken
@@ -231,6 +233,8 @@ while IFS= read -r name; do
   lane_host_ok "$HOST" "$HREASON" || { say "lane $name: not started: $LANE_HOST_RULE$now" >&2; rc=1; continue; }
   ! lane_host_is_ubox0 "$HOST" || say "lane $name: on $HOST, reason given: $HREASON" >&2
   [ -d "$cwd" ] || { say "lane $name: skipped: its directory $cwd is not there$now"; rc=1; continue; }
+  if [ -z "$sid" ] && [ "$DOWN" = 0 ] && p=$(bash "$REG" indir "$name" 2>/dev/null); then
+    say "lane $name: not started: Claude (pid $p) already runs in its directory $cwd and the record names no session: if that is the lane, record its id (lane-registry.sh record $name --sid ...)"; rc=1; continue; fi
   if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else true; fi     # no session id: nothing to resume, a fresh start
   case "$?" in
     0) ;;

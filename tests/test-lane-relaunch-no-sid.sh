@@ -4,7 +4,8 @@
 # as a FRESH session, the lane-launch.sh form (no --resume), its line says so, and its brief tells the new session that
 # nothing was resumed. Every other check still comes first: parked, model, directory, settings, the --only cron dump.
 # A record that HAS a session id which cannot be resumed is still skipped, never started fresh: there a conversation
-# exists somewhere, and a person decides.
+# exists somewhere, and a person decides. Nor is a lane started fresh beside a Claude that already runs in its directory
+# (review of PR 894): with no id in the record nothing else tells that this may be the lane itself.
 # Hermetic: registry, projects dir, logs and HOME in a temp dir; tmux and ps are stubs on PATH, /proc is a fake tree.
 # The last line is "lane-relaunch-no-sid: N passed, M failed"; exit 1 on any FAIL.
 set -uo pipefail
@@ -27,11 +28,11 @@ s=""; for a in "$@"; do case "$a" in =*) s=${a#=}; s=${s%%:*}; break;; %[0-9]*) 
 case "$1" in
   has-session) [ -e "$ST/sess/$s" ] ;;
   list-panes)  case " $* " in *" -a "*) cat "$ST"/sess/* 2>/dev/null; exit 0;; esac; [ -e "$ST/sess/$s" ] && cat "$ST/sess/$s" ;;
-  new-session) while [ "$#" -gt 0 ]; do [ "$1" = -s ] && { n=$2; break; }; shift; done
+  new-session) while [ "$#" -gt 0 ]; do case "$1" in -s) n=$2;; -c) d=$2;; esac; shift; done
                [ ! -e "$ST/sess/$n" ] || exit 1
                pid=$((7000 + $(ls "$ST/sess" | wc -l))); c=$((pid + 500)); echo "$pid" > "$ST/sess/$n"; printf '%s' "$n" > "$ST/pane/%$pid"; : > "$ST/box/$n"
                printf '%s %s 2.1.345\n' "$c" "$pid" >> "$ST/ps"; mkdir -p "$ST/../proc/$c"
-               ln -sfn /home/u/.local/share/claude/versions/2.1.345 "$ST/../proc/$c/exe"; printf '2.1.345\0' > "$ST/../proc/$c/cmdline"
+               ln -sfn /home/u/.local/share/claude/versions/2.1.345 "$ST/../proc/$c/exe"; printf '2.1.345\0' > "$ST/../proc/$c/cmdline"; ln -sfn "$d" "$ST/../proc/$c/cwd"
                echo "%$pid" ;;
   capture-pane) printf 'some output\n──── @%s ──\n❯ %s\n────\n' "$s" "$(cat "$ST/box/$s")" ;;
   send-keys)   case " $* " in *" C-u "*) : > "$ST/box/$s" ;; *" -l "*) printf '%s' "${@: -1}" >> "$ST/box/$s" ;;
@@ -90,5 +91,47 @@ lane parked: parked" ] && ok "never fresh: a session id that cannot be resumed, 
 fresh; reg record nosid --cwd "$T/work/b"; echo 4242 > "$T/st/sess/nosid"; echo '4300 4242 bash' > "$T/st/ps"
 rel; rc=$?
 [ "$rc" = 1 ] && [ "$(cat "$T/out")" = "lane nosid: session exists, no Claude in it: left alone" ] && none && ok "a session of its name without Claude is left alone" || bad "bare session: rc=$rc [$(cat "$T/out")]"
+
+# a Claude that no tmux session of the lane's shows: running <pid> <directory> [exe] [argv...], in the process table and /proc
+CC=/home/u/.local/share/claude/versions/2.1.345
+running() { local p=$1 d=$2 x=${3:-$CC}; shift 2; [ "$#" = 0 ] || shift; mkdir -p "$T/proc/$p"; ln -sfn "$x" "$T/proc/$p/exe"; ln -sfn "$d" "$T/proc/$p/cwd"
+  printf '%s\0' "${x##*/}" "$@" > "$T/proc/$p/cmdline"; printf '%s 1 %s\n' "$p" "${x##*/}" >> "$T/st/ps"; }
+names() {   # names <pid> <sid>: Claude Code's own sessions file for that pid, and its start time in /proc
+  mkdir -p "$T/sess"; printf '%s (2.1.345) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 424242 0 0\n' "$1" > "$T/proc/$1/stat"
+  printf '{"pid":%s,"sessionId":"%s","cwd":"/x","kind":"interactive","entrypoint":"cli","procStart":"424242"}\n' "$1" "$2" > "$T/sess/$1.json"; }
+held="lane nosid: not started: Claude (pid 8100) already runs in its directory $T/work/b and the record names no session: if that is the lane, record its id (lane-registry.sh record nosid --sid ...)"
+fresh; reg record nosid --cwd "$T/work/b"; running 8100 "$T/work/b"
+rel; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = "$held" ] && none && ok "a Claude already runs in its directory, in no session of the lane's: no second one is started, and the line says why" || bad "held: rc=$rc [$(cat "$T/out")] new=[$(new)]"
+rel --dry-run; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$T/out")" = "$held" ] && ok "…--dry-run says the same" || bad "held, dry: rc=$rc [$(cat "$T/out")]"
+rel --dry-run --as-if-down
+[ "$(cat "$T/out")" = "lane nosid: would start fresh (no session id recorded, in $T/work/b) [now: down]" ] && ok "…--as-if-down does not look at what runs" || bad "held, as if down: [$(cat "$T/out")]"
+fresh; ln -s "$T/work/b" "$T/work/l"; reg record nosid --cwd "$T/work/l"; running 8100 "$T/work/b"
+rel; rc=$?
+[ "$rc" = 1 ] && none && grep -q 'not started: Claude (pid 8100) already runs in its directory' "$T/out" && ok "…a record that names the directory through a symlink is held too" || bad "held, symlink: rc=$rc [$(cat "$T/out")]"
+
+fresh; reg record nosid --cwd "$T/work/b"; running 8100 "$T/work/a"; running 8101 "$T/work/b" /usr/bin/bash; running 8102 "$T/work/b" "$CC" -p hello; running 8103 "$T/work"
+rel; rc=$?
+[ "$rc" = 0 ] && grep -q '^lane nosid: started fresh' "$T/out" && [ "$(new | wc -l)" = 1 ] && ok "a Claude elsewhere, a shell there and a headless run there hold nothing back" || bad "not held: rc=$rc [$(cat "$T/out")]"
+
+fresh; rm -rf "$T/sess"; reg record nosid --cwd "$T/work/b"; reg record other --cwd "$T/work/b" --sid "$SID" --parked yes; running 8100 "$T/work/b"; names 8100 "$SID"
+rel; rc=$?
+[ "$rc" = 0 ] && grep -q '^lane nosid: started fresh' "$T/out" && ok "a Claude that runs the session of ANOTHER record is that lane: two lanes may share a directory" || bad "other lane: rc=$rc [$(cat "$T/out")]"
+names 8100 "$GONE"; rm -rf "$T/st/sess" "$T/st/log"; mkdir -p "$T/st/sess"; : > "$T/st/log"; printf '8100 1 2.1.345\n' > "$T/st/ps"
+rel; rc=$?
+[ "$rc" = 1 ] && none && grep -q '^lane nosid: not started: Claude (pid 8100)' "$T/out" && ok "…one whose session no record names still holds it" || bad "unnamed session: rc=$rc [$(cat "$T/out")]"
+rm -rf "$T/sess"
+
+fresh; reg record has --cwd "$T/work/a" --sid "$SID"; running 8100 "$T/work/a"
+rel; rc=$?
+[ "$rc" = 0 ] && grep -q '^lane has: relaunched (resume ' "$T/out" && ok "a record WITH a session id is not held by this: its id decides, as before" || bad "with sid: rc=$rc [$(cat "$T/out")]"
+
+fresh; reg record nosid --cwd "$T/work/b" --model claude-sonnet-5-5
+rel; rc=$?
+[ "$rc" = 1 ] && none && grep -q '^lane nosid: not started: its record says claude-sonnet-5-5' "$T/err" && ok "no session id and another model than Opus: refused" || bad "model: rc=$rc [$(cat "$T/out" "$T/err")]"
+fresh; reg record nosid --cwd "$T/work/b"; sed -i 's/^host=hosta$/host=ubox0/' "$T/lanes/nosid.lane"
+"${E[@]}" DREAMTEAM_CHECK_HOST=ubox0 timeout --kill-after=5 60 bash "$REL" > "$T/out" 2> "$T/err"; rc=$?
+[ "$rc" = 1 ] && none && grep -q '^lane nosid: not started: ubox0 carries no lane' "$T/err" && ok "no session id on the host that carries no lane: refused" || bad "host: rc=$rc [$(cat "$T/out" "$T/err")]"
 
 echo "lane-relaunch-no-sid: $P passed, $F failed"; [ "$F" = 0 ]
