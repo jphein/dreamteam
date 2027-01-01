@@ -413,14 +413,33 @@ ok "each timer has its service and a CHECKS.md row" 'for u in dreamteam-host-io 
 # (30-projects-mount.conf, #450 (user manager after home-jp-Projects.mount), merged 2026-12-15 16:00 without a stamp and accepted by Sen
 # after the fact: the allowlist matches what he accepted, so the twelfth entry is his ruling, not a loophole.)
 HOSTFILES="scripts/host/io-shield scripts/host/io-shield-accept scripts/host/io-shield-install scripts/host/reap-fambuild-agents systemd/system/README.md systemd/system/dreamteam-io-shield.service systemd/system/dreamteam-io-shield.timer systemd/system/reap-fambuild-agents.service systemd/system/reap-fambuild-agents.timer systemd/system/sudoers.d/dreamteam-io-shield.in systemd/system/user@.service.d/20-delegate-io.conf systemd/system/user@.service.d/30-projects-mount.conf"
+# The user units in systemd/ (linked into ~/.config/systemd/user), by name: a new one is added here in the change that ships it,
+# so a unit of either kind cannot arrive unseen (Flow 20b10ab7). TIMED ones have a .service and a .timer.
+TIMED="audit briefing claude-md-size config-pull friction-by-lane handoff-size host-io interface-issues lane-liveness lane-model lane-slice lanehost-repo-pull lead-watchdog mail-from model-default nightly nightly-guarded nightly-watch open-work plugin-cache scratch-ignore srv-wt-stale sync-conflicts tmp-usage transcripts-push unpushed-bundle unpushed-commits"
+USERUNITS="$(for u in $TIMED; do echo "dreamteam-$u.service dreamteam-$u.timer"; done) dreamteam-dashboard.service dreamteam-gpu-callwatch.service dreamteam-lane-relaunch.service hearth-feed.service issues-queue.service issues-queue.timer quota-resume.service quota-resume.timer"
+# settings only a SYSTEM unit has a use for: a listed user unit that gains one is no longer a user unit
+SYSTEMONLY='^[[:space:]]*((User|Group|DynamicUser)[[:space:]]*=|(WantedBy|RequiredBy)[[:space:]]*=.*(multi-user|graphical|sysinit)[.]target)'
 # every entry is a REGULAR FILE: the listing carries the type (f) beside the name, so a symlink, a FIFO or a socket at an
 # allowed name is a different entry and the check is red (xreview #291 r3 finding 6)
-boundary() { [ "$(cd "$1" && find scripts/host systemd/system -mindepth 1 ! -type d -printf '%y %p\n' 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" = "$(printf 'f %s ' $HOSTFILES)" ]; }
-ok "the host-side files (scripts/host, systemd/system) are exactly the twelve listed here, each a regular file, nothing more" 'boundary "$ROOT"'
+boundary() {
+  [ "$(cd "$1" && find scripts/host systemd -mindepth 1 ! -type d -printf '%y %p\n' 2>/dev/null | LC_ALL=C sort)" = \
+    "$({ printf 'f %s\n' $HOSTFILES; printf 'f systemd/%s\n' $USERUNITS; } | LC_ALL=C sort)" ] || return 1
+  # grep: 1 = read, none found; 0 = a system unit's setting; 2 = unread, which is red too
+  local g=0; grep -qsE "$SYSTEMONLY" "$1"/systemd/*.service "$1"/systemd/*.timer || g=$?
+  [ "$g" -eq 1 ]
+}
+ok "the host-side files (scripts/host, systemd/system) and the user units (systemd/) are exactly the ones listed here, each a regular file, nothing more, and no user unit has a system unit's setting" 'boundary "$ROOT"'
 BR="$T/boundary"; mkdir -p "$BR"; cp -r "$ROOT/scripts" "$ROOT/systemd" "$BR/"
 ok "…and the check is not vacuous: a planted user-manager drop-in in a copy turns it red" 'boundary "$BR" && { touch "$BR/systemd/system/user@.service.d/99-planted.conf"; ! boundary "$BR"; }'
 rm -f "$BR/systemd/system/user@.service.d/99-planted.conf"
 ok "…as does a planted root helper, and a planted system unit" 'boundary "$BR" && touch "$BR/scripts/host/other" && ! boundary "$BR" && rm "$BR/scripts/host/other" && touch "$BR/systemd/system/planted.service" && ! boundary "$BR" && rm "$BR/systemd/system/planted.service" && boundary "$BR"'
+# Flow 20b10ab7 (dt#667 review): the walk began at systemd/system, so a system unit placed one level up stayed green
+ok "…and a system unit planted in systemd/ itself, among the user units, turns it red" 'boundary "$BR" && printf "[Service]\nUser=root\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n" > "$BR/systemd/planted.service" && ! boundary "$BR" && rm "$BR/systemd/planted.service" && boundary "$BR"'
+ok "…as does a drop-in directory there" 'boundary "$BR" && mkdir "$BR/systemd/quota-resume.service.d" && touch "$BR/systemd/quota-resume.service.d/x.conf" && ! boundary "$BR" && rm -r "$BR/systemd/quota-resume.service.d" && boundary "$BR"'
+for ln in "User=root" "Group=root" "  User = root" "DynamicUser=yes" "WantedBy=multi-user.target" "RequiredBy=default.target sysinit.target"; do
+  ok "…and a listed user unit that becomes a system unit is red: $ln" 'boundary "$BR" && cp "$BR/systemd/quota-resume.service" "$BR/keep" && printf "%s\n" "$ln" >> "$BR/systemd/quota-resume.service" && ! boundary "$BR" && cp "$BR/keep" "$BR/systemd/quota-resume.service" && boundary "$BR"'
+done
+ok "…a comment that names User= is not a setting" 'boundary "$BR" && cp "$BR/systemd/quota-resume.service" "$BR/keep" && printf "# User=root would make it a system unit\n" >> "$BR/systemd/quota-resume.service" && boundary "$BR" && cp "$BR/keep" "$BR/systemd/quota-resume.service"'
 ok "…and a SYMLINK in place of an allowed file is red at once (the type is checked, not only the name), green again with the file back" 'boundary "$BR" && mv "$BR/scripts/host/io-shield" "$BR/x" && ln -s "$BR/x" "$BR/scripts/host/io-shield" && ! boundary "$BR" && rm "$BR/scripts/host/io-shield" && ! boundary "$BR" && mv "$BR/x" "$BR/scripts/host/io-shield" && boundary "$BR"'
 ok "…and a FIFO at an allowed name is red too" 'boundary "$BR" && rm "$BR/systemd/system/dreamteam-io-shield.timer" && mkfifo "$BR/systemd/system/dreamteam-io-shield.timer" && ! boundary "$BR"'
 ok "the slice tool itself stays unprivileged: it never names the root helper or sudo" '! grep -qE "io-shield|sudo" "$ROOT/scripts/lane-slice.sh"'
