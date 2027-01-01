@@ -134,7 +134,7 @@ for form in link file; do
   rm -f "$T"; rm -rf "$TMP/mine"
 done
 fresh; chmod 555 "$A"; run --commit; chmod 755 "$A"
-{ [ $rc = 1 ] && has "removing orphan failed" && whole orphan && whole orphan2 && has "0 of 6 entries removed"; } && ok "8.7 an entry that cannot be moved stays whole and is named" || bad "8.7 ($rc: $out)"
+{ [ $rc = 1 ] && has "2 not moved out of archive-v0 in one step (the first: orphan;" && ! has "removing" && whole orphan && whole orphan2 && has "0 of 6 entries removed"; } && ok "8.7 an entry that cannot be moved stays whole and is named" || bad "8.7 ($rc: $out)"
 fresh; chmod 555 "$A/orphan/pkg"; run --commit
 { [ $rc = 1 ] && has "removing orphan failed" && [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ]; } && ok "8.8 one that cannot be deleted is named and not left under its name" || bad "8.8 ($rc: $out)"
 run --commit
@@ -143,6 +143,37 @@ chmod -R u+rwx "$T" 2>/dev/null
 fresh; mkdir -p "$T/orphan"; ( flock -s 9; sleep 30 ) 9< "$C/.lock" & HOLD=$!; sleep 0.3; run --commit
 { [ $rc = 0 ] && has "uv is running" && [ -d "$T/orphan" ]; } && ok "8.10 under a held cache lock the trash is left too" || bad "8.10 ($rc: $out)"
 kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; HOLD=""
+fresh; mkdir -p "$T/orphan/pkg"; echo x > "$T/orphan/pkg/mod.py"; chmod 555 "$T/orphan/pkg"; run --commit; chmod 755 "$T/orphan/pkg"
+{ [ $rc = 1 ] && whole orphan && [ ! -e "$A/orphan2" ] && has "1 left by a stopped run not cleared" && has "1 not moved out of archive-v0 in one step (the first: orphan;" \
+  && has "a leftover of the same name in $T"; } && ok "8.11 a leftover that cannot be cleared keeps its namesake whole, and the hint names it" || bad "8.11 ($rc: $out)"
+rm -rf "$T"
+
+# 9. an entry leaves in one rename or not at all (Flow 2e790020). `mv` copies and then deletes when a rename is refused, which a
+#    mount does: archive-v0 on a disk of its own, or a bind mount, whose device number is the cache's own (so stat cannot tell).
+mkdir -p "$TMP/slow"
+cat > "$TMP/slow/mv" <<'EOF'
+#!/usr/bin/env bash
+/usr/bin/find "${@: -2:1}" -name mod.py -delete
+kill -KILL "$PPID"
+EOF
+chmod +x "$TMP/slow/mv"
+fresh; PATH="$TMP/slow:$PATH" run --commit
+{ [ $rc = 0 ] && [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ] && has "2 of 6 entries removed"; } && ok "9.1 no command that could copy moves an entry" || bad "9.1 ($rc: $(ls "$A/orphan/pkg" 2>&1 | tr '\n' ' '))"
+box=(/usr/bin/bwrap --dev-bind / / --bind "$TMP/other" "$A")
+mounted() { out=$("${box[@]}" bash "$S" "$@" 2>"$TMP/err"); rc=$?; }
+rm -rf "$TMP/other"; mkdir -p "$TMP/other"
+if [ -x /usr/bin/bwrap ] && "${box[@]}" true 2>/dev/null; then
+  fresh; rm -rf "$TMP/other"; mv -T "$A" "$TMP/other"; mkdir "$A"; A0=$A; A="$TMP/other"
+  mounted --commit
+  { [ $rc = 1 ] && whole orphan && whole orphan2 && has "0 of 6 entries removed" && has "2 not moved" && has "a mount of its own" && ! has "removing"; } \
+    && ok "9.2 archive-v0 that is a mount: every entry stays whole, rc 1, and it says why" || bad "9.2 ($rc: $out)"
+  [ ! -e "$T" ] && ok "9.3 and no copy is left in the trash" || bad "9.3 $(ls "$T")"
+  mounted
+  { [ $rc = 0 ] && has "2 of 6 entries eligible"; } && ok "9.4 control: the script sees the entries through the mount" || bad "9.4 ($rc: $out)"
+  A=$A0; rm -rf "$TMP/other"
+  fresh; A0=$A; box=(/usr/bin/bwrap --dev-bind / / --bind "$A" "$A"); mounted --commit
+  { [ $rc = 1 ] && whole orphan && whole orphan2; } && ok "9.5 the same for a bind mount of the directory onto itself" || bad "9.5 ($rc: $out)"
+else echo "SKIP: 9.2-9.5 need a mount without root (bwrap)"; fi
 
 echo "lanehost-uv-reclaim: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
