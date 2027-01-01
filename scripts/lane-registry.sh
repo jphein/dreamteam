@@ -20,6 +20,8 @@
 #   lane-registry.sh alive <name>    exit 0 only when an interactive Claude in some pane of this tmux server runs the session the
 #                                    record names (sid=, by that Claude's own sessions file), or its tmux session exists AND a Claude process runs in one of its panes; 1 otherwise. THE instrument for "is this lane there": a
 #                                    mailbox, a socket, a pane position or a session name alone never answers it
+#   lane-registry.sh indir <name>    exit 0 and the pid when an interactive Claude of this user already runs in the directory of that
+#                                    lane's record and its session is no other record's (lane-relaunch.sh asks before a fresh start); 1 none
 #   lane-registry.sh trust           exit 0 only when the registry dir and every directory above it can be believed
 #   lane-registry.sh check           CHECK lane-liveness[-<host>]: every registered, unparked lane of this host is
 #                                    alive, else fail naming the ones that are not (docs/CHECKS.md)
@@ -88,7 +90,7 @@ RX_SID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 RX_MODEL='^[A-Za-z0-9][][A-Za-z0-9_.:-]{0,62}$'
 RX_TIME='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:?[0-9]{2}$'
 
-usage() { sed -n '8,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
+usage() { sed -n '8,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 22; }
 fail() { echo "lane-registry: $1" >&2; exit "${2:-1}"; }
 case "$HOST" in *[!a-z0-9.-]*|"") fail "the host name '$HOST' is not plain" 22 ;; esac
 
@@ -307,6 +309,26 @@ alive() {
   [ -n "${pids// /}" ] || return 1
   under "$pids"
 }
+# indir <name>: prints the pid of an interactive Claude (cc_pid: another user's exe cannot be read, so it is this user's)
+# whose working directory is the record's (both physical) and whose session no OTHER record of this host names (sid_of;
+# lanes may share a directory). For a record with no session id (review of PR 894): alive() sees such a lane only in the
+# tmux session its record gives, so one brought up anywhere else would be started a second time. A Claude whose session
+# cannot be read counts: a lane held back is said on its line, a second Claude in one directory is not.
+indir() {
+  local root="${DREAMTEAM_LANE_PROC_ROOT:-/proc}" dir n p s sids=" "
+  read_record "$1" 2>/dev/null && [ "$R_host" = "$HOST" ] || return 1
+  dir=$(cd -- "$R_cwd" 2>/dev/null && pwd -P) || return 1
+  while IFS= read -r n; do
+    [ -n "$n" ] && [ "$n" != "$1" ] || continue
+    s=$( read_record "$n" 2>/dev/null && [ "$R_host" = "$HOST" ] && printf '%s' "$R_sid" ) && [ -n "$s" ] && sids="$sids$s "
+  done < <(names)
+  while read -r p _; do
+    [ "$(readlink -- "$root/$p/cwd" 2>/dev/null)" = "$dir" ] && cc_pid "$p" interactive || continue
+    if sid_of "$p"; then case "$sids" in *" $SID_OF "*) continue ;; esac; fi
+    printf '%s\n' "$p"; return 0
+  done < <(ps -e -o pid=,ppid= 2>/dev/null)
+  return 1
+}
 # Which Claude Code process is this hook running under, and is it the kind that IS a lane? The NEAREST Claude Code
 # process above the hook in the process table decides:
 #   interactive  a session a person or the lead types into: Claude Code by its exe (cc_pid), started without -p/--print, with no
@@ -504,6 +526,9 @@ except Exception:
   alive)
     [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
     alive "$1" ;;
+  indir)
+    [ "$#" -eq 1 ] && [[ "$1" =~ $RX_NAME ]] || usage
+    indir "$1" ;;
   check)
     [ "$#" -eq 0 ] || usage
     . "$ROOT/scripts/lib/check-line.sh"

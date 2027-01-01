@@ -12,14 +12,17 @@ T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lanes.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
 red=0; notred=0; na=0; to=0
 copy() { rm -rf "$T/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$R/systemd" "$R/docs" "$R/hooks" "$R/skills" "$R/config.json" "$T/root/" || exit 2; }
-# the suites a mutation must turn red: the registry suite, and the --only reasons (Flow f6601a3e). PR 758 r2 row: each
+# the suites a mutation must turn red: a record with no session id (friction 2026-12-30 16:46), the registry suite, and
+# the --only reasons (Flow f6601a3e). PR 758 r2 row: each
 # suite's timeout is three times the control's own time for it, never under its floor (300 s and 120 s, or
 # PERTURB_SUITE_MIN_S for both), since at load ~60 the registry suite alone took 407 s. A suite that times out is no
 # verdict: st=2 (TIMED OUT), counted apart, and the harness fails. st: 0 green, 1 red, 2 timed out.
-T1=${PERTURB_CONTROL_MAX_S:-3600}; T2=$T1
+T1=${PERTURB_CONTROL_MAX_S:-3600}; T2=$T1; T3=$T1
 one() { timeout -k 5 "$1" bash "$T/root/tests/$2" >/dev/null 2>&1; }
 suites() {
   local rc
+  one "$T3" test-lane-relaunch-no-sid.sh; rc=$?      # the shortest first: a red one ends the mutant
+  case $rc in 0) ;; 124|137) st=2; return ;; *) st=1; return ;; esac
   one "$T1" test-lane-registry.sh; rc=$?
   case $rc in 0) ;; 124|137) st=2; return ;; *) st=1; return ;; esac
   one "$T2" test-lane-relaunch-parked-unregistered.sh; rc=$?
@@ -38,17 +41,19 @@ P
   suites
   case $st in
     0) echo "$1: STILL GREEN"; notred=$((notred+1)) ;;
-    2) echo "$1: TIMED OUT (no verdict; the limits are ${T1} s and ${T2} s)"; to=$((to+1)) ;;
+    2) echo "$1: TIMED OUT (no verdict; the limits are ${T1} s, ${T2} s and ${T3} s)"; to=$((to+1)) ;;
     *) echo "$1: red"; red=$((red+1)) ;;
   esac
 }
 copy
 s0=$SECONDS; one "$T1" test-lane-registry.sh; c1=$?; d1=$((SECONDS - s0))
 s0=$SECONDS; one "$T2" test-lane-relaunch-parked-unregistered.sh; c2=$?; d2=$((SECONDS - s0))
-[ "$c1" -eq 0 ] && [ "$c2" -eq 0 ] || { echo "control: the suites are RED on the unmutated copy (rc $c1 and $c2)"; exit 2; }
+s0=$SECONDS; one "$T3" test-lane-relaunch-no-sid.sh; c3=$?; d3=$((SECONDS - s0))
+[ "$c1" -eq 0 ] && [ "$c2" -eq 0 ] && [ "$c3" -eq 0 ] || { echo "control: the suites are RED on the unmutated copy (rc $c1, $c2 and $c3)"; exit 2; }
 T1=$((3 * d1)); [ "$T1" -ge "${PERTURB_SUITE_MIN_S:-300}" ] || T1=${PERTURB_SUITE_MIN_S:-300}
 T2=$((3 * d2)); [ "$T2" -ge "${PERTURB_SUITE_MIN_S:-120}" ] || T2=${PERTURB_SUITE_MIN_S:-120}
-echo "control: the suites are green on the unmutated copy (${d1} s and ${d2} s; each mutant gets ${T1} s and ${T2} s)"
+T3=$((3 * d3)); [ "$T3" -ge "${PERTURB_SUITE_MIN_S:-120}" ] || T3=${PERTURB_SUITE_MIN_S:-120}
+echo "control: the suites are green on the unmutated copy (${d1} s, ${d2} s and ${d3} s; each mutant gets ${T1} s, ${T2} s and ${T3} s)"
 G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py; P=scripts/lib/runlog_append.py
 # the registry
 m "the exe is never read (any pid is a Claude)"  $G '  x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1' '  x=/a/claude'
@@ -162,8 +167,25 @@ m "relaunch: another permission mode"            $LB '--permission-mode bypassPe
 m "relaunch: the env file is not sourced"        $LB "bash -lc '. \$ENVF; export" "bash -lc 'export"
 m "relaunch: the model is not passed"            $LB '${4:+ --model \"$4\"}' ''
 m "relaunch: what it starts keeps the run's lock"  $LB '"$cmd" 2>/dev/null 9>&-' '"$cmd" 2>/dev/null'
+m "nosid: a lane with no session id is skipped"  $L '  if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else true; fi' '  if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else false; fi'
+m "nosid: an unresumable session id starts fresh" $L '  if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else true; fi' '  resumable "$cwd" "$sid" || sid=""; true'
+m "nosid: the line does not say it is fresh"     $L '[ -n "$sid" ] || { did="started fresh (no session id recorded)"; ' '[ -n "$sid" ] || { '
+m "nosid: the brief does not say it is fresh"    $L ' BRIEF="$BRIEF0 $FRESH_NOTE"; }' ' :; }'
+m "nosid: the note stays for the next lane"      $L ' BRIEF="$BRIEF0 $FRESH_NOTE"; }' ' BRIEF0="$BRIEF0 $FRESH_NOTE"; BRIEF=$BRIEF0; }'
+m "nosid: --only drops the note"                 $L '    BRIEF="$BRIEF Re-arm' '    BRIEF="$BRIEF0 Re-arm'
+m "nosid: a Claude in the directory is not asked for" $L 'if [ -z "$sid" ] && [ "$DOWN" = 0 ] && p=' 'if false && p='
+m "nosid: as if down asks what runs"             $L '[ -z "$sid" ] && [ "$DOWN" = 0 ] && p=' '[ -z "$sid" ] && p='
+m "nosid: a resumable lane is held too"          $L 'if [ -z "$sid" ] && [ "$DOWN" = 0 ] && p=' 'if [ "$DOWN" = 0 ] && p='
+m "nosid: held, and exit 0"                      $L '(lane-registry.sh record $name --sid ...)"; rc=1; continue' '(lane-registry.sh record $name --sid ...)"; continue'
+m "indir: the directory is not compared"         $G '[ "$(readlink -- "$root/$p/cwd" 2>/dev/null)" = "$dir" ] && cc_pid' 'cc_pid'
+m "indir: the record's spelling of the directory" $G 'dir=$(cd -- "$R_cwd" 2>/dev/null && pwd -P) || return 1' 'dir=$R_cwd'
+m "indir: a headless run counts"                 $G '= "$dir" ] && cc_pid "$p" interactive' '= "$dir" ] && cc_pid "$p"'
+m "indir: any process there counts"              $G '= "$dir" ] && cc_pid "$p" interactive' '= "$dir" ]'
+m "indir: another record's lane counts"          $G 'case "$sids" in *" $SID_OF "*) continue ;; esac' ':'
+m "indir: any readable session is another lane's" $G 'case "$sids" in *" $SID_OF "*) continue ;; esac' 'continue'
+m "nosid: a dry run calls it a resume"           $L '[ -n "$sid" ] || w="would start fresh' 'true || w="would start fresh'
 m "relaunch: no lock"                            $L 'flock -n 9 || fail "another relaunch run holds the lock" 75' ':'
-m "relaunch: --dry-run starts lanes"             $L '  if [ "$DRY" = 1 ]; then say "lane $name: would relaunch' '  if false; then say "lane $name: would relaunch'
+m "relaunch: --dry-run starts lanes"             $L '  if [ "$DRY" = 1 ]; then w=' '  if false; then w='
 m "relaunch: failures still exit 0"              $L 'exit "$rc"' 'exit 0'
 m "relaunch: a brief of two lines is typed"      $L 'case "$BRIEF" in *$'"'"'\n'"'"'*|*$'"'"'\r'"'"'*|"") fail "the brief must be one line" 22 ;; esac' ':'
 # wiring
@@ -248,7 +270,7 @@ m "crons: the brief is not re-checked"         $L '    case "$BRIEF" in *[[:cntr
 m "crons: boot reads the --only setting"       $L '[ -z "$ONLY" ] || [[ "$REARM_MAX_S"' '[[ "$REARM_MAX_S"'
 m "crons: an empty dump is enough"             $L '[ -O "$f" ] && [ -s "$f" ] || continue' '[ -O "$f" ] || continue'
 m "crons: a symlinked dump is read"            $L '[ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ]' '[ -f "$f" ] && [ -O "$f" ]'
-m "crons: the brief does not re-arm"           $L '    BRIEF="$BRIEF0 Re-arm your session crons from $dump now, then CronList to confirm."' '    :'
+m "crons: the brief does not re-arm"           $L '    BRIEF="$BRIEF Re-arm your session crons from $dump now, then CronList to confirm."' '    :'
 m "crons: the boot path needs a dump too"      $L '  if [ -n "$ONLY" ]; then
     if ! dump=$(rearm_dump' '  if true; then
     if ! dump=$(rearm_dump'

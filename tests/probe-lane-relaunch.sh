@@ -15,11 +15,14 @@ P="$T/projects/$(printf '%s' "$T/work" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')"    
 mkdir -p "$T/bin" "$T/work" "$P" "$T/home"; printf '{"type":"user","cwd":"%s"}\n' "$T/work" > "$P/$SID.jsonl"
 OK=0; BAD=0
 want() { if [ "$2" = "$3" ]; then OK=$((OK + 1)); echo "ok   $1"; else BAD=$((BAD + 1)); echo "BAD  $1: got [$2], want [$3]"; fi; }
-cat > "$T/bin/claude" <<EOS
-#!/bin/bash
+# the stand-in runs under a copy of bash NAMED claude (alive reads /proc/<pid>/exe) and draws its prompt between two rules
+# (the box reader takes nothing else for an input box)
+mkdir -p "$T/ver"; cp -- "$(command -v bash)" "$T/ver/claude"
+printf '#!/bin/bash\nexec "%s" "%s" "$@"\n' "$T/ver/claude" "$T/standin.sh" > "$T/bin/claude"
+cat > "$T/standin.sh" <<EOS
 printf '%s\n' "\$*" > "$T/claude.argv"; pwd > "$T/claude.cwd"
 sleep 1.5                                  # a real one takes a moment before its prompt is there
-while :; do printf '❯ '; IFS= read -r line || exit 0; printf '%s\n' "\$line" >> "$T/claude.lines"; echo "● ok"; done
+while :; do printf '\033[2J\033[H● ok\n────────\n❯ \n────────\033[1A\r\033[2C'; IFS= read -r line || exit 0; printf '%s\n' "\$line" >> "$T/claude.lines"; done
 EOS
 chmod +x "$T/bin/claude"
 printf 'export PATH="%s:$PATH"\n' "$T/bin" > "$T/env.sh"
@@ -53,4 +56,11 @@ want "the record's pane is where tmux says that pane is" "$("${E[@]}" bash "$R/s
 "${E[@]}" bash "$R/scripts/lane-registry.sh" alive probe-two; want "the launched lane is alive" "$?" 0
 "${E[@]}" bash "$R/scripts/lane-launch.sh" probe-two --cwd "$T/work2" > /dev/null 2>&1; want "a second launch of that name is refused" "$?" 1
 want "sessions on the private server after the launch" "$(tmux -L "$SOCK" list-sessions 2>/dev/null | wc -l)" 2
+# a record with no session id (friction row 2026-12-30 16:46): a fresh session, no --resume, and the brief says so
+mkdir -p "$T/work3"; "${E[@]}" bash "$R/scripts/lane-registry.sh" record probe-three --cwd "$T/work3" --model claude-opus-probe > /dev/null
+out=$("${E[@]}" bash "$R/scripts/lane-relaunch.sh"); want "no session id: exit code" "$?" 0
+want "no session id: its line" "$(printf '%s\n' "$out" | grep '^lane probe-three:')" "lane probe-three: started fresh (no session id recorded), brief submitted"
+sleep 1
+want "no session id: argv (no --resume)" "$(cat "$T/claude.argv" 2>&1)" "--permission-mode bypassPermissions --model claude-opus-probe"
+want "no session id: the line the stand-in was given" "$(tail -n 1 "$T/claude.lines" 2>&1)" "probe brief: read your handoff No session id was recorded for this lane, so this is a NEW session and nothing was resumed."
 echo "probe: $OK ok, $BAD bad"; [ "$BAD" = 0 ]
