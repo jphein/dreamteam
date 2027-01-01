@@ -175,6 +175,77 @@ rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling 
 reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"$'\n'"xreview: MERGE · $MODEL · round 3 · $VSHA"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling on a comment with two canonical lines is refused (rc $rc)" '[ "$rc" = 3 ] && grep -q "2 canonical" "$T/err"'
 
+# ---- a ruling on xreview's raw block (Flow a10cc09a): a round log with one model: and one VERDICT: line, as the stamp reads it
+raw() { roundlog "$1" "$VSHA" "$2" "${3:-}"; }     # raw <round> <verdict line> [model]
+rule() { reset; comments 7300000005 "${2:-OWNER}" "$1"; rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); }
+refused() { [ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "$1" "$T/err"; }
+for v in DO-NOT-MERGE MERGE-AFTER-FIXES MERGE; do
+  rule "$(raw 3 "VERDICT: $v")"; RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md" 2>/dev/null)
+  ok "THE RED: a ruling on a raw block that says $v signs that outcome, the model, the round and the head it read (rc $rc)" \
+    '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 $v $MODEL 3 $VSHA" "$RTOK"'
+done
+LINE="xreview: MERGE · $MODEL · rounds 3 · $VSHA"
+ok "it prints the line the gate still needs in that comment" 'grep -qxF "$LINE" "$T/err"'
+reset; comments 7300000005 OWNER "$(raw 3 'VERDICT: MERGE')"$'\n'"$LINE"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); RTOK2=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md")
+ok "with that line added the same message is signed, so the first token still verifies; nothing more is printed (rc $rc)" \
+  '[ "$rc" = 0 ] && [ -n "$RTOK" ] && [ "$RTOK" = "$RTOK2" ] && ! grep -qF "$LINE" "$T/err"'
+rule "$(printf 'xreview round 2 (head %s)\n\n**model: %s**\n> **VERDICT: DO-NOT-MERGE**\n' "${VSHA:0:12}" "$MODEL")"; RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md" 2>/dev/null)
+ok "the other round header, a short head and Markdown are read (rc $rc)" '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 DO-NOT-MERGE $MODEL 2 ${VSHA:0:12}" "$RTOK"'
+rule "$(printf 'model: %s\nVERDICT: MERGE\n' "$MODEL")"; ok "a raw block with no round header is refused: no round, no head (rc $rc)" 'refused "round header"'
+rule "$(raw 3 'VERDICT: MERGE')" NONE; ok "a raw block by an untrusted author is refused (rc $rc)" 'refused "not a trusted comment"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\nVERDICT: DO-NOT-MERGE'; ok "a raw block with two verdicts is refused (rc $rc)" 'refused "declares a verdict 2 times"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\nmodel: gpt-other'; ok "a raw block with two models is refused (rc $rc)" 'refused "declares a model 2 times"'
+rule "$(raw 3 'VERDICT: MERGE' claude-opus-5)"; ok "a raw block by a model the gate does not read is refused (rc $rc)" 'refused "model line"'
+for v in 'VERDICT: MERGE (HOLD)' 'VERDICT: CHANGES' 'verdict: MERGE' 'VERDICT: merge'; do
+  rule "$(raw 3 "$v")"; ok "a raw block whose verdict line is '$v' is refused (rc $rc)" 'refused "verdict line"'
+done
+rule "$(raw 3 'VERDICT: MERGE')"$'\n'"xreview: DO-NOT-MERGE · $MODEL · round three · $VSHA"
+ok "a raw block beside a malformed canonical line is refused, not read past it (rc $rc)" 'refused "canonical"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\n'"$LINE"$'\n'"xreview: DO-NOT-MERGE · $MODEL · rounds 3 · $VSHA"
+ok "a raw block beside two canonical lines is refused (rc $rc)" 'refused "2 canonical"'
+reset; comments 7300000005 OWNER "$(raw 3 'VERDICT: MERGE')"; cp "$T/gh/comments.json" "$T/keep.json"; comments 7300000005 OWNER "$(raw 3 'VERDICT: DO-NOT-MERGE')"
+mv "$T/gh/comments.json" "$T/gh/comments.next.json"; mv "$T/keep.json" "$T/gh/comments.json"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a raw verdict that changes before the read-back is exit 4 (rc $rc)" '[ "$rc" = 4 ]'
+
+# ---- what the parse counts is what a reader sees (review r1 on #876, S1 + S2), on the ruling path and the stamp path
+Z=$'\u200b' DNM='VERDICT: DO-NOT-MERGE' GOOD="$(raw 3 'VERDICT: MERGE')"
+CAN="xreview: DO-NOT-MERGE · $MODEL · rounds 3 · $VSHA"
+hide() { printf 'xreview log (lane realmwatch) round 3 (head %s)\n\n%s' "$VSHA" "$1"; }   # hide <the lines under the header>
+unseen() {   # unseen <what> <body>: a ruling on it, and a stamp on the same lines at the PR's head, are refused with exit 3
+  rule "$2"; ok "a raw block with $1 is refused (rc $rc)" 'refused .'
+  reset; comments 7300000005 OWNER "${2//$VSHA/$HEAD}"; rc=$(run_ls o/r#7 --mail lane@host)
+  ok "a stamp on a raw block with $1 is refused (rc $rc)" 'refused .'; }
+unseen "a second verdict led by a zero-width space" "$GOOD"$'\n'"$Z$DNM"
+unseen "a second verdict spelled with a Cyrillic letter" "$GOOD"$'\n'$'V\u0415RDICT: DO-NOT-MERGE'
+unseen "a second verdict with a fullwidth colon" "$GOOD"$'\n'$'VERDICT\uff1a DO-NOT-MERGE'
+unseen "a second verdict with a ratio sign for its colon" "$GOOD"$'\n'$'VERDICT\u2236 DO-NOT-MERGE'
+unseen "a second verdict with a combining mark in it" "$GOOD"$'\n'$'VERDI\u0307CT: DO-NOT-MERGE'
+unseen "a second verdict led by a Hangul filler" "$GOOD"$'\n'$'\u3164'"$DNM"
+unseen "a second verdict whose colon is an HTML entity" "$GOOD"$'\n''VERDICT&#58; DO-NOT-MERGE'
+unseen "a second verdict whose colon is escaped" "$GOOD"$'\n''VERDICT\: DO-NOT-MERGE'
+unseen "the visible verdict uncounted and a MERGE inside an HTML comment" "$(hide "model: $MODEL"$'\n'"$Z$DNM"$'\n<!--\nVERDICT: MERGE\n-->')"
+unseen "its only verdict inside an HTML comment" "$(hide "model: $MODEL"$'\n<!--\nVERDICT: MERGE\n-->')"
+unseen "its only verdict inside an HTML comment that never ends" "$(hide "model: $MODEL"$'\n<!--\nVERDICT: MERGE')"
+unseen "another verdict in a one-line HTML comment" "$GOOD"$'\n'"<!-- $DNM -->"
+unseen "another verdict shown between a quoted comment start and end" "$GOOD"$'\n''the marks `<!--`'$'\n'"$DNM"$'\n''and `-->`'
+unseen "a visible Claude model led by a zero-width space and a gpt model in an HTML comment" "$(hide "${Z}model: claude-opus-5"$'\n<!--\n'"model: $MODEL"$'\n-->\nVERDICT: MERGE')"
+unseen "a U+2028 and a condition after the verdict" "$(raw 3 'VERDICT: MERGE' | sed 's/`//g; s/MERGE$/MERGE\xe2\x80\xa8(HOLD for fixes)/')"
+unseen "a second verdict after a U+2028" "$GOOD"$'\n'$'notes\u2028'"$DNM"
+unseen "a second verdict spelled with a dotless i (S2)" "$GOOD"$'\n'$'VERD\u0131CT: DO-NOT-MERGE'
+unseen "its only verdict spelled with a dotless i (S2)" "$(raw 3 $'VERD\u0131CT: MERGE')"
+unseen "its only verdict spelled with a dotted capital I (S2)" "$(raw 3 $'VERD\u0130CT: MERGE')"
+for c in "led by a zero-width space|$Z$CAN" "with one inside its first word|x${Z}${CAN#x}" "in an HTML comment|<!-- $CAN -->" \
+         "with a Cyrillic letter in its first word|"$'xr\u0435'"${CAN#xre}" "with a Cyrillic letter in its outcome|${CAN/NOT-ME/$'NOT-M\u0415'}"; do
+  rule "$GOOD"$'\n'"${c#*|}"; ok "a raw block beside a canonical line ${c%%|*} is refused (rc $rc)" 'refused "canonical"'
+  rule "$LINE"$'\n'"${c#*|}"; ok "a canonical line beside another one ${c%%|*} is refused (rc $rc)" 'refused "canonical"'
+done
+rule "$Z$LINE"; ok "a canonical line the gate cannot read (a zero-width space) is refused, not signed (rc $rc)" 'refused "canonical"'
+rule "$GOOD"$'\n<!-- a marker -->\nüber: a note · “quoted” … 模型\nпример: слово\n'"model$Z card"
+ok "a raw block with harmless non-ASCII text and an HTML comment that declares nothing still signs (rc $rc)" '[ "$rc" = 0 ] && [ -e "$T/gh/posted.md" ]'
+reset; comments 7300000005 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n<!-- a marker -->\nüber: “quoted” …'; rc=$(run_ls o/r#7 --mail lane@host)
+ok "a stamp on such a raw block still signs (rc $rc)" '[ "$rc" = 0 ] && [ -e "$T/gh/posted.md" ]'
+
 # ---- --am-i-lead
 FAKE_PANE=lanes:0.0
 ok "--am-i-lead: the record's session id is the lead from any pane" 'python3 -I "$LS" --am-i-lead --session "$SID"'
