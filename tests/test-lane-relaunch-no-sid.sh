@@ -133,7 +133,7 @@ rel; rc=$?
 rm "$T/st/nops"; "${E[@]}" bash "$REG" indir nosid > "$T/out" 2>&1; rc=$?
 [ "$rc" = 1 ] && [ ! -s "$T/out" ] && ok "…exit 1 still means that no Claude is there" || bad "indir, none: rc=$rc [$(cat "$T/out")]"
 
-fresh; ln -s "$T/work/b" "$T/work/l"; reg record nosid --cwd "$T/work/b"; reg record else --cwd "$T/work/a" --parked yes; reg record twin --cwd "$T/work/l" --parked yes; running 8100 "$T/work/b"
+fresh; ln -s "$T/work/b" "$T/work/l"; reg record nosid --cwd "$T/work/b"; reg record zelse --cwd "$T/work/a" --parked yes; reg record twin --cwd "$T/work/l" --parked yes; running 8100 "$T/work/b"
 rel; rc=$?
 [ "$rc" = 1 ] && none && grep -qxF "$held; lane twin's record names this directory too, so it may be that one" "$T/out" && ok "a directory that another record names too: the line says it is shared, and with whom" || bad "shared: rc=$rc [$(cat "$T/out")]"
 
