@@ -34,6 +34,7 @@ EOF
 cat > "$STUBS/ask" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS/ask.argv"
+printf '%s %s\n' "${ASK_WHO-<unset>}" "$1" >> "$CALLS/ask.who"   # the asker name each call carries (F1)
 # ask-refuse-first: the gateway refuses the first card of the run (a lint rule), takes the next
 if [ -e "$ASK_REFUSE" ] && [ "$(wc -l < "$CALLS/ask.argv")" = 1 ]; then exit 1; fi
 case "$1" in
@@ -83,7 +84,7 @@ reset_calls() { rm -f "$CALLS"/*; }
 count() { if [ -f "$CALLS/$1" ]; then grep -c -- "$2" "$CALLS/$1"; else echo 0; fi; }   # grep -c prints 0 itself on no match
 # run <now>: one tick; the line it printed is in $OUT
 run() {
-  OUT=$(env PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
+  OUT=$(env -u ASK_WHO PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
     ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="${LOG_ENV-$LOG}" HOME="${RUN_HOME:-$HOME}" \
     LEAD_OUTPUT_STATE="$T/state" CHECKS_DIR="$T/checks" LEAD_OUTPUT_RECORD="$T/lead.session" \
     LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
@@ -94,7 +95,7 @@ run() {
 }
 # run_split <now>: the same tick, stdout in $OUT and stderr in $T/stderr
 run_split() {
-  OUT=$(env PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
+  OUT=$(env -u ASK_WHO PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
     ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="${LOG_ENV-$LOG}" HOME="${RUN_HOME:-$HOME}" \
     LEAD_OUTPUT_STATE="$T/state" CHECKS_DIR="$T/checks" LEAD_OUTPUT_RECORD="$T/lead.session" \
     LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
@@ -136,6 +137,7 @@ t "Slack: the token is in no argv (all three call logs exist)" bash -c "test -s 
 t "Slack: the token reached curl on stdin, as a header" grep -qF "Authorization: Bearer $TOKEN" "$CALLS/curl.stdin"
 t "Slack: the token is not on the line" bash -c "! printf '%s' \"\$1\" | grep -qF '$TOKEN'" _ "$OUT"
 t "both stale: one card filed" test "$(count ask.argv '^add ')" = 1
+t "F1: the card is filed under the name it is withdrawn by (the unit sets no ASK_WHO)" grep -qx 'lead-output add' "$CALLS/ask.who"
 t "card: keyed, merged on repeat" grep -q -- '--key dreamteam:lead-output' "$CALLS/ask.argv"
 t "card: the quiet time is the fresher output's age" grep -q -- "--title Look at the fleet lead: no output for 90+ min" "$CALLS/ask.argv"
 t "nothing is typed into the lead's pane" test "$(count tmux.argv send-keys)" = 0
@@ -162,6 +164,7 @@ t "recovery: the stall is over" has "stall recorded earlier is over"
 t "recovery: state cleared" test ! -e "$T/state/lead-output.stall"
 t "e316: recovery withdraws the card that was filed, by its id, with why" bash -c "grep -qE -- '^withdraw ab12cd34 --who lead-output --why The lead takes turns again' '$CALLS/ask.argv'"
 t "e316: ... and the line says so" has "card ab12cd34 withdrawn"
+t "F1: the withdraw carries the same name" grep -qx 'lead-output withdraw' "$CALLS/ask.who"
 reset_calls; run "$((NOON + 1500))"
 t "e316: once withdrawn, never again" test "$(count ask.argv .)" = 0
 reset_calls; outputs "$((NOON + 7200))" 60 60; run "$((NOON + 7200))"
