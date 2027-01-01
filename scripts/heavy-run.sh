@@ -41,6 +41,16 @@
 # HEAVY_RUN_QPOLL_MIN, default 30: a test seam). Each look
 # starts ONE python3 for every ticket and holder file (qread; Flow ad0149a0 item nine: it was one per live ticket every 2 s), and
 # between looks a waiter starts only sleep and flock (a small or long one also reads MemAvailable: sed and head).
+# THE JOB'S LEFTOVERS (Flow d7eec8fa): a job's processes end with its slot. The job runs with HEAVY_RUN_JOB_IDS naming a
+# token of its own (appended, ':'-joined, to one it inherited from an enclosing job), and every process it starts inherits
+# it, whatever process group, session or parent it ends up in (a setsid child, an orphan of pid 1, a transient scope run
+# in place). When the job ends, by its own exit, at its cap, or on a signal to this wrapper, every live process of this
+# account whose environment carries the token gets TERM, then KILL after HEAVY_RUN_KILL_GRACE seconds (default 10,
+# 0-300), and only then is the slot let go; the run says how many it ended ("N process(es) outlived the job") and
+# keeps its own status. Stopping the top process and its group alone let children outlive the slot (a --small ticket's
+# capped children ran 4 min past it; orphaned loops held a host's load at 15). A process the job did not start, or one
+# that cleared its environment, is not touched; a --detach run started from inside a job is a ticket of its own and
+# does not carry the token. Without python3 the run says it could not look, and the job's leftovers keep running.
 # Test seams, ignored when unset: HEAVY_RUN_PROC (default /proc: where qread reads a waiter's stat and cgroup for the
 # frozen rule) and HEAVY_RUN_CGROOT (default /sys/fs/cgroup: where it reads cgroup.freeze).
 #
@@ -926,6 +936,49 @@ if [ "$NEXTSET" = 1 ]; then
   fi
   HOST=""
 fi
+# THE JOB'S LEFTOVERS (see the header): end every live process of this account whose environment names $JOBID in
+# HEAVY_RUN_JOB_IDS: TERM (a process found later gets it then), KILL to what is left after $GRACE s, then up to 5 s for it
+# to go. The look rereads each environment, so a reused pid is never taken for the job's. Prints one line when it ended any.
+LEFTPY='import os, sys, time, signal
+tok, grace, me = sys.argv[1].encode(), int(sys.argv[2]), os.getpid()
+def find():
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) in (me, os.getppid()): continue
+        try:
+            with open("/proc/" + d + "/environ", "rb") as f: env = f.read()
+        except OSError: continue
+        for e in env.split(b"\0"):
+            if e.startswith(b"HEAVY_RUN_JOB_IDS=") and tok in e[18:].split(b":"):
+                out.append(int(d)); break
+    return out
+def send(sig, ps):
+    for p in ps:
+        try: os.kill(p, sig)
+        except OSError: pass
+seen, left = [], find()
+end = time.monotonic() + grace
+while left:
+    new = [p for p in left if p not in seen]; seen += new; send(signal.SIGTERM, new)
+    if time.monotonic() >= end: break
+    time.sleep(0.1); left = find()
+killed = len(left)
+send(signal.SIGKILL, left); end = time.monotonic() + 5
+while left and time.monotonic() < end:
+    time.sleep(0.1); left = find(); send(signal.SIGKILL, left)
+print(len(seen), killed, len(left), ",".join(map(str, seen[:10])), ",".join(map(str, left[:10])))'
+leftovers() {
+  local out n k l pids lpids
+  out=$(python3 -I -c "$LEFTPY" "$JOBID" "$GRACE" 2>/dev/null) && read -r n k l pids lpids <<< "$out" && [[ "$n" =~ ^[0-9]+$ ]] \
+    || { echo "heavy-run: could not look for processes the job left (python3); any it left keep running" >&2; return 0; }
+  [ "$n" = 0 ] && return 0
+  local s=es; [ "$n" = 1 ] && s=""
+  local msg="heavy-run: $n process$s outlived the job (pid $pids): ended with TERM"
+  [ "$k" = 0 ] || msg="$msg; $k needed KILL after ${GRACE}s"
+  echo "$msg" >&2
+  [ "$l" = 0 ] || echo "heavy-run: $l still alive after KILL (pid $lpids)" >&2
+  return 0
+}
 # the same run again, for the unit or under the cap: its own options, never --detach, always --attached
 again() { AGAIN=(--wait "$WAIT" --who "$WHO" --attached); [ -z "$HOST" ] || AGAIN+=(--host "$HOST"); [ "$DIRSET" = 0 ] || AGAIN+=(--dir "$DIR"); [ "$CLASS" = heavy ] || AGAIN+=("--$CLASS")
   [ "$SHARDSET" = 0 ] || AGAIN+=(--shard "$SHARD")
@@ -939,6 +992,7 @@ if [ -n "$DETACH" ]; then
   unit="heavy-run-$(printf '%s' "$WHO" | LC_ALL=C tr -c 'A-Za-z0-9_-' '_' | head -c 40)-$(date +%s)-$$"
   # a session's ~/.claude entries (its rm-guard shim) do not go into the unit: a suite that forbids touching ~/.claude fails on them
   left=$PATH:; PATH=""; while [ -n "$left" ]; do e=${left%%:*}; left=${left#*:}; case $e in "$HOME/.claude"|"$HOME/.claude/"*) ;; *) PATH+="${PATH:+:}$e" ;; esac; done
+  unset HEAVY_RUN_JOB_IDS   # a detached run is a ticket of its own, never an enclosing job's leftover (THE JOB'S LEFTOVERS)
   envs=(-E "PATH=$PATH"); for v in ${!HEAVY_RUN_@}; do envs+=(-E "$v=${!v}"); done
   "${HEAVY_RUN_SYSTEMD_RUN:-systemd-run}" --user --collect --quiet --unit="$unit" --working-directory="$PWD" "${envs[@]}" \
     -p "StandardOutput=append:$DETACH" -p "StandardError=append:$DETACH" -- \
@@ -1934,12 +1988,15 @@ else echo "heavy-run: no $LTR; the job runs with the TMPDIR it inherited" >&2; f
 # The admission lock (fd $AFD) stays held from the reading to the launch; the job never gets it. Right after the launch the
 # settle record is written again, so the window runs from the job's own first process, however slow the launch was
 # (see THE SETTLE RECORD in the header), and only then does the lock leave this wrapper.
+# THE JOB'S LEFTOVERS (see the header): the job's token, inherited by every process it starts
+ts=${EPOCHREALTIME:-}; JOBID="j$$x${ts//[!0-9]/}x$RANDOM"; JOBIDS="${HEAVY_RUN_JOB_IDS:+$HEAVY_RUN_JOB_IDS:}$JOBID"   # EPOCHREALTIME may be unset (set -u; 20u)
+GRACE=${HEAVY_RUN_KILL_GRACE:-10}; [[ "$GRACE" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$GRACE))" -le 300 ] || GRACE=10; GRACE=$((10#$GRACE))
 held_at=$SECONDS
 if env --default-signal=HUP,INT,PIPE true 2>/dev/null; then
-  env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &
+  HEAVY_RUN_JOB_IDS=$JOBIDS env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&- {AFD}>&- <&0 &
 else
   echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2
-  "${JOB[@]}" 9>&- {AFD}>&- <&0 &
+  HEAVY_RUN_JOB_IDS=$JOBIDS "${JOB[@]}" 9>&- {AFD}>&- <&0 &
 fi
 jp=$!; stop=0; r=0; spid=""; reaped=0
 # Set before anything else runs: a signal during the record write below would otherwise end this wrapper, free the slot and
@@ -1971,6 +2028,7 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
   stop=0
 done
 [ -z "$spid" ] || { kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; }
+leftovers   # every process the job left, ended before the slot is let go (THE JOB'S LEFTOVERS)
 if [ "$HOLDMAX" != 0 ] && { [ "$r" = 124 ] || [ "$r" = 137 ]; } && [ $((SECONDS - held_at)) -ge "$HOLDMAX" ]; then
   echo "heavy-run: stopped at the hold cap (${HOLDMAX}s, HEAVY_RUN_MAX_HOLD): one job never holds a gate host longer; split it" >&2
 fi
