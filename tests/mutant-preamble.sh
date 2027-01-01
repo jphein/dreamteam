@@ -8,20 +8,21 @@ if [ "$#" -gt 0 ]; then
   printf 'usage: %s does not take: %s (the top of the file says what it takes); nothing was run\n' "${0##*/}" "$(printf '%q ' "$@")" >&2; exit 2
 fi
 mutant_hr=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/heavy-run.sh
-# Inside a ticket: a process above this one is a heavy-run that holds a --small or --long slot now (slot 1 is the lock itself, slot K
-# is LOCK.K). The lock is the proof, read from /proc. The heavy slot does not count: heavy-run takes no mutants there. A lock that is
+# Inside a ticket: a process above this one is a heavy-run that holds a --small or --long slot now: the small lock or a small slot
+# K (LOCK.K, the small class has slots), or the long lock (the long class has one slot, so a long LOCK.K is no ticket). The lock
+# is the proof, read from /proc. The heavy slot does not count: heavy-run takes no mutants there. A lock that is
 # not the usual one does not either. The usual ones are read from heavy-run's own text; not found there, no run counts as a ticket.
 mutant_in_ticket() {
   local p=$PPID cmd l fd k locks
-  mapfile -t locks < <(grep -oE '\{HEAVY_RUN_(SMALL|LONG)_LOCK:-\$HOME/[^}"]+' "$mutant_hr" | sed 's/^[^/]*//' | sort -u)
+  mapfile -t locks < <(grep -oE '\{HEAVY_RUN_SMALL_LOCK:-\$HOME/[^}"]+' "$mutant_hr" | sed 's/^[^/]*//' | sort -u \
+    | while read -r l; do for k in "" .2 .3 .4 .5 .6 .7 .8; do printf '%s%s\n' "$l" "$k"; done; done
+    grep -oE '\{HEAVY_RUN_LONG_LOCK:-\$HOME/[^}"]+' "$mutant_hr" | sed 's/^[^/]*//' | sort -u)
   while [ "${p:-0}" -gt 1 ]; do
     cmd=(); mapfile -d '' -t cmd < "/proc/$p/cmdline"
     if [ "$(basename -- "${cmd[1]:-none}")" = heavy-run.sh ]; then
       for l in "${locks[@]}"; do
         for fd in "/proc/$p/fd/"*; do
-          for k in "" .2 .3 .4 .5 .6 .7 .8; do
-            [ "$fd" -ef "$HOME$l$k" ] && grep -qE 'FLOCK +ADVISORY +WRITE' "/proc/$p/fdinfo/${fd##*/}" && return 0
-          done
+          [ "$fd" -ef "$HOME$l" ] && grep -qE 'FLOCK +ADVISORY +WRITE' "/proc/$p/fdinfo/${fd##*/}" && return 0
         done
       done
     fi
