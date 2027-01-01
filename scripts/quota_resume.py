@@ -571,8 +571,9 @@ def look(raw):
     if box is None or box < 2:
         return None
     text = "\n".join(lines)
-    # the stall must be the LATEST output block: the last bullet line (any of BULLETS) before the box
-    bullets = [i for i in range(box) if lines[i].lstrip().startswith(BULLETS)]
+    # the stall must be the LATEST output block: the last bullet line (any of BULLETS) before the box.
+    # A real bullet starts at column 0; an indented one is a quote inside a block (a report), not a block.
+    bullets = [i for i in range(box) if lines[i].startswith(BULLETS)]
     block = lines[bullets[-1]:box] if bullets else []
     collapsed = " ".join(" ".join(block).split())
     start = bullets[-1] if bullets else box
