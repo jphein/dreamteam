@@ -198,8 +198,16 @@ block() {
 [ "$BUDGET" -le 0 ]          && block "no budget for another agent (need ${PER_AGENT}+${BALLOON}MiB headroom)."
 
 # Count cap last — uses `claude agents --json` (real status), pgrep fallback (see lib.sh).
+# The CLI's wait spends from the hook's budget too (TOOLING-FRICTION 2026-12-24 12:28: with its own 4 s on top of a
+# slow start it ran the gate past the hook limit, and a timed-out hook drops the spawn): it gets what is left after
+# POST_COUNT_MS for the steps that follow, at most 4 s; under CLI_MIN_MS it is not asked and the process count alone
+# decides, as when the CLI is unavailable. That is an admission change: a CLI count above the process count is not
+# seen when the gate is that late.
+POST_COUNT_MS=1000; CLI_MIN_MS=500
+cli_ms=$(( $(left_ms) - POST_COUNT_MS )); [ "$cli_ms" -gt 4000 ] && cli_ms=4000
+if [ "$cli_ms" -lt "$CLI_MIN_MS" ]; then CLI_WAIT=0; else CLI_WAIT=$(printf '%d.%03d' $(( cli_ms / 1000 )) $(( cli_ms % 1000 ))); fi
 NAGENTS_RC=0
-if command -v count_agents >/dev/null 2>&1; then NAGENTS=$(count_agents) || NAGENTS_RC=$?; else
+if command -v count_agents >/dev/null 2>&1; then NAGENTS=$(count_agents "$CLI_WAIT") || NAGENTS_RC=$?; else
   NAGENTS=$(pgrep -fc 'claude/versions' 2>/dev/null || true); NAGENTS=${NAGENTS:-0}; fi
 # the count enters arithmetic only as a plain decimal in 0..100000 (leading zeros are decimal: 08 is 8, 010 is 10); an
 # empty, signed, fractional, hex, spaced, multi-line or oversized answer, or a count_agents that failed, is a BLOCK:

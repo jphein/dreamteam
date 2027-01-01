@@ -82,11 +82,13 @@ dreamteam_current_team() {
 #              background sessions are often parked/stale (observed: a 10-day-old entry)
 #              and aren't RAM consumers; any blocked session with a LIVE process is
 #              already counted by pgrep. Excluding them avoids ghost-inflation of the cap.
-# Bounded with `timeout` so a slow/hung CLI never stalls a hook.
+# Bounded with `timeout` so a slow/hung CLI never stalls a hook. $1: the CLI's wait in seconds (default 4); 0 = the
+# CLI is not asked and the pgrep count is the answer, as when the CLI is unavailable (mem-gate passes what its hook
+# budget has left: TOOLING-FRICTION 2026-12-24 12:28).
 count_agents() {
-  local cli pg
+  local cli="" pg wait="${1:-4}"
   pg=$(pgrep -af 'claude/versions' 2>/dev/null | grep -vc ' agents ' || true); pg=${pg:-0}
-  cli=$(timeout 4 claude agents --json 2>/dev/null \
+  [ "$wait" = 0 ] || cli=$(timeout "$wait" claude agents --json 2>/dev/null \
         | jq '[.[] | (.state // .status // "active") as $s | select($s != "done" and $s != "blocked")] | length' 2>/dev/null)
   if [ -n "$cli" ] && [ "$cli" -ge 0 ] 2>/dev/null; then
     [ "$pg" -gt "$cli" ] && cli=$pg
