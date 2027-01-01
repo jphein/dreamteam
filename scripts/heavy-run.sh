@@ -104,9 +104,9 @@
 # on serialhub could run its mutant records nowhere on its own host, the perturb bar refusing them as heavy jobs and this
 # refusal as small ones); there --small runs as on any other host, perturb and mutant jobs included. An empty
 # HEAVY_RUN_LANE_HOSTS makes every gate host gate-only, as before. The job runs as `ionice -c3 nice -n 15 -- CMD`. Small jobs run
-# one at a time through their OWN lock, HEAVY_RUN_SMALL_LOCK (default ~/.cache/heavy-small.lock), with the same queue,
-# holder file and waits as the heavy lock, which they never touch: a small job never waits on a heavy one, nor a heavy
-# one on it. --probe --small asks the small lock. --detach, --wait, --who and the cap behave as for a heavy job.
+# through their OWN lock, HEAVY_RUN_SMALL_LOCK (default ~/.cache/heavy-small.lock), one at a time unless this host's overlay
+# gives the small class more slots (SMALL SLOTS below), with the same queue, holder file and waits as the heavy lock, which
+# they never touch: a small job never waits on a heavy one, nor a heavy one on it. --probe --small asks the small lock. --detach, --wait, --who and the cap behave as for a heavy job.
 # The class is named wherever a run says where and how it runs: the pick line (`heavy-run: on this host (NAME), class
 # small`; with --host, `heavy-run: on HOST (...), class heavy`), the holder file (`class=small` or `class=heavy`) and a
 # detached unit's first log line (`heavy-run: unit UNIT, class C, started TIME`).
@@ -116,8 +116,13 @@
 #   still counts against slot 1), slot K is LOCK.K, each with its own holder file (LOCK.holder, LOCK.K.holder). N is
 #   HEAVY_RUN_SLOTS, else this host's short name in HEAVY_RUN_HOST_SLOTS (default "serialhub=2 gpu0=2 gpu1=2"), else 1;
 #   1-8, else 22. The queue stays one line: the run with K live tickets ahead takes a free slot only while more than K
-#   are free, so arrival order holds. The taken slot's lock is moved to fd 9, which the job never gets. A small job has
-#   one slot always.
+#   are free, so arrival order holds. The taken slot's lock is moved to fd 9, which the job never gets.
+# - SMALL SLOTS (2027-01-01): the small class takes N slots the same way (slot 1 the small lock, slot K LOCK.K, the same
+#   queue, slice and --queue/--probe counts). N is .heavyRun.smallSlots of THIS tree's config.json merged with this host's
+#   overlay (scripts/lib/config_merge.py, the host by its own name: DREAMTEAM_HOST is not read here); absent, 1; anything
+#   but 1-8 is 22. No caller variable raises it: HEAVY_RUN_CONFIG is not read for it, and HEAVY_RUN_SMALL_SLOTS (the tests)
+#   may only lower it; a value that is not 1-8 or not lower is ignored. An overlay that config_merge.py calls invalid
+#   gives 1. HEAVY_RUN_SLOTS and HEAVY_RUN_HOST_SLOTS stay the heavy class's.
 # - HOLD CAP: a heavy job holds its slot at most HEAVY_RUN_MAX_HOLD seconds (0 = no cap; this cap is
 #   for heavy jobs only). Unset, it is 3600, or 7200 for a FULL RUN (Flow 767715af: two green full runs were killed at 3600): a CMD
 #   word, or a line that is not a comment in the script CMD runs (found as for the PERTURB BAR, one level), names
@@ -1163,6 +1168,16 @@ if [ "$CLASS" = heavy ]; then
     for e in ${HEAVY_RUN_HOST_SLOTS-serialhub=2 gpu0=2 gpu1=2}; do [ "${e%%=*}" != "$MES" ] || SLOTS=${e#*=}; done
   fi
   [[ "$SLOTS" =~ ^[1-8]$ ]] || { echo "heavy-run: slots must be 1-8 (HEAVY_RUN_SLOTS, HEAVY_RUN_HOST_SLOTS): $(clean "$SLOTS" 20)" >&2; exit 22; }
+elif [ "$CLASS" = small ]; then   # SMALL SLOTS (see the header): this tree's overlay only; a caller variable may only lower it
+  SS=""
+  if mj=$(env -u DREAMTEAM_HOST python3 -I "$HR_ROOT/scripts/lib/config_merge.py" "$HR_ROOT/config.json" 2>/dev/null); then
+    SS=$(jq -r 'if (.heavyRun | type) == "object" and (.heavyRun | has("smallSlots"))
+                then (.heavyRun.smallSlots | if type == "number" then tostring else "not a number: " + tojson end) else "" end' <<<"$mj" 2>/dev/null)
+  fi
+  [ -n "$SS" ] || SS=1
+  [[ "$SS" =~ ^[1-8]$ ]] || { echo "heavy-run: the host overlay's .heavyRun.smallSlots must be 1-8: $(clean "$SS" 40)" >&2; exit 22; }
+  SLOTS=$SS
+  if [[ "${HEAVY_RUN_SMALL_SLOTS:-}" =~ ^[1-8]$ ]] && [ "$HEAVY_RUN_SMALL_SLOTS" -lt "$SLOTS" ]; then SLOTS=$HEAVY_RUN_SMALL_SLOTS; fi
 fi
 slotlock() { if [ "$1" = 1 ]; then printf '%s' "$LOCK"; else printf '%s.%s' "$LOCK" "$1"; fi; }
 for ((k = 2; k <= SLOTS; k++)); do
@@ -2051,7 +2066,7 @@ while :; do   # a passed-on signal ends a wait early: wait again for the job's o
   if [ -n "$spid" ]; then wait -n -p dp "$jp" "$spid"; w=$?; else wait "$jp"; w=$?; fi
   if [ -n "$spid" ] && [ "${dp:-}" = "$spid" ]; then   # a signal leaves dp unset (bash), so ${dp:-}
     spid=""
-    [ "$SWARN" -ge "$SCAP" ] || echo "heavy-run: past ${SWARN}s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): every small job on this host waits behind this one; run a job this long with --long" >&2
+    [ "$SWARN" -ge "$SCAP" ] || echo "heavy-run: past ${SWARN}s on a small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): a small slot is held past 15 min; run a job this long with --long" >&2
     continue
   fi
   # 127 from a wait AFTER the job was reaped (a signal ended the wait that collected it) is wait's own "no such job":
