@@ -988,49 +988,122 @@ case "$t" in "$HOME/.cache/hr/"??????) ok "lane-tmp: a --small job's TMPDIR is ~
 sed -n 1p "$T/priolt" 2>/dev/null | grep -q '^ionice -c3 nice -n 15 -- bash -c ' \
   && ok "lane-tmp: a --small job is still CMD under ionice -c3 nice -n 15" || bad "lane-tmp --small priority: [$(tr '\n' ' ' < "$T/priolt" 2>/dev/null)]"
 
-# 18m. a mutant-ok gate host (HEAVY_RUN_MUTANT_HOSTS, a HOST LIST, default empty; Flow 654c8f86): a heavy perturb or
-# mutant job aimed at a gate host on that list runs there, through the same lock and queue as any heavy job; every other
-# gate host keeps the bar (22), and so does --host auto (it may pick an unflagged one); a bad entry is 22; the list goes
-# with a --host run (ssh carries no environment). Host names are the stub's.
+# 18m. a mutant-ok gate host (Flow 654c8f86; r2: the set is HOST-OWNED): a heavy perturb or mutant job aimed by name at
+# a gate host runs there only when the host that checks the bar lists it in its OWN mutant-ok file (MUTOK_FILE, a
+# constant in the script, owned by MUTOK_OWNER and writable by that owner only), never from a caller's environment and
+# never over ssh. HEAVY_RUN_MUTANT_HOSTS only NARROWS: an entry the file does not list is ignored and said; set and
+# empty turns mutant runs off. The host the lead gates on (MUTOK_NEVER) refuses even when its file lists it. The job
+# takes the same lock and queue as any heavy job; every other gate host keeps the bar (22), and so does --host auto.
+# Host names are the stub's. The fixture is a copy of the script whose file is $T/mutok/<stub short name>, owned by us.
+M18="$T/m18"; mkdir -p "$M18/scripts" "$T/mutok"; ln -s "$R/scripts/lib" "$M18/scripts/lib"
+awk -v f="MUTOK_FILE=$T/mutok/\$(hostname -s)" -v u="MUTOK_OWNER=$(id -u)" '
+  /^MUTOK_FILE=/ { print f; nf++; next } /^MUTOK_OWNER=/ { print u; no++; next } { print }
+  END { exit !(nf == 1 && no == 1) }' "$S" > "$M18/scripts/heavy-run.sh"; rc=$?
+S18="$M18/scripts/heavy-run.sh"
+[ $rc -eq 0 ] && ok "18m fixture: one MUTOK_FILE line and one MUTOK_OWNER line, pointed at the stub hosts' files" || bad "18m fixture: no single MUTOK_FILE and MUTOK_OWNER line in the script (awk rc $rc)"
+# the path and the owner are literal constants in the script itself: nothing a caller sets can move them
+grep -qx 'MUTOK_FILE=/etc/heavy-run/mutant-ok-hosts' "$S" && ok "18m: MUTOK_FILE is a literal constant, /etc/heavy-run/mutant-ok-hosts" || bad "18m: no literal MUTOK_FILE=/etc/heavy-run/mutant-ok-hosts line"
+grep -qx 'MUTOK_OWNER=0' "$S" && ok "18m: MUTOK_OWNER is a literal constant, 0" || bad "18m: no literal MUTOK_OWNER=0 line"
+mf() { printf '%s\n' "$2" > "$T/mutok/$1"; chmod 644 "$T/mutok/$1"; }   # a stub host's own file: host, text
+mfclear() { rm -f "$T/mutok/"*; }
+rm -f t18h/ran-p; mfclear
+mf gm "gm"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18m1"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "18m: a heavy perturb job on a gate host its own mutant-ok file lists: runs" || bad "18m flagged: rc $rc $(cat "$T/e18m1")"
 rm -f t18h/ran-p
-hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" bash "$S" --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18m1"; rc=$?
-[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "18m: a heavy perturb job on a mutant-ok gate host runs" || bad "18m flagged: rc $rc $(cat "$T/e18m1")"
-rm -f t18h/ran-p
-hn gm HEAVY_RUN_HOSTS="go gm.example.lan" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="go;GM.example.lan." bash "$S" --wait 20 -- bash t18h/job-m.sh 2> "$T/e18m2"; rc=$?
+mf gm "go;GM.example.lan."
+hn gm HEAVY_RUN_HOSTS="go gm.example.lan" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 20 -- bash t18h/job-m.sh 2> "$T/e18m2"; rc=$?
 [ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "18m: by its gate identity (case, domain, root dot, a ; list), a job script that runs a perturb" || bad "18m identity: rc $rc $(cat "$T/e18m2")"
 rm -f t18h/ran-p
+mf go "gm"; mf gm "gm"
 for c in "go|--wait 5 --" "gm|--host go --wait 5 --" "gm|--host auto --wait 5 --"; do
   IFS='|' read -r me w <<< "$c"
   # shellcheck disable=SC2086
-  hn "$me" HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" bash "$S" $w bash t18h/perturb-y.sh 2> "$T/e18m3"; rc=$?
+  hn "$me" HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" $w bash t18h/perturb-y.sh 2> "$T/e18m3"; rc=$?
   [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'never runs on a gate host' "$T/e18m3" \
     && ok "18m: an unflagged target beside a mutant-ok host (on $me, $w): still barred (22)" || bad "18m unflagged [$me $w]: rc $rc $(cat "$T/e18m3")"
 done
-hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m4"; rc=$?
-[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && ok "18m: no list (the default): every gate host keeps the bar" || bad "18m default: rc $rc $(cat "$T/e18m4")"
-hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm,bad/name" bash "$S" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m5"; rc=$?
+mfclear
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m4"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && ok "18m: no file (the default): every gate host keeps the bar" || bad "18m default: rc $rc $(cat "$T/e18m4")"
+# the caller's environment never adds a host: no file there, or a file that lists another host
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m8"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'HEAVY_RUN_MUTANT_HOSTS names gm, which this host.s mutant-ok file does not list: ignored' "$T/e18m8" \
+  && ok "18m: caller env adds a host (no file on it): still 22, the entry said ignored" || bad "18m env adds (no file): rc $rc $(cat "$T/e18m8")"
+mf gm "go"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="go gm" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m9"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'HEAVY_RUN_MUTANT_HOSTS names gm, which' "$T/e18m9" \
+  && ok "18m: caller env adds a host its file does not list (the file lists another): still 22, said" || bad "18m env adds (other listed): rc $rc $(cat "$T/e18m9")"
+# the caller's environment narrows: honoured (another host only, or set and empty: off); naming the host keeps it
+mf gm "go gm"
+for v in "go" ""; do
+  hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="$v" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m10"; rc=$?
+  [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'never runs on a gate host' "$T/e18m10" \
+    && ok "18m: caller narrows (HEAVY_RUN_MUTANT_HOSTS='$v'): honoured, 22" || bad "18m narrow '$v': rc $rc $(cat "$T/e18m10")"
+done
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" bash "$S18" --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18m11"; rc=$?
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && ok "18m: caller env names a host its file lists: it runs" || bad "18m narrow keeps: rc $rc $(cat "$T/e18m11")"
+rm -f t18h/ran-p
+mf gm "gm"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm,bad/name" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m5"; rc=$?
 [ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'HEAVY_RUN_MUTANT_HOSTS holds an entry that is not a host name: bad/name' "$T/e18m5" \
   && ok "18m: a bad entry in the mutant list: 22, said, CMD not run" || bad "18m bad entry: rc $rc $(cat "$T/e18m5")"
+mf gm "gm bad/name"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m12"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -qF "$T/mutok/gm holds an entry that is not a host name: bad/name" "$T/e18m12" \
+  && ok "18m: a bad entry in the host's own file: 22, the file named" || bad "18m bad file entry: rc $rc $(cat "$T/e18m12")"
+# a file its owner is not alone in writing is not the host's: ignored, said
+mf gm "gm"; chmod 664 "$T/mutok/gm"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m13"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'mutant-ok file .* ignored' "$T/e18m13" \
+  && ok "18m: a group-writable mutant-ok file: ignored, said, 22" || bad "18m not host-owned: rc $rc $(cat "$T/e18m13")"
+# a file owned by another uid than MUTOK_OWNER is not the host's either (a second copy whose owner is not us)
+awk -v u="MUTOK_OWNER=$(( $(id -u) + 1 ))" '/^MUTOK_OWNER=/ { print u; next } { print }' "$S18" > "$M18/scripts/heavy-run-o.sh"
+mf gm "gm"
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$M18/scripts/heavy-run-o.sh" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m17"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'mutant-ok file .* ignored: not owned by uid' "$T/e18m17" \
+  && ok "18m: a mutant-ok file another uid owns: ignored, said, 22" || bad "18m wrong owner: rc $rc $(cat "$T/e18m17")"
+# the host the lead gates on (MUTOK_NEVER, serialhub) refuses even when its own file lists it
+mf serialhub "serialhub"
+hn serialhub HEAVY_RUN_HOSTS="go serialhub" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 5 -- bash t18h/perturb-y.sh 2> "$T/e18m14"; rc=$?
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && grep -q 'the host the lead gates on' "$T/e18m14" \
+  && ok "18m: the host the lead gates on refuses though its own file lists it (22)" || bad "18m pinned: rc $rc $(cat "$T/e18m14")"
 # the same queue: with the heavy lock held, a mutant job there waits its turn (--wait 0: 75), never ahead of it
+mf gm "gm"
 flock "$L" sleep 3 & BG=$!; waitfor "! flock -n '$L' true"
-hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" bash "$S" --wait 0 -- bash t18h/perturb-y.sh 2> "$T/e18m6"; rc=$?
+hn gm HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" bash "$S18" --wait 0 -- bash t18h/perturb-y.sh 2> "$T/e18m6"; rc=$?
 [ $rc -eq 75 ] && [ ! -e t18h/ran-p ] && ok "18m: the heavy lock held: a mutant job on a mutant-ok host is 75 at --wait 0, not run ahead" || bad "18m queue: rc $rc $(cat "$T/e18m6")"
 wait $BG 2>/dev/null; BG=""   # never kill flock(1) here: its sleep child would keep the heavy lock
-# the list goes with a --host run: the far side (this stub ssh drops the list, as ssh carries no environment) reads it again
+# ssh carries no list: the far side reads its own file. The stub drops the environment as ssh does and logs each
+# command it is given, so a list written into the command would show.
 cat > "$T/ssh18m" <<'EOF'
 #!/usr/bin/env bash
 while [ "${1:-}" = -o ]; do shift 2; done
 h=$1; shift
-echo "$h" >> "$STUB_LOG"
+echo "$h" >> "$STUB_LOG"; printf '%s\n' "$*" >> "$STUB_CMDS"
 mkdir -p "$STUB_HOSTS/$h"
 exec env -u HEAVY_RUN_MUTANT_HOSTS -u HEAVY_RUN_LOCK -u CLAUDECODE STUB_HOSTNAME="$h" HOME="$STUB_HOSTS/$h" bash -c "$*"
 EOF
-chmod +x "$T/ssh18m"; : > "$T/sshlog18m"
-hn lo HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="gm" HEAVY_RUN_SSH="$T/ssh18m" STUB_HOSTS="$T/hosts" STUB_LOG="$T/sshlog18m" \
-  bash "$S" --host gm --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18m7"; rc=$?
+chmod +x "$T/ssh18m"
+sshrun() {   # caller env value, log tag: runs from stub host lo with --host gm
+  : > "$T/sshlog18m"; : > "$T/sshcmd18m"
+  hn lo HEAVY_RUN_HOSTS="go gm" HEAVY_RUN_LANE_HOSTS="" HEAVY_RUN_MUTANT_HOSTS="$1" HEAVY_RUN_SSH="$T/ssh18m" STUB_HOSTS="$T/hosts" \
+    STUB_LOG="$T/sshlog18m" STUB_CMDS="$T/sshcmd18m" bash "$S18" --host gm --wait 20 -- bash t18h/perturb-y.sh 2> "$T/e18m$2"; rc=$?
+}
+mf lo "gm"; mf gm "gm"
+sshrun gm 7
 # two ssh calls to gm, both by design: the host's --probe, then the run (12-31 05:54 gate: the row wanted one)
-[ $rc -eq 0 ] && [ -e t18h/ran-p ] && [ "$(tr '\n' ' ' < "$T/sshlog18m")" = "gm gm " ] && ok "18m: --host to a mutant-ok host: the list goes with the run, it runs there" || bad "18m ssh: rc $rc ssh [$(cat "$T/sshlog18m")] $(cat "$T/e18m7")"
-rm -f t18h/ran-p
+[ $rc -eq 0 ] && [ -e t18h/ran-p ] && [ "$(tr '\n' ' ' < "$T/sshlog18m")" = "gm gm " ] && ! grep -q HEAVY_RUN_MUTANT_HOSTS "$T/sshcmd18m" \
+  && ok "18m: --host to a host whose own file lists it: runs there, and no list goes over ssh" || bad "18m ssh: rc $rc ssh [$(cat "$T/sshlog18m")] cmds [$(cat "$T/sshcmd18m")] $(cat "$T/e18m7")"
+rm -f t18h/ran-p; rm -f "$T/mutok/gm"
+sshrun gm 15
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && [ -s "$T/sshlog18m" ] && ! grep -q HEAVY_RUN_MUTANT_HOSTS "$T/sshcmd18m" && grep -q 'never runs on a gate host' "$T/e18m15" \
+  && ok "18m: ssh does not carry the list: the far side has no file, so 22 there, though the caller's file and env name it" || bad "18m ssh far side: rc $rc ssh [$(cat "$T/sshlog18m")] cmds [$(cat "$T/sshcmd18m")] $(cat "$T/e18m15")"
+rm -f t18h/ran-p; mf gm "gm"
+sshrun go 16
+[ $rc -eq 22 ] && [ ! -e t18h/ran-p ] && [ ! -s "$T/sshlog18m" ] \
+  && ok "18m: --host gm with the caller narrowed to go: 22 at the caller, nothing sent over ssh" || bad "18m ssh narrow: rc $rc ssh [$(cat "$T/sshlog18m")] $(cat "$T/e18m16")"
+rm -f t18h/ran-p; mfclear
 # 19. --long (Flow 5400d0a0, Sen 12:1x 2026-12-22: a 9000-s job held familiar's small slot 2.5 h): --small's twin on its
 # own lock (HEAVY_RUN_LONG_LOCK, default ~/.cache/heavy-long.lock), never the small slot; and the 15-min rule: a small job
 # past HEAVY_RUN_SMALL_WARN is warned once in its log and its holder line says long-after=HH:MM; it runs on.
