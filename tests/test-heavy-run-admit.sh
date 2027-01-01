@@ -525,5 +525,30 @@ out=$(HEAVY_RUN_SLOTS=2 timeout 15 bash "$S" --probe 2>&1); rc=$?
 [ $rc -eq 75 ] && [[ "$out" == *"who=other"* ]] && ok "holder-fifo: a FIFO at slot 1's holder does not block --probe; slot 2's holder is said" || bad "holder-fifo: rc $rc '$out'"
 rm -f "$T/lock.holder" "$T/lock.2.holder" "$T/lock.queue"/*; kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=()
 
+# 20. the lead's next mark reaches a waiter that holds the slot over the cap and has not started its job (friction
+#     2026-12-30 20:11: a marked ticket, set aside when the slot came free, waited out the other run's admission and job).
+#     A holds the slot at load 50; B is not limited itself. No mark, or a mark on a set-aside
+#     ticket: A keeps the slot. A mark on B: A gives the slot back, B runs first, then A, once each.
+reset; setload 50.00; rm -f "$T/lock.queue"/* "$T/lock.next" "$T/order"; export STUB_SLEEP_REAL=0.3
+"$REAL_SLEEP" 120 & LIVE=$!; BGS+=($LIVE)
+HEAVY_RUN_MAX_LOAD=12 bash "$S" --wait 90 --who m-a -- bash -c "echo a >> '$T/order'" 2> "$T/errA" & A=$!; BGS+=($A)
+for _i in $(seq 1 150); do grep -q 'over the cap' "$T/errA" 2>/dev/null && break; "$REAL_SLEEP" 0.1; done
+HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0 bash "$S" --wait 90 --who m-b -- bash -c "echo b >> '$T/order'" 2> "$T/errB" & B=$!; BGS+=($B)
+for _i in $(seq 1 150); do bt=$(grep -l '^who=m-b ' "$T/lock.queue"/* 2>/dev/null) && [ -n "$bt" ] && break; "$REAL_SLEEP" 0.1; done
+more() { local n i; n=$(grep -c 'over the cap' "$T/errA"); for i in $(seq 1 200); do [ "$(grep -c 'over the cap' "$T/errA")" -ge $((n + 3)) ] && return 0; "$REAL_SLEEP" 0.1; done; return 1; }   # three more readings by A
+keeps() { more && grep -q '^who=m-a .* admitting ' "$T/lock.holder" 2>/dev/null && [ ! -e "$T/order" ] && ! grep -q 'let go' "$T/errA" && ok "$1" || bad "$1: $(tail -n 2 "$T/errA") holder=$(cat "$T/lock.holder" 2>&1)"; }
+keeps "mark-admit: no mark, a younger waiter: the slot stays with the run that waits on the cap"
+AS="$(tick "$T/lock.queue")"; echo "mem who=m-c floor=0MB since=20:00 on=lane" > "$AS"
+printf 'ticket=%s who=m-c by=lead@t at=x reason=aside\n' "${AS##*/}" > "$T/lock.next"
+keeps "mark-admit: a mark on a ticket set aside by its lane cap: the slot stays"
+rm -f "$AS"; printf 'ticket=%s who=m-b by=lead@t at=x reason=first please\n' "${bt##*/}" > "$T/lock.next"
+for _i in $(seq 1 300); do [ -s "$T/order" ] && break; "$REAL_SLEEP" 0.1; done
+[ "$(cat "$T/order" 2>/dev/null)" = b ] && ok "mark-admit: a mark on a waiting ticket: it runs while the other is still over the cap" || bad "mark-admit: order '$(cat "$T/order" 2>&1)' A: $(tail -n 3 "$T/errA") B: $(tail -n 2 "$T/errB")"
+grep -q 'the slot is let go to it; next: m-b (first please)' "$T/errA" && ok "mark-admit: the run that lets go says so and names the mark" || bad "mark-admit said: $(tail -n 3 "$T/errA")"
+setload 1.00; wait $B; rb=$?; wait $A; ra=$?
+[ "$ra $rb $(tr '\n' ' ' < "$T/order")" = "0 0 b a " ] && ok "mark-admit: then the first run takes the slot again and runs, each once" || bad "mark-admit end: a=$ra b=$rb order=$(tr '\n' ' ' < "$T/order") $(tail -n 3 "$T/errA")"
+[ -z "$(ls -A "$T/lock.queue")" ] && [ ! -e "$T/lock.next" ] && [ ! -e "$T/lock.holder" ] && ok "mark-admit: no ticket, mark or holder file left" || bad "mark-admit left: $(ls "$T/lock.queue") $(ls "$T"/lock.*)"
+unset STUB_SLEEP_REAL; kill $LIVE 2>/dev/null; wait $LIVE 2>/dev/null; BGS=(); rm -f "$T/lock.next"
+
 echo "test-heavy-run-admit: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

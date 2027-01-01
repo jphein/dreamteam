@@ -186,9 +186,16 @@
 #   ONE WHILE ANOTHER WAITS (2026-12-26 17:40 rule: one heavy slot per lane per host while anyone else waits): a lane with a unit running
 #   drops to cap 1 while another lane has a live ticket here (any class) waiting for a slot with FEWER units running than this lane; the
 #   line says "cap 1 while another lane waits with fewer units running". Strictly fewer, so two lanes at one unit each never both step
-#   aside and leave a slot idle. A ticket marked "mem" (waiting for memory, or on its own lane cap) waits on something a slot will not
+#   aside and leave a slot idle. A set-aside ticket (its line starts with "mem": waiting for memory, on its own lane cap (on=lane)
+#   or behind the lead's next mark (on=next)) waits on something a slot will not
 #   give it, and does not count. Cap 0 stays off; cap 1 is already 1. The scan is one python3 a look, and only while it could change the
 #   answer (cap 2+, 1 <= running < cap); it fails open to the plain cap.
+# - PARALLEL CAP (2026-12-30: a lane host stood at load 25-30 on 8 cores, over the admission cap, and the largest share was one unit
+#   running four mutants at once): on a lane host (HEAVY_RUN_LANE_HOSTS), in every class, a job runs at most HEAVY_RUN_PARALLEL mutants
+#   side by side (default 2; it can be set to 1; anything else is 22). This script cannot count mutants inside a job, so the job is
+#   told: HEAVY_RUN_PARALLEL is in its environment, and JOBS, MUTANT_JOBS and PERTURB_JOBS, the names the mutant runners read, are set
+#   to it when unset, not a plain number, or above it; a lower number stays. A runner that takes its number from anywhere else (an
+#   argument, a value set inside the job) must read HEAVY_RUN_PARALLEL itself. Elsewhere the environment is left as it was.
 # - MEMORY FLOOR (small and long classes; 2026-12-20: three small jobs at once beside a gate and a mine left the lead host 549 MB):
 #   a small job starts only while MemAvailable is at least HEAVY_RUN_MEM_FLOOR_MB (default 6144; 0 = no floor). Under
 #   its floor a job waits in line WITHOUT taking a slot: its ticket says "mem who=... floor=..." and does not count as
@@ -252,7 +259,7 @@
 # (`at= by= host= class= ticket= who= reason=`). The marked ticket counts no ticket ahead of it and every other
 # waiter counts it ahead, so it takes the next free slot; nothing else changes order. It never stops a running job and
 # takes one slot like any run; a waiter that wins a slot and then finds the marked ticket ahead of it gives the slot
-# back. The mark goes when its ticket leaves the line (started, or gave up). --queue lists the marked ticket first
+# back, and so does one that holds the slot over the admission cap, at each reading, while its job has not started. The mark goes when its ticket leaves the line (started, or gave up). --queue lists the marked ticket first
 # with its reason ("next" in JSON, null on the others); a waiter's still-waiting line names it.
 #
 # --queue is a read for a gate-hosts card: who holds this host's lock (from the holder file, since when) and the live
@@ -261,10 +268,10 @@
 # `who=W class=C since=T`; a ticket written by an older copy is empty, so its who is unknown (null in JSON); a dead
 # waiter's ticket is skipped, not removed. --json prints one object: {"host", "class", "free", "holder": null or
 # {"who", "since"}, "slots", "free_slots", "holders": [{"slot", "who", "since"}], "queue": [{"position", "who", "class",
-# "since", "memory", "next"}], "disk": {"mount", "free_gb", "floor_gb"}, "last": null or {"who", "class", "exit", "end"}}. On
+# "since", "memory", "lane_cap", "next"}], "disk": {"mount", "free_gb", "floor_gb"}, "last": null or {"who", "class", "exit", "end"}}. On
 # an N-slot host every held slot is read: "free" is any slot free, "holder" is the first held slot's, and the line reads
 # `F of N slots free; held by A since T, B since T`. --small and --long read their own locks. A waiter under the memory
-# floor ("mem who=W ...") is listed by W with memory true; its ticket says who=W again when memory returns (dc09d9ff,
+# floor ("mem who=W ...") is listed by W with memory true, one on its own lane's cap with lane_cap true instead; its ticket says who=W again when memory returns (dc09d9ff,
 # 2026-12-22). "disk" is the free space of the filesystem --queue runs in, by df (HEAVY_RUN_DF), with the floor a run
 # here would meet; asked even at floor 0, never a refusal (null when df gives no number); the mount point names it,
 # never the working directory. "last" is the class's last finished run, from LOCK.last, which every run writes whole
@@ -752,6 +759,9 @@ islocal() {   # $1 a host name: this host, for ROUTING only (HOST LISTS): its ow
 if [ "$PROBE" = 0 ] || [ "$CLASS" != heavy ]; then   # every run, and --probe --small/--long: fail closed without a name
   [ -n "$MYID" ] || { echo "heavy-run: cannot read this host's name (hostname -s, else hostname: failed, or not a host name), so cannot tell whether it is a gate host; CMD not run" >&2; exit 22; }
 fi
+ONLANEHOST=0; PARCAP=${HEAVY_RUN_PARALLEL-2}
+for l in "${LL[@]}"; do [ -z "$MYID" ] || [ "$(ident "$l")" != "$MYID" ] || ONLANEHOST=1; done
+[ "$ONLANEHOST" = 0 ] || [[ "$PARCAP" =~ ^[12]$ ]] || { echo "heavy-run: HEAVY_RUN_PARALLEL must be 1 or 2 on a lane host (default 2): $(clean "$PARCAP" 20)" >&2; exit 22; }
 if [ "$CLASS" != heavy ]; then   # small and long: this host only, never a gate-only host (see the header)
   [ -z "$HOST" ] || [ "$NEXTSET" = 1 ] || { echo "heavy-run: --$CLASS runs on this host; it does not go with --host" >&2; exit 22; }   # a --next mark goes to HOST's queue
   SHORT=$MYID; onlane=0
@@ -1634,6 +1644,13 @@ jobrec() {   # <exit> <wait s> <run s>: one line per job (see the header); never
   return 0
 }
 
+mark_waits() {   # 0: the lead's next mark names ANOTHER waiter that could take our slot now (not set aside, not frozen, no other slot free)
+  local mk
+  mk=$(markname) && [ "$mk" != "$ME" ] || return 1
+  ME="" scan   # with no place of our own in line, only the mark counts
+  [ "$AHEAD" -gt 0 ] && [ "$(nfree)" = 0 ]
+}
+
 # THE CALLER (Flow ed636f91). sshd does not signal a command without a terminal when its client goes away: the waiter stayed in
 # this host's queue and ran a stale head later (twice by 2026-12-25). So a run that an ssh caller holds ends with it, queued or
 # running. Held: started by --host on another host (HEAVY_RUN_CALLER=ssh; the caller is our parent, sshd's process for that
@@ -1758,6 +1775,7 @@ lane_claim() {   # holding slot $SLOT on fd 9: 0 = ours (our holder file is writ
   return 0
 }
 underfloor() { [ "$CLASS" != heavy ] && [ "$FLOOR" != 0 ] && [ "$(memavail)" -lt "$FLOOR" ]; }
+while :; do   # once more only when the admission wait below gives the slot to the lead's next mark
 while :; do
  while :; do
   if underfloor; then   # under our floor: wait in line without a slot, marked, so later jobs are not held (0a8ffd0)
@@ -1878,7 +1896,7 @@ if [ "$ADMIT" = 1 ]; then
   # the settle record (see THE SETTLE RECORD in the header): written whole, then renamed; read only as a regular file
   recwrite() { printf '%s\n' "$(now_us)" > "$AREC.$$" && mv -f -- "$AREC.$$" "$AREC"; }
   recread() { REC=""; [ -f "$AREC" ] && [ ! -L "$AREC" ] && { IFS= read -r -n 24 REC < "$AREC"; } 2>/dev/null; [[ "$REC" =~ ^[0-9]{1,20}$ ]] || REC=""; }
-  admit() {   # 0: under the cap, fd $AFD holding the admission lock, the record written; 1: not within --wait (said)
+  admit() {   # 0: under the cap, fd $AFD holding the admission lock, the record written; 1: not within --wait (said); 2: the slot goes to the lead's next mark
     local rd rc p l np lim over reading s mt reads=0 settled=""
     while :; do
       if ! flock -n "$AFD"; then   # another start's reading or settle: wait for it, never past the deadline
@@ -1934,14 +1952,25 @@ if [ "$ADMIT" = 1 ]; then
       flock -u "$AFD"
       [ "$WAIT" -gt 0 ] || { echo "heavy-run: admission: ${MYID:-this host} over the cap: $reading; not waiting (--wait 0); CMD not run" >&2; return 1; }
       before_dl || { echo "heavy-run: admission: ${MYID:-this host} still over the cap at the ${WAIT}s deadline: $reading; CMD not run" >&2; return 1; }
+      ! mark_waits || return 2
       s=$(left_us); [ "$s" -le $((APOLL * 1000000)) ] || s=$((APOLL * 1000000))
       echo "heavy-run: admission: ${MYID:-this host} over the cap: $reading; reading again in $(us_s "$s" | sed 's/\.\?0*$//')s (HEAVY_RUN_MAX_LOAD, HEAVY_RUN_MAX_PAYLOAD)" >&2
       sleep "$(us_s "$s")" 9>&- {AFD}>&-
       before_dl || { echo "heavy-run: admission: ${MYID:-this host} over the cap to the ${WAIT}s deadline: $reading; CMD not run" >&2; return 1; }
     done
   }
-  admit || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+  admit; ar=$?
+  if [ "$ar" = 2 ]; then   # our ticket back in its old place, set aside for the mark, then the slot goes: both under the queue lock
+    exec {AFD}>&-
+    echo "heavy-run: the lead's next mark is waiting and this job has not started (over the admission cap): the slot is let go to it$(nextsays)" >&2
+    exec {QFD}>>"$QLK" || { echo "heavy-run: cannot open $QLK; CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
+    flock -w 10 "$QFD"; mark next; marked=next; rm -f -- "$HOLDER"; flock -u 9; flock -u "$QFD"; have=0
+    nap; continue
+  fi
+  [ "$ar" = 0 ] || { exec {AFD}>&-; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }
 fi
+break
+done
 t_run=$SECONDS; w_in=$((t_run - t_in))
 HOLDMAX=0
 if [ "$CLASS" = heavy ]; then
@@ -1968,6 +1997,12 @@ trap 'grep -qF -- "$tok" "$HOLDER" 2>/dev/null && rm -f -- "$HOLDER"; rm -f -- "
 # "--" keeps a dash-led CMD the job's, never env's option.
 # Either way fd 9 is closed for the job: a process the job leaves behind must not hold the host.
 # A small job runs at idle I/O priority and nice 15 (see the header); "--" keeps a dash-led CMD the job's here too.
+if [ "$ONLANEHOST" = 1 ]; then   # the PARALLEL CAP (see the header): said to the job in the names its mutant runners read
+  export HEAVY_RUN_PARALLEL="$PARCAP"
+  for v in JOBS MUTANT_JOBS PERTURB_JOBS; do
+    [[ "${!v-}" =~ ^[1-9]$ ]] && [ "${!v}" -le "$PARCAP" ] || export "$v=$PARCAP"
+  done
+fi
 CMD_IN=("$@")   # the job as given, for the record (before a small job's ionice and nice)
 [ "$CLASS" = heavy ] || set -- ionice -c3 nice -n 15 -- "$@"
 # The job runs through lane-tmp-run.sh beside this script (2026-12-20): a private TMPDIR and PYTHONDONTWRITEBYTECODE=1

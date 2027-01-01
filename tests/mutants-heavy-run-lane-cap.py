@@ -24,12 +24,12 @@ M = [
     ("L16-marked-tickets-counted", 'if not l or l.startswith("mem "):\n            continue\n        w = re.match(r"who=(\\S+) ", l)',
      'if not l:\n            continue\n        w = re.search(r"who=(\\S+) ", l)'),
     ("L17-stale-ticket-counted", 'if st is None or (m.group(2) != "0" and st != m.group(2)):\n            continue\n', ''),
-    ("L18-cap-zero-steps-down", 'if [ "$LANECAP" -gt 1 ] && [ "$lr" -ge 1 ]', 'if [ "$lr" -ge 1 ]'),
+    # (no L18: without the '-gt 1' test nothing changes, since at cap 0 or 1 the same line's "$lr" < "$LANECAP" is false once "$lr" is 1)
     ("L19-step-down-not-said", 'capnow=1; capwhy="cap 1 while another lane waits', 'capnow=1; capwhy="cap 1 (another lane'),
     # the lane lock: the cap check and the slot take are one step for a lane (incident 2026-12-26 20:0x)
     ("L20-claim-skipped", 'elif lane_claim "$@"; then break', 'elif true; then break'),
     ("L21-claim-no-recount", 'if [ "$lr2" -ge "${capnow:-$LANECAP}" ]; then flock -u "$lf"', 'if false; then flock -u "$lf"'),
-    # #772 r1 row 1: the lane lock itself (oracle mutants O1 and O3; the suite's races 17 and 18 kill them)
+    # #772 r1 row 1: the lane lock itself (oracle mutants O1 and O3; case 19 kills L22 every time, race 18 kills L23)
     ("L22-claim-without-the-lane-lock", 'flock -w 30 "$lf" || { exec {lf}>&-; return 1; }', 'true || { exec {lf}>&-; return 1; }'),
     ("L23-a-lane-lock-per-class", '/heavy-lane.$(clean "$WHO" 64', '/heavy-lane.$CLASS.$(clean "$WHO" 64'),
     # a lane-cap waiter is named as one, never as waiting for memory (2026-12-30)
