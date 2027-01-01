@@ -104,5 +104,45 @@ fresh; rm -rf "$A"; run --commit
 fresh; touch "$TMP/fail-uv"; run --commit; rm -f "$TMP/fail-uv"
 { [ $rc = 1 ] && has "uv cache prune failed" && [ ! -e "$A/orphan" ]; } && ok "7.1 a failing uv cache prune is rc 1 and named" || bad "7.1 ($rc: $out)"
 
+# 8. a run stopped in the middle of a removal (Flow f05bfb5f): uv's index still names the entry, so half of one under its own
+#    name would be installed as it is. The entry leaves its name in one rename first. `rm` here deletes one file, then kills the run.
+T="$C/.reclaim-trash"
+mkdir -p "$TMP/cut"
+cat > "$TMP/cut/rm" <<'EOF'
+#!/usr/bin/env bash
+for last; do :; done
+/usr/bin/find "$last" -name mod.py -delete
+kill -KILL "$PPID"
+EOF
+chmod +x "$TMP/cut/rm"
+whole() { [ -f "$A/$1/pkg/mod.py" ] && [ -f "$A/$1/pkg/__init__.py" ]; }
+fresh; PATH="$TMP/cut:$PATH" run --commit
+{ [ $rc = 137 ] && [ ! -e "$A/orphan" ] && whole orphan2; } && ok "8.1 stopped midway: the entry is gone from its name, the next one is whole" || bad "8.1 ($rc: $(ls "$A/orphan/pkg" 2>&1 | tr '\n' ' '))"
+[ -e "$T/orphan/pkg/__init__.py" ] && ok "8.2 control: that run was stopped with files still to delete" || bad "8.2 no half entry in the trash"
+run
+{ [ $rc = 0 ] && has "1 left by a stopped run" && [ -e "$T/orphan" ]; } && ok "8.3 a dry run names what was left and removes nothing" || bad "8.3 ($rc: $out)"
+run --commit
+{ [ $rc = 0 ] && [ ! -e "$T" ] && [ ! -e "$A/orphan2" ] && has "1 of 5 entries removed" && has "1 left by a stopped run cleared"; } && ok "8.4 the next run clears it and goes on" || bad "8.4 ($rc: $out)"
+run --commit
+{ [ $rc = 0 ] && [ ! -e "$T" ] && ! has "stopped run"; } && ok "8.5 with nothing left behind it says nothing about it" || bad "8.5 ($rc: $out)"
+for form in link file; do
+  fresh; mkdir -p "$TMP/mine/orphan"; echo keep > "$TMP/mine/orphan/keep"
+  if [ "$form" = link ]; then ln -s "$TMP/mine" "$T"; else echo note > "$T"; fi
+  run --commit
+  { [ $rc = 1 ] && has "$T is not a real directory" && whole orphan && whole orphan2 && [ -f "$TMP/mine/orphan/keep" ] && { [ -L "$T" ] || [ -f "$T" ]; }; } \
+    && ok "8.6 a trash name that is a $form is refused, nothing removed" || bad "8.6 $form ($rc: $out)"
+  rm -f "$T"; rm -rf "$TMP/mine"
+done
+fresh; chmod 555 "$A"; run --commit; chmod 755 "$A"
+{ [ $rc = 1 ] && has "removing orphan failed" && whole orphan && whole orphan2 && has "0 of 6 entries removed"; } && ok "8.7 an entry that cannot be moved stays whole and is named" || bad "8.7 ($rc: $out)"
+fresh; chmod 555 "$A/orphan/pkg"; run --commit
+{ [ $rc = 1 ] && has "removing orphan failed" && [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ]; } && ok "8.8 one that cannot be deleted is named and not left under its name" || bad "8.8 ($rc: $out)"
+run --commit
+{ [ $rc = 1 ] && has "1 left by a stopped run not cleared"; } && ok "8.9 and it is named again until it can be" || bad "8.9 ($rc: $out)"
+chmod -R u+rwx "$T" 2>/dev/null
+fresh; mkdir -p "$T/orphan"; ( flock -s 9; sleep 30 ) 9< "$C/.lock" & HOLD=$!; sleep 0.3; run --commit
+{ [ $rc = 0 ] && has "uv is running" && [ -d "$T/orphan" ]; } && ok "8.10 under a held cache lock the trash is left too" || bad "8.10 ($rc: $out)"
+kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; HOLD=""
+
 echo "lanehost-uv-reclaim: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

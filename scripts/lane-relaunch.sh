@@ -70,6 +70,7 @@
 #                                                     --permission-mode bypassPermissions --model <model>
 #                                                     [--settings <registry dir>/<name>.settings]'"
 # <model> is the record's, or the fleet default when it names none: always said, or the env file or the sidecar decides.
+# On familiar `ionice -c3 nice -n 15` stands before claude (lane_prio in the lib).
 # then, once the prompt is there, the brief: C-u, the text typed literally, a PAUSE of 2 s, Enter, and the input box
 # read back. A line typed without the pause does not submit on Claude Code 2.1.335 and later (TOOLING-FRICTION rows
 # ce77238, bbec73a); if the text is still in the box after Enter, Enter is pressed once more, and what is true then
