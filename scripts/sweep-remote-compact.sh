@@ -28,13 +28,16 @@
 #   confirmed send. A held pane is compacted on the first idle pass.
 #   A lane that cannot be read is SAID, never skipped in silence. Exit 0 unless the registry cannot be read (1).
 # Env (seams for the tests): SRC_REGISTRY (lane-registry.sh), SRC_SSH, SRC_POKE, SRC_PLAIN (pane_plain.py), SRC_HOST,
-#   SRC_STATE (nudge markers), SRC_THRESHOLD (45), SRC_HOLD (21600 s between nudges), SRC_RETRY_HOLD (1800 s between
+#   SRC_STATE (nudge markers and each lane's floor, lib/compact-floor.sh), SRC_THRESHOLD (45, the flat rule until a
+#   lane's floor is measured; then floor + CF_ROOM, see lib/compact-floor.sh), SRC_HOLD (21600 s between nudges), SRC_RETRY_HOLD (1800 s between
 #   attempts).
 set -uo pipefail
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 REG="${SRC_REGISTRY:-$ROOT/scripts/lane-registry.sh}"
 POKE="${SRC_POKE:-$ROOT/scripts/poke.sh}"
 PLAIN="${SRC_PLAIN:-$ROOT/scripts/lib/pane_plain.py}"
+# shellcheck source=lib/compact-floor.sh
+. "$ROOT/scripts/lib/compact-floor.sh"
 HOST="${SRC_HOST:-$(hostname -s 2>/dev/null || hostname)}"
 ST="${SRC_STATE:-$HOME/.local/state/sweep-remote-compact}"
 THR="${SRC_THRESHOLD:-45}"; HOLD="${SRC_HOLD:-21600}"; RETRY="${SRC_RETRY_HOLD:-1800}"
@@ -70,7 +73,9 @@ send_one() {
   if [ "$DRY" = 1 ]; then echo "pane $tag: ctx ${ctx}% → would send /compact (dry run)"; return; fi
   # the attempt is recorded BEFORE the send, whatever poke's exit: no marker, no send
   touch "$a" 2>/dev/null || { echo "pane $tag: ctx ${ctx}% → /compact NOT sent (the attempt marker cannot be written in $ST)"; return; }
+  cf_note_send "$ST" "$name" "$used"   # the next lower reading is this lane's floor (Flow fead7c7a)
   bash "$POKE" "$name" /compact >/dev/null 2>&1 {lk}>&-; rc=$?
+  cf_note_sent "$ST" "$name" "$rc"   # an undelivered send reads no floor (review r1 on #877)
   if [ "$rc" = 0 ]; then touch "$m"; echo "pane $tag: ctx ${ctx}% → /compact sent (item 2)"
   else echo "pane $tag: ctx ${ctx}% → /compact NOT taken (poke exit $rc)"; fi
 }
@@ -94,7 +99,20 @@ while IFS=$'\t' read -r name rhost parked _; do
   out=$(printf '%s' "$raw" | python3 -I "$PLAIN" 2>/dev/null) || { echo "pane $tag: UNREAD (the pane reader failed)"; continue; }
   box=$(printf '%s' "$raw" | python3 -I "$PLAIN" --state 2>/dev/null) || { echo "pane $tag: UNREAD (the input-box reader failed)"; continue; }
   ctx=$(printf '%s\n' "$out" | ctx_of)
+  used=""; total=""; read -r used total < <(printf '%s\n' "$out" | cf_used_total)
+  [ -n "$used" ] && cf_note_read "$ST" "$name" "$used"
   [ -n "$ctx" ] && [ "$ctx" -ge "$THR" ] || continue
+  # a lane with a measured floor re-arms only above floor + room (Flow fead7c7a): a compact cannot go under its floor
+  floor=$(cf_floor "$ST" "$name")
+  if [ -n "$floor" ] && [ -n "$total" ]; then
+    arm=$(cf_arm_at "$ST" "$name" "$total" "$THR")
+    if [ "$used" -lt "$arm" ]; then
+      why=""; [ "$arm" -lt $(( floor + CF_ROOM )) ] && why=$(printf ', the %s %% cap' "$CF_CAP_PCT")
+      [ "$arm" -gt $(( floor + CF_ROOM )) ] && why=$(printf ', the flat %s %%' "$THR")
+      echo "pane $tag: ctx ${ctx}% → /compact held (under its floor $(cf_kilo "$floor") + room $(cf_kilo "$CF_ROOM"): re-arms at $(cf_kilo "$arm")$why)"
+      continue
+    fi
+  fi
   # The --busy read keeps its exit code and the first of its stderr (Flow 93b17b4f, owner Sen 2026-12-23): a failed
   # reader used to be held as plain "busy". stderr goes to a mktemp file in the state dir, removed at once (and by the
   # EXIT trap above); its text is cut to printable bytes. If no file can be made, the read still runs

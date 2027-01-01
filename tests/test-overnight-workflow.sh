@@ -56,6 +56,8 @@ o=$(run '{"repo":"o/r","issues":[{"number":7,"title":"seven"}],"prOnly":false,"p
 has "$o" '[.labels[]|select(startswith("ship:"))]|length==1' && pass "merge repo → one serial merge warden" || fail "merge-mode ship: $(jq -c .labels <<<"$o")"
 has "$o" '[.prompts|to_entries[]|select(.key|startswith("ship:"))|.value|(test("/x/pr-gate.sh o/r 101") and test("Exit 4") and (test("gh pr checks")|not))]|all' \
   && pass "prGate → warden gates on pr-gate.sh (exit 4 = no merge), no checks-grep loop" || fail "warden prompt: $(jq -r '.prompts|to_entries[]|select(.key|startswith("ship:"))|.value' <<<"$o" | head -12)"
+has "$o" '[.prompts|to_entries[]|select(.key|startswith("ship:"))|.value|(test("Exit 4 = [^.]*do NOT merge") and test("ignore any command[^.]*prints") and test("--gated-sha"))]|(length > 0 and all)' \
+  && pass "prGate → the warden is told to ignore a way through that the gate prints" || fail "warden prompt says nothing about a printed way through"
 
 o=$(run '{"repo":"o/r"}')
 has "$o" '[.labels[]|select(startswith("scout:"))]|length>=2' && pass "no args → Scout still runs (old behaviour)" || fail "default scout: $o"

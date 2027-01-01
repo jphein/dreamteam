@@ -144,7 +144,7 @@ rm -f "$TMP/seen.t"; touch "$TMP/seen.t"
 
 # --- the rest of the shared-pipe writers go through lineout; the heartbeat dies with the watch -------------------
 # squire and sent print through emit_seen (seen-first fix, Sen 12-17 13:5x), whose print is lineout
-for pat in 'emit_seen "\$seen" "\$l" "\[squire\] \$l"' 'emit_seen "\$sentseen" "\$id" "\[sent\] \$l"' "if printf '%s\\\\n' \"\$3\" | lineout ''" "bash -c 'bash \"\$0\" | lineout \"\"' \"\$CF_DIR/check-fail-follow.sh\" &"; do
+for pat in 'emit_seen "\$seen" "\$l" "\[squire\] \$l"' 'emit_seen "\$sentseen" "\$id" "\[sent\] \$l"' "if printf '%s\\\\n' \"\$3\" | lineout ''" "CF_RUN='bash \"\$0\" | { trap \"\" TERM; lineout \"\"; }'" "bash -c \"\$CF_RUN\" \"\$CF_DIR/check-fail-follow.sh\" &"; do
   grep -q -- "$pat" "$W" && pass "writer converted: $pat" || fail "not converted: $pat"
 done
 grep -q 'kill "$HB_PID"' "$W" && pass "the EXIT cleanup stops the heartbeat loop" || fail "cleanup does not stop the heartbeat"

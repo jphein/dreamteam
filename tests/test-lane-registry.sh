@@ -134,7 +134,10 @@ running() { mkdir -p "$T/st/ready"; echo 4242 > "$T/st/sess/$1"; printf '4300 42
 
 bash -n "$REG" && bash -n "$REL" && bash -n "$LAU" && bash -n "$ROOT/scripts/lib/lane-launch-lib.sh" && ok "bash -n the three scripts and the lib" || bad "bash -n"
 
-DEFM=$(sed -n 's/^EXPECTED_DEFAULT="\([a-z0-9-]*\)".*/\1/p' "$ROOT/scripts/model-default-check.sh")   # the fleet default, from the CHECK that watches it
+# The fleet default, from the launch library that passes it as --model. Until #867 it was read from EXPECTED_DEFAULT in
+# model-default-check.sh; #867 took that constant out (the CHECK now accepts any Opus id), DEFM read empty, and ten
+# rows of this suite failed on main (Sen 12-30 08:32).
+DEFM=$(sed -n 's/^LANE_DEFAULT_MODEL="\([a-z0-9-]*\)".*/\1/p' "$ROOT/scripts/lib/lane-launch-lib.sh")
 
 # 1. the registry round trip
 fresh
@@ -1114,7 +1117,7 @@ echo "model=${m:-the user settings}"
 EOC
 chmod +x "$T/cbin/claude"
 runs_on() { env -i "HOME=$T/home" PATH=/usr/bin:/bin bash -c "$(cut -f2- "$T/st/log" | grep '^new-session' | sed 's/^.* bash -lc /bash -lc /')" 2>&1; }
-[[ "$DEFM" == claude-opus-* ]] && ok "the fleet default is read from model-default-check.sh and is Opus ($DEFM)" || bad "no fleet default: [$DEFM]"
+[[ "$DEFM" == claude-opus-* ]] && ok "the fleet default is read from lane-launch-lib.sh and is Opus ($DEFM)" || bad "no fleet default: [$DEFM]"
 for src in env-file sidecar-model sidecar-env; do for how in launch relaunch; do for m in "" claude-opus-5-6; do
   fresh; printf 'money:0.0' > "$T/st/display"; mkdir -p "$T/lanes"; chmod 700 "$T/lanes"; printf 'PATH=%s:$PATH\n' "$T/cbin" > "$T/cenv.sh"
   case "$src" in
@@ -1177,5 +1180,57 @@ fresh; : > "$T/rlog/relaunch.log"; reg record money --cwd "$T/work/a" --sid "$SI
 : > "$T/rlog/relaunch.log"; rel; ! grep -q 'lane-model' "$T/rlog/relaunch.log" && ok "a run that relaunched nothing does not run it" || bad "check ran for nothing"
 grep -q '^## Lane hosts' "$ROOT/docs/MODEL-POLICY.md" && ! sed -n '/^## Per-lane assignment/,/^## /p' "$ROOT/docs/MODEL-POLICY.md" | grep -v '^| subagents' | grep -qE '^\|.*\| (Sonnet|Haiku|Fable)' \
   && ok "MODEL-POLICY: a Lane hosts section, and no lane row on Sonnet, Haiku or Fable" || bad "MODEL-POLICY text"
+
+# 12. a lane whose tmux session is not its name (Flow deeae0d0, R12): lane `squire` runs in tmux session `ember`.
+#     The record carries session=<tmux session> only when it differs from the name, so a record of an ordinary lane is
+#     written exactly as before, and a reader that predates the field still reads every record but such a lane's.
+fresh; reg record squire --cwd "$T/work/a" --sid "$SID1" --session ember; rc=$?
+[ "$rc" = 0 ] && grep -qx 'session=ember' "$T/lanes/squire.lane" && ok "R12 record --session: the record carries session=ember" || bad "R12 record --session: rc=$rc [$(cat "$T/err")] [$(cat "$T/lanes/squire.lane" 2>/dev/null)]"
+reg session squire; [ "$?" = 0 ] && [ "$(cat "$T/out")" = ember ] && ok "R12 session <name>: prints the lane's tmux session" || bad "R12 session verb: [$(cat "$T/out")] [$(cat "$T/err")]"
+reg record money --cwd "$T/work/a" --sid "$SID2"; ! grep -q '^session=' "$T/lanes/money.lane" && reg session money && [ "$(cat "$T/out")" = money ] \
+  && ok "R12 a lane recorded without --session: no session line written, and its session is its name" || bad "R12 default session: [$(cat "$T/lanes/money.lane")] [$(cat "$T/out")]"
+reg record squire --session squire; ! grep -q '^session=' "$T/lanes/squire.lane" && ok "R12 --session equal to the name: the line is dropped (the default)" || bad "R12 same-name session: $(cat "$T/lanes/squire.lane")"
+reg record squire --session ember; reg record squire --session ""; ! grep -q '^session=' "$T/lanes/squire.lane" && ok "R12 --session \"\" clears it" || bad "R12 clear: $(cat "$T/lanes/squire.lane")"
+reg record squire --session ember
+#    one session, one lane: names and sessions are one namespace on a host
+reg record other --cwd "$T/work/a" --session ember; [ "$?" != 0 ] && [ ! -e "$T/lanes/other.lane" ] && ok "R12 a second lane may not claim a session another lane runs in" || bad "R12 session taken twice: $(cat "$T/err")"
+reg record ember --cwd "$T/work/a"; [ "$?" != 0 ] && [ ! -e "$T/lanes/ember.lane" ] && ok "R12 a lane may not be NAMED for a session another lane runs in" || bad "R12 name = another's session: $(cat "$T/err")"
+reg record squire --session money; [ "$?" != 0 ] && grep -qx 'session=ember' "$T/lanes/squire.lane" && ok "R12 a session named for another lane is refused, the record unchanged" || bad "R12 session = another's name: $(cat "$T/lanes/squire.lane")"
+for s in spire 'a b' '-x' ''; do
+  [ -n "$s" ] || continue
+  reg record squire --session "$s"; [ "$?" = 22 ] || { bad "R12 --session '$s' not refused with 22"; continue; }
+done; grep -qx 'session=ember' "$T/lanes/squire.lane" && ok "R12 --session: the lead and a name that is not plain are refused (22), the record unchanged" || bad "R12 bad sessions changed the record"
+cp "$T/lanes/squire.lane" "$T/sq.keep"
+sed -i 's/^session=ember$/session=spire/' "$T/lanes/squire.lane"; reg get squire; [ "$?" != 0 ] && ok "R12 a record whose session is the lead is refused by every reader" || bad "R12 session=spire read"
+sed -i 's/^session=spire$/session=a b/' "$T/lanes/squire.lane"; reg get squire; [ "$?" != 0 ] && ok "R12 a record whose session is not plain is refused" || bad "R12 session=a b read"
+cp "$T/sq.keep" "$T/lanes/squire.lane"; chmod 600 "$T/lanes/squire.lane"
+#    alive: by the record's session, never by the name alone
+rm -rf "$T/proc"; : > "$T/st/ps"; running ember; reg alive squire; [ "$?" = 0 ] && ok "R12 alive: a Claude in tmux session ember is lane squire, whose record names that session" || bad "R12 alive via session: $(cat "$T/err")"
+reg record squire --session ""; reg alive squire; [ "$?" = 1 ] && ok "R12 alive control: without the session field, a Claude in ember is not squire" || bad "R12 alive control"
+reg record squire --session ember; reg check; grep -q 'not running: money' "$T/checks/lane-liveness-hosta.line" && ! grep -q 'squire' "$T/checks/lane-liveness-hosta.line" \
+  && ok "R12 CHECK lane-liveness: squire counts as running through its session; only money is named down" || bad "R12 check: $(cat "$T/checks/lane-liveness-hosta.line" 2>/dev/null)"
+#    the SessionStart hook in session ember refreshes lane squire's record, never writes an ember record
+fresh; reg record squire --cwd "$T/work/b" --sid "$SID1" --session ember
+hook ember:0.0 "{\"session_id\":\"$SID5\",\"model\":\"claude-opus-x\",\"cwd\":\"$T/work/a\",\"source\":\"resume\"}"
+[ "$(cat "$T/rc")" = 0 ] && grep -qx "sid=$SID5" "$T/lanes/squire.lane" && grep -qx "pane=ember:0.0" "$T/lanes/squire.lane" && grep -qx 'session=ember' "$T/lanes/squire.lane" && [ ! -e "$T/lanes/ember.lane" ] \
+  && ok "R12 hook in tmux session ember: lane squire's record gets the session id and pane; no ember record appears" || bad "R12 hook: [$(cat "$T/lanes/squire.lane")] [$(ls "$T/lanes")] [$(cat "$T/hook.log" 2>/dev/null)]"
+#    #856 r1 R1: a Claude in a tmux session NAMED squire is not lane squire when squire's record names session ember: the record is
+#    left as it was (it took that session's pane and id, and the next relaunch would start ember resuming a stranger's session)
+fresh; reg record squire --cwd "$T/work/b" --sid "$SID1" --session ember; before=$(sha256sum < "$T/lanes/squire.lane")
+hook squire:0.0 "{\"session_id\":\"$SID5\",\"model\":\"claude-opus-x\",\"cwd\":\"$T/work/a\",\"source\":\"resume\"}"
+[ "$(cat "$T/rc")" = 0 ] && [ "$(sha256sum < "$T/lanes/squire.lane")" = "$before" ] && grep -qx "sid=$SID1" "$T/lanes/squire.lane" && ! grep -q '^pane=squire:' "$T/lanes/squire.lane" \
+  && grep -q 'record names tmux session ember' "$T/hook.log" 2>/dev/null \
+  && ok "R12 hook in a tmux session named squire, record session=ember: nothing written, the refusal logged" || bad "R12 hook in session squire took a record of session ember: [$(cat "$T/lanes/squire.lane")] [$(cat "$T/hook.log" 2>/dev/null)]"
+#    relaunch and launch start the lane IN its session, and its mail goes out under its name
+grep -qx squire "$T/raven.known" || echo squire >> "$T/raven.known"      # squire is a raven agent, as it is on the fleet
+fresh; reg record squire --cwd "$T/work/a" --sid "$SID1" --session ember --model claude-opus-5-5; rel; rc=$?
+[ "$rc" = 0 ] && [ "$(calls '^new-session.* -s ember ')" = 1 ] && [ "$(calls '^new-session.* -s squire ')" = 0 ] && grep -q 'AGENT_MAIL_FROM=squire' "$T/st/log" \
+  && ok "R12 relaunch: lane squire is started in tmux session ember, AGENT_MAIL_FROM=squire" || bad "R12 relaunch: rc=$rc [$(cut -f2- "$T/st/log" | grep new-session)] [$(cat "$T/err")]"
+rel; [ "$(calls '^new-session')" = 1 ] && grep -q 'lane squire: already running' "$T/out" && ok "R12 relaunch again: already running in ember, nothing started" || bad "R12 relaunch twice: [$(cat "$T/out")]"
+fresh; printf 'ember:0.0' > "$T/st/display"; lau squire --cwd "$T/work/a" --sid "$SID1" --session ember; rc=$?
+[ "$rc" = 0 ] && [ "$(calls '^new-session.* -s ember ')" = 1 ] && grep -qx 'session=ember' "$T/lanes/squire.lane" && grep -qx 'pane=ember:0.0' "$T/lanes/squire.lane" \
+  && ok "R12 lane-launch --session ember: started in ember, recorded with its session and pane" || bad "R12 launch: rc=$rc [$(cat "$T/err")] [$(cat "$T/lanes/squire.lane" 2>/dev/null)]"
+fresh; running ember; lau squire --cwd "$T/work/a" --sid "$SID1" --session ember; [ "$?" = 1 ] && [ "$(calls '^new-session')" = 0 ] && [ ! -e "$T/lanes/squire.lane" ] \
+  && ok "R12 lane-launch --session ember while a session ember exists: refused, nothing started, nothing recorded" || bad "R12 launch over a live session: [$(cat "$T/err")]"
 
 echo "lane-registry: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

@@ -219,9 +219,11 @@ NAGENTS=$(( 10#$NAGENTS + RESV_N ))                                 # reserved a
 #     cap 1 the same decision. Read under the host lock, like the reservations above. A count that cannot be read, or a
 #     session id that is missing or not one JSON string of a plain token (checked on the hook's JSON value, r1 F3), is a
 #     BLOCK: an unread count is never zero.
-#     Known limit (r1 F4): a started reservation whose SubagentStop never came (the sub-agent crashed) keeps counting for
-#     its session, which then stays at the cap until it is released by hand: `scripts/reservation.sh stop <session>
-#     <type>` (or `--id ID`; the records are in the reservations directory).
+#     Known limit (r1 F4), narrowed by Flow 8b609761: a started reservation whose SubagentStop never came is reaped by
+#     the next gate run once its process (recorded at SubagentStart: pid and start time) is gone. One whose process
+#     lives on (an in-process sub-agent that crashed inside a live session), or that has no pid (a record from before,
+#     reported in kept.log), keeps counting for its session until it is released by hand: `scripts/reservation.sh stop
+#     <session> <type>` (or `--id ID` / `--agent AID`; the records are in the reservations directory).
 if [ "$MAX_PER_SESSION" -gt 0 ]; then
   case "$SESSION" in ""|-) block "the spawning session id is unknown, so the per-session cap (${MAX_PER_SESSION}) cannot be counted." "$NAGENTS" ;; esac
   # SESSION_OK: the session id is a JSON string of plain-token characters (read in the one input pass above)
