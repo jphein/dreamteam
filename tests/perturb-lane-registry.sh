@@ -2,7 +2,8 @@
 # By hand, not under run.sh: one mutation per rule of scripts/lane-registry.sh and scripts/lane-relaunch.sh, applied
 # to a COPY of the tree in a scratch root; each must turn tests/test-lane-registry.sh (or, since Flow f6601a3e,
 # tests/test-lane-relaunch-parked-unregistered.sh) red. A mutation whose text is
-# not found prints NOT APPLIED and fails the harness.
+# not found prints NOT APPLIED and fails the harness. PERTURB_APPLY_ONLY=1 checks only that, in seconds and without a
+# suite: tests/test-perturb-lane-registry-applies.sh runs it, so a mutation whose text has moved is seen at the change.
 set -uo pipefail
 export LANE_LEXICON_ROOTS=   # launch() looks at no lexicon clone of the real HOME (test-lane-lexicon-hook.sh 9)
 # friction row 537: a .py mutant must never run a previous break's bytecode (tests/test-perturb-bytecode.sh)
@@ -10,7 +11,7 @@ export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/dev/null/pyc
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME/.cache}/perturb-lanes.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT
-red=0; notred=0; na=0; to=0
+red=0; notred=0; na=0; to=0; ap=0
 copy() { rm -rf "$T/root"; mkdir -p "$T/root" && cp -r "$R/scripts" "$R/tests" "$R/systemd" "$R/docs" "$R/hooks" "$R/skills" "$R/config.json" "$T/root/" || exit 2; }
 # the suites a mutation must turn red: a record with no session id (friction 2026-12-30 16:46), the registry suite, and
 # the --only reasons (Flow f6601a3e). PR 758 r2 row: each
@@ -30,6 +31,11 @@ suites() {
 }
 m() {   # m <label> <file under the root> <old> <new>      (ONLY=<regex> runs just the labels that match)
   [ -z "${ONLY:-}" ] || [[ "$1" =~ $ONLY ]] || return 0
+  if [ -n "${PERTURB_APPLY_ONLY:-}" ]; then       # only: is the text to change there, exactly once? No copy, no suite
+    OLD="$3" python3 -I -c 'import os, sys; sys.exit(open(sys.argv[1], encoding="utf-8").read().count(os.environ["OLD"]) != 1)' "$R/$2" \
+      && ap=$((ap+1)) || { echo "$1: NOT APPLIED"; na=$((na+1)); }
+    return
+  fi
   copy
   OLD="$3" NEW="$4" python3 -I - "$T/root/$2" <<'P'
 import os, sys
@@ -45,6 +51,7 @@ P
     *) echo "$1: red"; red=$((red+1)) ;;
   esac
 }
+if [ -z "${PERTURB_APPLY_ONLY:-}" ]; then
 copy
 s0=$SECONDS; one "$T1" test-lane-registry.sh; c1=$?; d1=$((SECONDS - s0))
 s0=$SECONDS; one "$T2" test-lane-relaunch-parked-unregistered.sh; c2=$?; d2=$((SECONDS - s0))
@@ -54,6 +61,7 @@ T1=$((3 * d1)); [ "$T1" -ge "${PERTURB_SUITE_MIN_S:-300}" ] || T1=${PERTURB_SUIT
 T2=$((3 * d2)); [ "$T2" -ge "${PERTURB_SUITE_MIN_S:-120}" ] || T2=${PERTURB_SUITE_MIN_S:-120}
 T3=$((3 * d3)); [ "$T3" -ge "${PERTURB_SUITE_MIN_S:-120}" ] || T3=${PERTURB_SUITE_MIN_S:-120}
 echo "control: the suites are green on the unmutated copy (${d1} s, ${d2} s and ${d3} s; each mutant gets ${T1} s, ${T2} s and ${T3} s)"
+fi
 G=scripts/lane-registry.sh; L=scripts/lane-relaunch.sh; LB=scripts/lib/lane-launch-lib.sh; LA=scripts/lane-launch.sh; TC=scripts/lib/transcript_cwd.py; P=scripts/lib/runlog_append.py
 # the registry
 m "the exe is never read (any pid is a Claude)"  $G '  x=$(readlink -- "$root/$1/exe" 2>/dev/null) || return 1' '  x=/a/claude'
@@ -150,7 +158,7 @@ m "check: refused records are not said"          $G '    elif [ "$bad" -gt 0 ]; 
 # the relaunch
 m "relaunch: a parked lane is started"           $L '" = yes ]; then' '" = never ]; then'
 m "relaunch: a running lane is started again"    $L '    if bash "$REG" alive "$name"; then say "lane $name: already running"; continue; fi' ':'
-m "relaunch: a session without Claude is typed into" $L '    if tm has-session -t "=$name" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi' ':'
+m "relaunch: a session without Claude is typed into" $L '    if tm has-session -t "=$ses" 2>/dev/null; then say "lane $name: session exists, no Claude in it: left alone"; rc=1; continue; fi' ':'
 m "relaunch: another host's lane is started" $L '  [ "$(val host)" = "$HOST" ] || continue' ':'
 m "relaunch: a stale session id is resumed"      $L '    1) say "lane $name: skipped: session ${sid%%-*} has no transcript on this host (a stale record)$now"; rc=1; continue ;;' '    1) ;;'
 m "relaunch: a missing directory is used"        $L '  [ -d "$cwd" ] || { say "lane $name: skipped: its directory' '  true || { say "lane $name: skipped: its directory'
@@ -163,9 +171,9 @@ m "relaunch: the box is not read back"           $LB '  left=$(typed "$1") || re
 m "relaunch: Enter is not tried again"           $LB '  sleep "$PAUSE_S"; tm send-keys -t "$1" Enter 2>/dev/null; sleep "$STEP_S"' '  :'
 m "relaunch: typed before the prompt is there"   $LB '    [ "$waited" -lt "$READY_S" ] || return 1' '    [ "$waited" -lt "$READY_S" ] || break'
 m "relaunch: no C-u before the text"             $LB '  tm send-keys -t "$1" C-u 2>/dev/null || return 1' ':'
-m "relaunch: another permission mode"            $LB '--permission-mode bypassPermissions${4' '--permission-mode default${4'
-m "relaunch: the env file is not sourced"        $LB "bash -lc '. \$ENVF; export" "bash -lc 'export"
-m "relaunch: the model is not passed"            $LB '${4:+ --model \"$4\"}' ''
+m "relaunch: another permission mode"            $LB '--permission-mode bypassPermissions --model' '--permission-mode default --model'
+m "relaunch: the env file is not sourced"        $LB "bash -lc '. \$ENVF; \${mf}claude" "bash -lc '\${mf}claude"
+m "relaunch: the model is not passed"            $LB ' --model \"${4:-$LANE_DEFAULT_MODEL}\"' ''
 m "relaunch: what it starts keeps the run's lock"  $LB '"$cmd" 2>/dev/null 9>&-' '"$cmd" 2>/dev/null'
 m "nosid: a lane with no session id is skipped"  $L '  if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else true; fi' '  if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else false; fi'
 m "nosid: an unresumable session id starts fresh" $L '  if [ -n "$sid" ]; then resumable "$cwd" "$sid"; else true; fi' '  resumable "$cwd" "$sid" || sid=""; true'
@@ -226,8 +234,8 @@ m "B: two answer lines are accepted"             $TP '        if len(lines) != 2
 m "C: lane-launch does not record"               $LA 'bash "$REG" record "$@" >/dev/null || fail' 'true || fail'
 m "C: lane-launch records no pane"               $LA ' [ -z "$where" ] || set -- "$@" --pane "$where"' ''
 m "C: lane-launch records no session id"         $LA '[ -z "$sid" ] || set -- "$@" --sid "$sid";' ''
-m "C: lane-launch records no model"              $LA '--model "$model" --parked no >/dev/null || fail "$name could not' '--model "" --parked no >/dev/null || fail "$name could not'
-m "C: lane-launch starts over an existing session" $LA 'if tm has-session -t "=$name" 2>/dev/null; then fail' 'if false; then fail'
+m "C: lane-launch records no model"              $LA '--model "$model" --parked no --session "$ses" >/dev/null || fail "$name could not' '--model "" --parked no --session "$ses" >/dev/null || fail "$name could not'
+m "C: lane-launch starts over an existing session" $LA 'if tm has-session -t "=$tses" 2>/dev/null; then fail' 'if false; then fail'
 m "C: lane-launch resumes any session id"        $LA '  resumable "$cwd" "$sid"
   case "$?" in' '  true
   case "$?" in'
@@ -243,10 +251,10 @@ m "C: lane-launch records a session whose pane it does not know" $LA '[[ "$pane"
 m "R3: an oversized transcript line is parsed"   $TC '        if len(raw) > MAX_LINE:' '        if False:'
 m "R3: a transcript line is read without a bound" $TC 'raw = f.readline(MAX_LINE + 1)' 'raw = f.readline()'
 m "R3: a null cwd is passed over"                $TC 'if not isinstance(d, dict) or "cwd" not in d:' 'if not isinstance(d, dict) or d.get("cwd") is None:'
-m "R3: lane-launch registers after the launch"   $LA 'bash "$REG" record "$name" --cwd "$cwd" --sid "" --pane "" --model "$model" --parked no >/dev/null || fail "$name could not be registered: nothing started"' ':'
-m "R3: an old session id survives a fresh launch" $LA '--cwd "$cwd" --sid "" --pane "" --model "$model" --parked no >/dev/null || fail "$name could not' '--cwd "$cwd" --pane "" --model "$model" --parked no >/dev/null || fail "$name could not'
-m "R3: an old model survives a fresh launch"     $LA '--cwd "$cwd" --sid "" --pane "" --model "$model" --parked no >/dev/null || fail "$name could not' '--cwd "$cwd" --sid "" --pane "" ${model:+--model "$model"} --parked no >/dev/null || fail "$name could not'
-m "R3: an old pane survives a fresh launch"      $LA '--cwd "$cwd" --sid "" --pane "" --model "$model" --parked no >/dev/null || fail "$name could not' '--cwd "$cwd" --sid "" --model "$model" --parked no >/dev/null || fail "$name could not'
+m "R3: lane-launch registers after the launch"   $LA 'bash "$REG" record "$name" --cwd "$cwd" --sid "" --pane "" --model "$model" --parked no --session "$ses" >/dev/null || fail "$name could not be registered: nothing started"' ':'
+m "R3: an old session id survives a fresh launch" $LA '--cwd "$cwd" --sid "" --pane "" --model "$model" --parked no --session "$ses" >/dev/null || fail "$name could not' '--cwd "$cwd" --pane "" --model "$model" --parked no --session "$ses" >/dev/null || fail "$name could not'
+m "R3: an old model survives a fresh launch"     $LA '--cwd "$cwd" --sid "" --pane "" --model "$model" --parked no --session "$ses" >/dev/null || fail "$name could not' '--cwd "$cwd" --sid "" --pane "" ${model:+--model "$model"} --parked no --session "$ses" >/dev/null || fail "$name could not'
+m "R3: an old pane survives a fresh launch"      $LA '--cwd "$cwd" --sid "" --pane "" --model "$model" --parked no --session "$ses" >/dev/null || fail "$name could not' '--cwd "$cwd" --sid "" --model "$model" --parked no --session "$ses" >/dev/null || fail "$name could not'
 m "R3: a failed launch leaves the new record"    $LA '|| { undo; fail "tmux could not start' '|| { fail "tmux could not start'
 m "R3: an ACL on the chain is not looked for"    $TP '        if acl(cur):' '        if False:'
 m "R3: an ACL that cannot be read is no ACL"     $TP '        return e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)' '        return False'
@@ -345,4 +353,5 @@ m "session: launch looks for the name's session" $LA 'if tm has-session -t "=$ts
 m "session: launch never records the session"    $LA ' --parked no --session "$ses" >/dev/null' ' --parked no >/dev/null'
 m "session: the session verb prints the name"    $G "    printf '%s\\n' \"\${R_session:-\$R_name}\" ;;" "    printf '%s\\n' \"\$R_name\" ;;"
 m "hookses: a session named for the lane takes a record of another session" $G '        [ -z "$R_session" ] || [ "$R_session" = "${pane%%:*}" ] || {' '        true || {'
+[ -z "${PERTURB_APPLY_ONLY:-}" ] || { echo "perturb-lane-registry: $ap apply, $na not applied"; [ "$na" -eq 0 ] && [ "$ap" -gt 0 ]; exit; }
 echo "perturb-lane-registry: $red red, $notred still green, $to timed out, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ] && [ "$to" -eq 0 ]
