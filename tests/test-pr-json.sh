@@ -4,7 +4,7 @@
 #
 #   1. --json: one object on stdout at exit, the human lines on stderr, the exit code unchanged, exit 6 (and no API
 #      call) when jq does not work.
-#   2. Without --json: main's copy of the three scripts (git show $PR_JSON_BASE, default 1e95d83b, the main this
+#   2. Without --json: main's copy of the three scripts (git show $PR_JSON_BASE, default 8bb4040d, the main this
 #      branch last merged) and this tree's copy run through the same scenarios; stdout, stderr, the exit code and every
 #      API call must be byte-identical (PR_JSON_GIT names another checkout to read it from). Without that commit in reach (a tree with no git history) this part is SKIPPED
 #      and says so; it never passes silently.
@@ -560,7 +560,7 @@ jok "merge, TERM while the file list is read: signal:TERM, exit 143" 143 '.ok ==
 
 echo "── without --json: byte-identical to main's scripts ──────────────"
 GITDIR="${PR_JSON_GIT:-$ROOT}"   # where main's copy is read from (a test run on a copy of the tree points it at a checkout)
-BASE="${PR_JSON_BASE:-1e95d83bc8dbf0e3fc3c76f95b2b78a59a420a1e}"; M="$TMP/main/scripts"; B="$TMP/branch/scripts"; mkdir -p "$M" "$B"
+BASE="${PR_JSON_BASE:-8bb4040dd3f14dd69e28beca3cd699930a986e4c}"; M="$TMP/main/scripts"; B="$TMP/branch/scripts"; mkdir -p "$M" "$B"
 if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
   xok=1
   for s in pr-gate pr-merge cascade; do
@@ -588,7 +588,7 @@ if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
   same "gate green"                0 2 pr-gate o/r 1
   same "gate red + running"        1 2 pr-gate o/r 2
   same "gate draft"                1 1 pr-gate o/r 5
-  same "gate no checks"            4 2 pr-gate o/r 6
+  same "gate no checks"            4 3 pr-gate o/r 6
   same "gate unreadable"           3 1 pr-gate o/r 999
   same "gate usage"                2 0 pr-gate o/r
   same "merge dry run"             0 8 pr-merge --dry-run o/r 1
@@ -609,7 +609,7 @@ if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
   same "merge, a 500 saying (HTTP 405)"     3 10 pr-merge o/r 32
   same "merge, a 200 with the string false" 3 10 pr-merge o/r 33
   same "merge, a 409"                       3 10 pr-merge o/r 34
-  same "merge no CI"               1 6 pr-merge o/r 6
+  same "merge no CI"               1 7 pr-merge o/r 6
   same "merge sensitive, no stamp" 4 4 pr-merge o/r 7
   same "merge rejected"            3 10 pr-merge o/r 8
   same "merge unreadable"          3 1 pr-merge o/r 999
@@ -619,8 +619,8 @@ if git -C "$GITDIR" cat-file -e "$BASE:scripts/pr-merge.sh" 2>/dev/null; then
   same "cascade merge"             0 13 cascade --gate-rc 1=0 --suite "1=bash tests/run.sh" --suite-sha 1=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1
   same "cascade behind"            1 15 cascade --gate-rc 1=0 --suite "1=bash tests/run.sh" --suite-sha 1=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1 11:lane-b
   same "cascade red"               3 4 cascade o/r 2
-  same "cascade no CI"             3 4 cascade o/r 6
-  same "cascade --allow-no-ci"     0 13 cascade --allow-no-ci "reviewed by a person" --gate-rc 6=0 --suite "6=bash tests/run.sh" --suite-sha 6=ffff6666ffff6666ffff6666ffff6666ffff6666 o/r 6
+  same "cascade no CI"             3 5 cascade o/r 6
+  same "cascade --allow-no-ci"     0 14 cascade --allow-no-ci "reviewed by a person" --gate-rc 6=0 --suite "6=bash tests/run.sh" --suite-sha 6=ffff6666ffff6666ffff6666ffff6666ffff6666 o/r 6
   same "cascade unreadable"        3 1 cascade o/r 999
   same "cascade bad spec"          2 0 cascade o/r x1
   same "cascade usage"             2 0 cascade o/r
