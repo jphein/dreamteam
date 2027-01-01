@@ -82,7 +82,11 @@ mutant "dead tickets block"        'if alive "$p" "$st"; then
       tk+=' 'if true; then
       tk+='
 mutant "stale tickets kept"        'elif [[ "$b" < "$ME" ]]; then rm -f -- "$f"; fi' 'fi'
-mutant "holder stays queued"       'rm -f -- "$QDIR/$ME"   # holding'              ':   # holding'
+# a ticket leaves the line where its slot is taken (three ways) and where its run gives up: one break for each
+mutant "holder stays queued: free lock"  'flock -n 9 && { rm -f -- "$QDIR/$ME"; flock -u "$QFD";' 'flock -n 9 && { flock -u "$QFD";'
+mutant "holder stays queued: waited"     'flock -w "$step" 9 && { rm -f -- "$QDIR/$ME"; have=1;' 'flock -w "$step" 9 && { have=1;'
+mutant "holder stays queued: N slots"    'take "$n"; then rm -f -- "$QDIR/$ME"; flock -u "$QFD";' 'take "$n"; then flock -u "$QFD";'
+mutant "given up, still queued"          '[ "$have" = 1 ] || rm -f -- "$QDIR/$ME"   # giving up' ':   # giving up'
 mutant "ticket without start time" '.$$.$(pstart $$ || echo 0)"'                  '.$$.0"'
 mutant "symlink queue followed"    'if [ -L "$QDIR" ] || { [ -e "$QDIR" ] && [ ! -d "$QDIR" ]; }; then' 'if false; then'
 mutant "no ticket written"         $'printf \'%s\\n\' "$TLINE" > "$QDIR/$ME" \\\n  ||' $'true \\\n  ||'
