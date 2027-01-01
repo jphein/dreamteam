@@ -163,6 +163,11 @@ line gained "typing=on|off": behaviour with the default URL is as on main, outpu
 2026-12-21 (L712, #576, on main): the faint-box-types-continue part landed there first, from the same 12-18 pane; this
 file keeps it, with the composer check and the typed-box refusal above on top.
 
+2027-01-01 (Flow 3b0933ff): two lanes sat 5 min on a 429 wall (the "Request rejected (429)" block, matched by ERR) and
+nothing on disk showed whether this script had seen it: a hold wrote only the CHECK line, replaced every run. A wall's
+hold now writes ONE log line when it starts ("wall seen <pane>: <the error's words>; serves=…; holds Ns, resume at
+HH:MM:SS"), nothing more while its key stands, and one "wall gone" line when it leaves the screen unresumed.
+
 Seams: QUOTA_RESUME_STATE_DIR (state and log; default ${XDG_STATE_HOME:-~/.local/state}/dreamteam/quota-resume, out of
 the synced tree), DREAMTEAM_CHECKS_DIR, DREAMTEAM_CHECK_HOST,
 QUOTA_RESUME_TMUX_SOCKET, QUOTA_RESUME_QUOTA_URL (the proxy's quota endpoint; default http://127.0.0.1:3456/teamclaude/quota),
@@ -597,6 +602,15 @@ def reset_wait(text):
     d, h, mi, s = (int(x) if x else 0 for x in m.groups())
     return d * 86400 + h * 3600 + mi * 60 + s
 
+ERR_WORDS = re.compile(r"API Error: (.*?) · ")
+
+
+def wall_words(collapsed):
+    """The error's own words for the hold line: "Request rejected (429)", "Server is temporarily limiting requests ..."."""
+    m = ERR_WORDS.search(collapsed)
+    return " ".join((m.group(1) if m else "API Error").split())[:80]
+
+
 def look(raw):
     """What one capture of a pane shows. None when it is not a Claude Code pane at a prompt; else a dict:
     kind 'wall' | 'failover' | None (no stall) · working (a marker in the live area: the stall block after its
@@ -880,6 +894,8 @@ for pid, cmd, raw in all_panes:
     mark = turn_mark(pid)
     key = pane_key(pid) + ":" + hashlib.sha1((collapsed + "\x00" + mark).encode()).hexdigest()[:12]
     seen_now.add(key)
+    new_hold = key not in state   # a first sighting of this wall's key: the hold starts now (Flow 3b0933ff); a re-armed
+    # key (below) is past its due already and goes straight to the resume path, which logs its own line
     first = state.get(key, {}).get("first", now)
     done = state.get(key, {}).get("done", False)
     done_at = state.get(key, {}).get("done_at")
@@ -892,7 +908,9 @@ for pid, cmd, raw in all_panes:
         # full wait later, is treated as a new one (the hourly allowance below still applies). Never held for ever on
         # a screen.
         done, first = False, done_at
-    state[key] = {"first": first, "done": done, "done_at": done_at, "serving_since": serving_since, "serving_run": None}
+    state[key] = {"first": first, "done": done, "done_at": done_at, "serving_since": serving_since, "serving_run": None,
+                  # for the closing line (Flow 3b0933ff): whose wall this is and when its hold ends
+                  "pid": pid, "wall": not failover, "resume_at": first + due}
     if not mark:
         unmarked.add(name)
     if DRY:
@@ -908,7 +926,11 @@ for pid, cmd, raw in all_panes:
             # W7 fix 1: a seat that serves this pane's model ends the hold before the notice's reset, once the proxy
             # has said so on two runs EARLY_SERVING apart with no "no" between them. Asked every run while held: a
             # "no" (or doubt) starts the count again.
-            if proxy_serves(pid)[0]:
+            serves_now = proxy_serves(pid)[0]
+            if new_hold:   # ONE line when the hold starts, then none until its key changes or it ends (Flow 3b0933ff)
+                log(f"wall seen {pid}: {wall_words(collapsed)}; serves={serves_now}; holds {due}s, resume at "
+                    + time.strftime("%H:%M:%S", time.localtime(first + due)) + " (sooner once a seat serves)")
+            if serves_now:
                 if serving_since is None:
                     serving_since = now
                 early = now - serving_since >= EARLY_SERVING
@@ -977,6 +999,15 @@ if DRY:
     print(f"dry-run: {read} panes read via {TMUX_SOCKET}" + (" (no server on that socket)" if NO_SERVER else ""))
     print(f"dry-run: seat wall gap={SEAT_KEY_GAP:g}s readback={SEAT_READBACK:g}s retry={SEAT_RETRY}s typing={'on' if SEAT_TYPE else 'off'}")
 if not DRY:
+    # A wall that left the screen and that this script never resumed: one closing line (Flow 3b0933ff). Someone typed
+    # into it, the turn went on, or the pane changed; its hold ends here either way.
+    for k, v in state.items():
+        if (k not in seen_now and isinstance(v, dict) and v.get("wall") is True and v.get("done") is False
+                and isinstance(v.get("pid"), str) and isinstance(v.get("resume_at"), (int, float))
+                and isinstance(v.get("first"), (int, float))):
+            log(f"wall gone {v['pid']}: hold ended {'before' if now < v['resume_at'] else 'after'} its resume at "
+                + time.strftime("%H:%M:%S", time.localtime(v["resume_at"])) + f", after {int(now - v['first'])}s, no key sent by"
+                " this script (resumed by someone else, the turn went on, or the pane changed)")
     state = {k: v for k, v in state.items() if k in seen_now
              or (k.startswith("_resume:") and "|" in k and isinstance(v, list) and any(isinstance(t, (int, float)) and t > now - 3600 for t in v))
              or (k.startswith("_seat:") and isinstance(v, (int, float)) and v > now - SEAT_RETRY)}
