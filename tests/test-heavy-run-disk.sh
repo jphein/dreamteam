@@ -23,6 +23,7 @@ unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE
 export HEAVY_RUN_SLOTS=1 HEAVY_RUN_MEM_FLOOR_MB=0 HEAVY_RUN_HOSTS="gate-a gate-b" HEAVY_RUN_LANE_HOSTS=""
 export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
 export HEAVY_RUN_CONFIG="$T/no-config.json"   # no overlay unless a case writes one
+export HEAVY_RUN_SMALL_SLOTS=1   # one small slot whatever this host's overlay says (test-heavy-run-small-slots.sh covers more)
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
 # the df stub: `df -Pk -- DIR`; avail from $T/avail (KB), "fail" there = df fails; every call's last argument logged
 cat > "$T/df" <<EOF
