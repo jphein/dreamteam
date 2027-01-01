@@ -183,10 +183,14 @@ OLD_STATE = os.path.join(HERE, f"quota_resume_state.{HOST}.json")
 
 def state_dir():   # made only by a run that writes (a dry run writes nothing), the owner's alone
     os.makedirs(SDIR, mode=0o700, exist_ok=True)
-# The real error is one "●" output block; quoting it elsewhere never starts with the bullet.
-ERR = re.compile(r"● API Error: .*?(Server is temporarily limiting requests|all \d+ accounts are at their quota)")
+# Claude Code starts each output block with a bullet: "●" for a turn, and since 2.1.35x "∷" for an API error
+# (2026-12-31, Sen 17:05: with "●" alone every wall went unseen, "0 walled" through a 3 h wall). The block walk and
+# both marks accept every bullet in BULLETS.
+BULLETS = ("●", "∷")
+# The real error is one output block that STARTS with its bullet; a quote inside another block never does.
+ERR = re.compile(r"^[●∷] API Error: .*?(Server is temporarily limiting requests|all \d+ accounts are at their quota)")
 # A turn the proxy served from its local failover model: the mark is the first words of the block.
-FAILOVER = re.compile(r"^● ⚠ FAILOVER: local \S+ served this turn")
+FAILOVER = re.compile(r"^[●∷] ⚠ FAILOVER: local \S+ served this turn")
 FAILOVER_WAIT, FAILOVER_PER_HOUR = 120, 3
 # A named reset past an hour (a weekly wall reads "2d 5h") holds the pane at most this long before the proxy is asked
 # again: a seat logged back in or a redeemed reset must not leave lanes held for days on an old notice (row 1a6f6b4e).
@@ -567,8 +571,8 @@ def look(raw):
     if box is None or box < 2:
         return None
     text = "\n".join(lines)
-    # the stall must be the LATEST output block: the last ● line before the box
-    bullets = [i for i in range(box) if lines[i].lstrip().startswith("●")]
+    # the stall must be the LATEST output block: the last bullet line (any of BULLETS) before the box
+    bullets = [i for i in range(box) if lines[i].lstrip().startswith(BULLETS)]
     block = lines[bullets[-1]:box] if bullets else []
     collapsed = " ".join(" ".join(block).split())
     start = bullets[-1] if bullets else box
