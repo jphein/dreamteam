@@ -28,6 +28,7 @@ trap 'for p in $(own_pids "$TMP"); do kill -KILL "$p" 2>/dev/null; done; rm -rf 
 PASS=0; FAIL=0
 pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+export SEN_WATCH_CHECK_HOSTS_FILE=/dev/null      # never this user's own list of other hosts (test-sen-watch-remote-hosts.sh)
 S="$TMP/state.json"
 feed() { python3 -I "$D" "$S" 2>"$TMP/err"; }   # stdin -> stdout
 eq() { [ "$2" = "$3" ] && pass "$1" || fail "$1 (got: $(printf '%s' "$2" | head -c 200 | tr '\n' '|'))"; }
