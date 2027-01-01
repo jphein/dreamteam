@@ -36,6 +36,11 @@ line, stands IN ITS PLACE: under the box inside the frame, or on the first line 
 nothing but that hint rendered FAINT, its placeholder while a line waits behind a running turn, measured on
 2.1.337; input waits behind the turn, and on an idle lane the lane is walled, L318), `ghost` (only a faint suggestion), `empty`, `none`
 (no input box on screen). Typed text that contains the hint's words, or starts with them, is typed text.
+`empty` is a promise that an Enter there submits nothing (friction 2026-12-27 05:35), so a bare prompt line is not
+enough. Every other line between the box's rules must be blank, the echo of a sent prompt aside: written text there is `typed` (a draft whose first line
+is blank), faint text alone is `ghost`. And only the footer may follow the box, a footer line being indented by two
+spaces (measured 2026-12-30: every line under the box in 28 panes on two hosts). Anything else under it is another
+program's prompt below an old frame ("[Y/n]", a password): `none`.
 
 --busy (Flow 3010dc18, Sen 2026-12-18 15:3x: the sweep's /compact went to panes mid-turn, three to one lane in a day):
 `busy` when a turn runs, `idle` when none does, `unknown` when the screen cannot tell, `none` with no input box on
@@ -225,6 +230,33 @@ def queued_here(wholes, box):
     return False
 
 
+def rest_of_box(raws, wholes, box):
+    """→ (written text, faint text, anything written) of the box's other lines, for a prompt line that holds nothing: a
+    draft can start on its second line. A prompt-looking line above the box line gives no text to --typed (it never did), but it is not
+    blank, so the caller must not call the box empty: `written` is then True with no text."""
+    top = max(i for i in range(box) if RULE.match(wholes[i]))
+    bottom = min(i for i in range(box + 1, len(wholes)) if RULE.match(wholes[i]))
+    text, dim, written = [], [], False
+    for i in range(top + 1, bottom):
+        if i == box:
+            continue
+        if sent_echo(raws[i]):                             # a prompt already sent is not a draft
+            continue
+        normal, faint = (part.strip(PAD) for part in split_line(raws[i]))
+        written = written or bool(normal)
+        if normal and not is_prompt(wholes[i]):
+            text.append(normal)
+        if faint:
+            dim.append(faint)
+    return " ".join(text), " ".join(dim), written
+
+
+def foreign_below(wholes, box):
+    """True when a line that is not the footer's stands under the box's frame (a footer line is indented by two)."""
+    bottom = min(i for i in range(box + 1, len(wholes)) if RULE.match(wholes[i]))
+    return any(w.strip() and not w.startswith("  ") for w in wholes[bottom + 1:])
+
+
 def process(text):
     """→ (lines as plain text with the box's faint text dropped, typed text of the input box, its faint text, state)."""
     raws = text.split("\n")
@@ -246,7 +278,10 @@ def process(text):
     elif queued_here(wholes, box):                     # input waits behind the turn (L318); the hint is not typed
         state = "queued"
     else:
-        state = "typed" if typed else "ghost" if ghost else "empty"
+        written = bool(typed)
+        if not typed and not ghost:
+            typed, ghost, written = rest_of_box(raws, wholes, box)
+        state = "typed" if written else "ghost" if ghost else "none" if foreign_below(wholes, box) else "empty"
     return out, typed, ghost, state
 
 

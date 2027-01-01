@@ -21,7 +21,11 @@
 # hold it waits), so no uv can link an entry between the check and the removal. A busy lock means nothing is
 # reclaimed this run: a fact, not a failure. A cache with no .lock is refused (a uv that does not lock).
 #
-# Fails closed (rc 1, nothing removed): a symlink scan that fails or times out, a cache dir or archive dir that is a
+# An entry is renamed to <cache>/.reclaim-trash/<id> first and deleted there (Flow f05bfb5f). The index still names the entry, so
+# a run stopped in the middle of a plain rm -rf would leave half a package that uv installs as it is; a missing one it fetches
+# again. What a stopped run left in the trash is cleared by the next --commit, under the same lock.
+#
+# Fails closed (rc 1, nothing removed): a symlink scan that fails or times out, a cache, archive or trash dir that is a
 # symlink, no .lock. A removal or the closing `uv cache prune` that fails is rc 1 after the rest is done.
 # Output: one summary line on stdout, `uv archive: …`, for the weekly prune's CHECK line; removed entries on stderr.
 # Seams: UVR_CACHE (default $UV_CACHE_DIR, else ~/.cache/uv), UVR_DAYS, UVR_SCAN_DIRS (':'-separated; default
@@ -80,24 +84,35 @@ done
 kept=""
 for r in symlinked linked recent; do [ -z "${why[$r]-}" ] || kept+="${kept:+, }$r ${why[$r]}"; done
 kept=${kept:-none}; [ "$notdir" = 0 ] || kept+=", not dirs $notdir (untouched)"
+trash="$creal/.reclaim-trash"
+if [ -L "$trash" ] || { [ -e "$trash" ] && [ ! -d "$trash" ]; }; then echo "uv archive: $trash is not a real directory; nothing reclaimed"; exit 1; fi
+stale=0 note=""
+for e in "$trash"/* "$trash"/.[!.]*; do if [ -e "$e" ] || [ -L "$e" ]; then stale=$((stale+1)); fi; done
+[ "$stale" = 0 ] || note="; $stale left by a stopped run"
 gib() { awk -v k="$1" 'BEGIN { printf "%.1f", int(k / 1048576 * 10) / 10 }'; }   # KiB in, GiB out, rounded DOWN
 
 if [ "$commit" = 0 ]; then
   kb=0; for e in ${eligible[@]+"${eligible[@]}"}; do k=$(du -sk -- "$e" 2>/dev/null | cut -f1); kb=$((kb + ${k:-0})); done
-  echo "uv archive: dry run, ${#eligible[@]} of $total entries eligible ($(gib $kb) GiB); kept: $kept"
+  echo "uv archive: dry run, ${#eligible[@]} of $total entries eligible ($(gib $kb) GiB); kept: $kept$note"
   exit 0
 fi
 removed=0 kb=0 failed=""
+if [ "$stale" -gt 0 ]; then
+  if rm -rf -- "$trash" 2>/dev/null && [ ! -e "$trash" ]; then note+=" cleared"; else failed="$stale left by a stopped run not cleared"; note=""; fi
+fi
+mkdir -p -- "$trash" 2>/dev/null
 for e in ${eligible[@]+"${eligible[@]}"}; do
   k=$(du -sk -- "$e" 2>/dev/null | cut -f1)
-  if rm -rf -- "$e" 2>/dev/null && [ ! -e "$e" ]; then removed=$((removed+1)); kb=$((kb + ${k:-0}))
+  gone="$trash/${e##*/}"
+  if mv -T -- "$e" "$gone" 2>/dev/null && rm -rf -- "$gone" 2>/dev/null && [ ! -e "$e" ] && [ ! -e "$gone" ]; then removed=$((removed+1)); kb=$((kb + ${k:-0}))
     printf 'removed %q (%s KiB)\n' "$e" "${k:-?}" >&2
   else failed+="${failed:+, }removing ${e##*/} failed"; fi
 done
+rmdir -- "$trash" 2>/dev/null   # stays only with something in it
 flock -u 9; exec 9>&-
 # the index may still point at what is gone: uv fetches it again when asked (the probe above); prune drops what dangles
 if command -v uv > /dev/null 2>&1; then
   UV_CACHE_DIR="$cache" timeout -k 10 1800 nice -n 15 ionice -c3 uv cache prune < /dev/null > /dev/null 2>&1 || failed+="${failed:+, }uv cache prune failed"
 fi
-echo "uv archive: $removed of $total entries removed ($(gib $kb) GiB) of ${#eligible[@]} eligible; kept: $kept${failed:+; $failed}"
+echo "uv archive: $removed of $total entries removed ($(gib $kb) GiB) of ${#eligible[@]} eligible; kept: $kept$note${failed:+; $failed}"
 [ -z "$failed" ]

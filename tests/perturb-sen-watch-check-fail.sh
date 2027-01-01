@@ -48,7 +48,7 @@ mutant ok-does-not-reset     $DD "        state[name] = [t, dig, cur]
         if announce:" "        if status == 'fail':
             state[name] = [t, dig, cur]
         if announce:"
-mutant state-not-persisted   $DD "        if save(path, state):
+mutant state-not-persisted   $DD "        if save(path, state, locked):
             _eff.clear()" "        if True:
             _eff.clear()"
 mutant unknown-status-printed $DD "    if len(parts) < 3 or not NAME.match(parts[0]) or parts[1] not in ('ok', 'warn', 'fail'):
@@ -60,11 +60,11 @@ mutant corrupt-state-crashes $DD "own memory of it')
         return None
 
 
-def save" "own memory of it')
+_busy" "own memory of it')
         raise
 
 
-def save"
+_busy"
 mutant name-suffix-dropped   $DD "    return t, parts[0], parts[1], parts[2]" "    return t, parts[0].replace('-serialhub', ''), parts[1], parts[2]"
 mutant control-chars-printed $DD "        if CTRL.search(line):
             continue" "        pass"

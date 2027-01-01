@@ -45,10 +45,14 @@ round count (xreview --rounds) that cannot be read or is 0; no trusted comment f
 own counter reads); a trusted round header numbered past the counter's N (a later round the counter has not seen);
 that comment's model or verdict declarations: every line that DECLARES one ("model:" / "VERDICT:", any case, after the
 Markdown is taken off) counts, and there must be exactly one of each, the model a plain name and the verdict exactly
-"VERDICT: MERGE" (Sen 12:03: even the lead cannot sign a head whose last verdict is not MERGE). Head, count and
+"VERDICT: MERGE" (Sen 12:03: even the lead cannot sign a head whose last verdict is not MERGE), and the count must be
+what a reader of the comment sees: hidden or look-alike characters or an HTML comment that change it refuse. Head, count and
 comments are read twice, before signing and again just before posting; any difference refuses. For a ruling: a
-verdict comment that is not a trusted canonical verdict line on this PR, or a text whose first line is not
-"Lead ruling (Sen" or that does not cite that comment id.
+verdict comment that is not a trusted comment on this PR with one canonical verdict line, or, when it has no such line,
+with a round header and exactly one model and one verdict declaration (the raw block, read as for a stamp, any outcome;
+Flow a10cc09a); or a text whose first line is not "Lead ruling (Sen" or that does not cite that comment id. The gate
+reads only the canonical line: after a ruling on a raw block, add the line this prints to the cited comment. It holds
+the same fields, so the ruling's signature stays valid.
 
 Before posting, the key's public half must parse and be the private key's own, and the fresh signature must verify.
 After posting it reads the comment back, rebuilds the signed message FROM THAT COMMENT (its one canonical stamp line, or
@@ -88,6 +92,7 @@ Exit: 0 ok · 3 refused · 4 posted but the read-back did not verify · 6 posted
 from __future__ import annotations
 
 import datetime
+import html
 import json
 import math
 import os
@@ -99,6 +104,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 TARGET = re.compile(r"^([A-Za-z0-9_.-]{1,39})/([A-Za-z0-9_.-]{1,100})#([1-9][0-9]{0,6})$")
 SID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -109,7 +115,8 @@ TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 ROUND_HDR = re.compile(r"^(?:xreview round|xreview log \(lane [A-Za-z0-9_.@-]+\) round) ([0-9]+) \(head ([0-9a-f]{7,40})\)")
 # a DECLARATION is any line that starts "model:" or "verdict:" in any case once the Markdown is off; its VALUE is then
 # checked strictly, so a malformed or second declaration refuses instead of being skipped (xreview dt#430 r1 #1)
-DECL = re.compile(r"^(model|verdict)\s*:", re.IGNORECASE)
+# (ASCII: under IGNORECASE alone a dotless i matched, and its word was no key of the count: review r1 on dt#876)
+DECL = re.compile(r"^(model|verdict)\s*:", re.IGNORECASE | re.ASCII)
 # a model the gate can read: a non-Claude family name (xreview dt#430 r2 #7: a name CANONICAL rejects was signed and
 # posted, then failed its own read-back). One pattern, used by the declaration check and by CANONICAL.
 MODEL_NAME = r"(?i:(?:gpt|o[1-9]|gemini|grok|mistral|llama|deepseek|qwen|phi|command)[-\w.]*)"
@@ -119,6 +126,10 @@ OUTCOME = r"(DO-NOT-MERGE|MERGE-AFTER-FIXES|MERGE|NO-GO|GO|BLOCK|APPROVED?|CLEAN
 CANONICAL = re.compile(r"^\s*(?i:x-?review):\s*" + OUTCOME + r"\s*[·|]\s*"
                        r"(" + MODEL_NAME + r")\s*[·|]\s*"
                        r"(?i:rounds?)\s*(\d+)\s*[·|]\s*([0-9a-fA-F]{7,40})\s*$")
+# a line that tries to be canonical (the gate's _CANONICAL_CANDIDATE): beside a raw block, one the strict form rejects refuses
+CANDIDATE = re.compile(r"(?i:x-?review)\s*:\s*(?i:" + OUTCOME[1:-1] + r")(?![A-Za-z-])")
+# one whose outcome is spelled with a letter that is not ASCII: neither pattern above sees it, a reader does
+ODD_CANDIDATE = re.compile(r"(?i:x-?review)\s*:\s*[A-Za-z-]*[^\W\d_A-Za-z]")
 # the Markdown a declaration or a stamp can hide behind: block quotes, headings and list markers at the start, HTML
 # tags, *, `, ~ anywhere, and _ at a word's edge (a model name keeps its inner underscores). stamp-guard.py uses this
 # same function, so the guard and the signer read a line the same way.
@@ -126,6 +137,11 @@ MD_LEAD = re.compile(r"^\s*(?:(?:>\s*)+|#{1,6}\s+|(?:[-+*]|[0-9]{1,3}[.)])\s+)*"
 MD_TAG = re.compile(r"</?[A-Za-z][^>]{0,200}>")
 MD_MARK = re.compile(r"[*`~]")
 MD_UNDERSCORE = re.compile(r"(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
+# What a reader does not see, or sees as something else (review r1 on dt#876): HTML comments (one that never ends hides the
+# rest), characters with no width (format, combining, fillers), and other characters that look like a colon.
+HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+FILLERS = "\u115f\u1160\u2800"               # NFKD folds the other Hangul fillers to U+1160
+COLONS = str.maketrans(dict.fromkeys("\u0589\u05c3\u02d0\u2236\ua789", ":"))
 SIGNER = "lead-stamp@realm"
 # a raven address: <agent>@<host>, plain names only (it is an argv word to agent-mail, never a shell word)
 LANE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}@[a-z0-9][a-z0-9.-]{0,63}$")
@@ -341,6 +357,62 @@ def _plain(line: str) -> str:
     return MD_LEAD.sub("", s).strip()
 
 
+def _fold(line: str) -> str:
+    """A line as a reader sees it: HTML entities and backslash escapes taken, compatibility forms (fullwidth, NBSP) and
+    accents folded, characters with no width dropped, colon look-alikes made colons, any other separator a space."""
+    out = []
+    for ch in unicodedata.normalize("NFKD", re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", html.unescape(line))):
+        if ch.isspace():
+            out.append(" ")
+        elif ch not in FILLERS and unicodedata.category(ch) not in ("Cf", "Cc", "Mn", "Me"):
+            out.append(ch)
+    return "".join(out).translate(COLONS)
+
+
+def _views(body: str) -> list[list[str]]:
+    """BODY's lines in every reading: first the gate's own, then folded (_fold), with HTML comments taken out and with only
+    their marks taken out (a mark inside a code span hides nothing), split at every line separator and at line feeds only.
+    A declaration counts only when every reading agrees on it, so what is signed is what a reader sees."""
+    views = [[_plain(x) for x in body.splitlines()]]
+    for text in (HTML_COMMENT.sub("", body), re.sub(r"<!--|-->", "\n", body)):
+        for lines in (text.splitlines(), re.split(r"\r\n?|\n", text)):
+            views.append([_plain(_fold(x)) for x in lines])
+    return views
+
+
+def _lookalike(line: str, words: tuple[str, ...]) -> bool:
+    """LINE's word before its colon would be one of WORDS if its non-ASCII letters were the right ones."""
+    head, colon, _ = line.partition(":")
+    head = head.strip().lower()
+    return bool(colon) and not head.isascii() and any(
+        len(head) == len(w) and all(a == b or not a.isascii() for a, b in zip(head, w)) for w in words)
+
+
+def _agreed(views: list[list[str]], read, is_odd, what: str, kind: str) -> list:
+    """What READ finds in the lines, the same in every reading; a difference, or a line IS_ODD names, refuses."""
+    first = read(views[0])
+    odd = next((x for v in views[1:] for x in v if is_odd(x)), None)
+    if odd is not None or any(read(v) != first for v in views[1:]):
+        raise Refused(f"{what}: its {kind} lines are not what a reader sees (hidden or look-alike characters, an HTML "
+                      f"comment, or an odd line separator{f': {ascii(odd)[:60]}' if odd else ''}): nothing signed")
+    return first
+
+
+def declared(body: str, what: str) -> tuple[str, list[str]]:
+    """(the model, every verdict declaration) of a round's comment; anything but one readable model line refuses."""
+    decl = {"model": [], "verdict": []}
+    for x in _agreed(_views(body), lambda v: [y for y in v if DECL.match(y)],
+                     lambda y: _lookalike(y, ("model", "verdict")), what, "model or verdict"):
+        if (d := DECL.match(x)):
+            decl[d.group(1).lower()].append(x)
+    if len(decl["model"]) != 1:
+        raise Refused(f"{what} declares a model {len(decl['model'])} times, not once")
+    m = MODEL.match(decl["model"][0])
+    if not m:
+        raise Refused(f"{what}: its model line {decl['model'][0][:60]!r} is not 'model: <a non-Claude model the gate reads>'")
+    return m.group(1), decl["verdict"]
+
+
 def last_round(cs: list[dict], n_rounds: int, head: str) -> tuple[int, str]:
     """(comment id, model) of the trusted comment that records round N_ROUNDS at HEAD with exactly VERDICT: MERGE."""
     hits, later = [], []
@@ -362,19 +434,11 @@ def last_round(cs: list[dict], n_rounds: int, head: str) -> tuple[int, str]:
     if len(hits) > 1:
         raise Refused(f"{len(hits)} comments record round {n_rounds} at this head: ambiguous, nothing signed")
     c = hits[0]
-    decl = {"model": [], "verdict": []}
-    for x in (_plain(y) for y in (c.get("body") or "").splitlines()):
-        if (d := DECL.match(x)):
-            decl[d.group(1).lower()].append(x)
-    if len(decl["model"]) != 1:
-        raise Refused(f"round {n_rounds}'s comment {c.get('id')} declares a model {len(decl['model'])} times, not once")
-    m = MODEL.match(decl["model"][0])
-    if not m:
-        raise Refused(f"round {n_rounds}'s model line {decl['model'][0][:60]!r} is not 'model: <a non-Claude model the gate reads>'")
-    if decl["verdict"] != ["VERDICT: MERGE"]:
+    model, verdicts = declared(c.get("body") or "", f"round {n_rounds}'s comment {c.get('id')}")
+    if verdicts != ["VERDICT: MERGE"]:
         raise Refused(f"round {n_rounds}'s comment {c.get('id')} does not declare exactly one 'VERDICT: MERGE' "
-                      f"({'; '.join(decl['verdict'])[:80] or 'no VERDICT line'}): nothing signed")
-    return int(c["id"]), m.group(1)
+                      f"({'; '.join(verdicts)[:80] or 'no VERDICT line'}): nothing signed")
+    return int(c["id"]), model
 
 
 def sign(message: str, namespace: str, key: str) -> str:
@@ -467,16 +531,39 @@ def posted_stamp_message(back: str, repo: str, n: int) -> tuple[str, str] | None
     return stamp_message(repo, n, f.group(2), int(f.group(3)), f.group(4)), tok
 
 
-def verdict_fields(cs: list[dict], verdict_id: str, target: str) -> tuple[str, str, int, str]:
+def raw_fields(body: str, what: str) -> tuple[str, str, int, str]:
+    """(outcome, model, round, sha) of xreview's raw block: the round header, one model: line, one VERDICT: line."""
+    lines = body.splitlines()
+    h = ROUND_HDR.match(lines[0]) if lines else None
+    if not h:
+        raise Refused(f"{what} has no canonical 'xreview: <OUTCOME> · <model> · rounds N · <sha>' line, and its first "
+                      "line is no round header ('xreview log (lane <name>) round N (head <sha>)')")
+    model, verdicts = declared(body, what)
+    if len(verdicts) != 1:
+        raise Refused(f"{what} declares a verdict {len(verdicts)} times, not once")
+    v = re.fullmatch(r"VERDICT: " + OUTCOME, verdicts[0])
+    if not v:
+        raise Refused(f"{what}: its verdict line {verdicts[0][:60]!r} is not 'VERDICT: <OUTCOME>' and nothing more")
+    return v.group(1), model, int(h.group(1)), h.group(2)
+
+
+def verdict_fields(cs: list[dict], verdict_id: str, target: str) -> tuple[str, str, int, str, bool]:
+    """(outcome, model, round, sha, read from the raw block) of the cited verdict comment."""
     v = next((c for c in cs if str(c.get("id")) == verdict_id), None)
     if not v or str(v.get("author_association") or "").upper() not in TRUSTED:
         raise Refused(f"comment {verdict_id} is not a trusted comment on {target}")
-    found = [m for x in (v.get("body") or "").splitlines() if (m := CANONICAL.match(_plain(x)))]
+    views = _views(v.get("body") or "")
+    _agreed(views, lambda w: [(m := CANONICAL.match(x)) and m.groups() for x in w if CANDIDATE.search(x)],
+            lambda x: ODD_CANDIDATE.search(x) or _lookalike(x, ("xreview", "x-review")), f"comment {verdict_id}", "canonical")
+    plain = views[0]
+    found = [m for x in plain if (m := CANONICAL.match(x))]
+    if not found and not any(CANDIDATE.search(x) for x in plain):
+        return (*raw_fields(v.get("body") or "", f"comment {verdict_id}"), True)
     if len(found) != 1:
         # exactly one: the gate rebuilds the message from that line, so two would leave which one was ruled on open
         raise Refused(f"comment {verdict_id} carries {len(found)} canonical 'xreview: <OUTCOME> · <model> · rounds N · "
                       "<sha>' lines, not one")
-    return found[0].group(1), found[0].group(2), int(found[0].group(3)), found[0].group(4)
+    return found[0].group(1), found[0].group(2), int(found[0].group(3)), found[0].group(4), False
 
 
 def checked_after_post(what: str, cid, verify) -> int:
@@ -657,11 +744,14 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
     if not re.search(rf"(?:#issuecomment-|\bcomments?\s*(?:#|id\s+)?){verdict_id}(?!\d)", text):
         raise Refused(f"the ruling text must cite the verdict as 'comment {verdict_id}'")
     public_half(key)
-    outcome, model, rounds, sha = verdict_fields(comments(owner, repo, n), verdict_id, target)
+    outcome, model, rounds, sha, raw = verdict_fields(comments(owner, repo, n), verdict_id, target)
     msg = ruling_message(f"{owner}/{repo}", n, int(verdict_id), outcome, model, rounds, sha)
     tok = sign(msg, "lead-ruling", key)
     if not verify_own(msg, tok, "lead-ruling", key):
         raise ToolFailed("the fresh signature does not verify with the key's public half: nothing posted")
+    if raw:
+        print(f"lead-stamp: comment {verdict_id} holds only the raw block. The gate counts this ruling once that comment "
+              f"also has this line:\nxreview: {outcome} · {model} · rounds {rounds} · {sha}", file=sys.stderr)
     if dry:
         post(owner, repo, n, f"{text}\nlead-ruling: v1 {tok}", dry)
         return 0
@@ -678,7 +768,7 @@ def do_ruling(target: str, verdict_id: str, text_file: str, dry: bool) -> int:
             return False
         if not re.search(rf"(?:#issuecomment-|\bcomments?\s*(?:#|id\s+)?){verdict_id}(?!\d)", "\n".join(lines)):
             return False
-        o, mo, r, sh = verdict_fields(comments(owner, repo, n), verdict_id, target)
+        o, mo, r, sh, _ = verdict_fields(comments(owner, repo, n), verdict_id, target)
         again = ruling_message(f"{owner}/{repo}", n, int(verdict_id), o, mo, r, sh)
         return again == msg and rtok == tok and verify_own(again, rtok, "lead-ruling", key)
     if checked_after_post("ruling", cid, verify):
@@ -716,6 +806,24 @@ def parse(target: str) -> tuple[str, str, int]:
     return m.group(1), m.group(2), int(m.group(3))
 
 
+def require_github_name(target: str) -> None:
+    """Refuse any spelling of the repository other than GitHub's own (Flow 724b3feb, friction 3de554d).
+
+    GitHub answers a transferred or renamed repository's old name, and a name in another case, with a redirect, so a
+    post lands on the right PR; but the signed text carries the name as typed, and scripts/pr-merge.sh verifies the
+    name it is given ($1), which the lane takes from GitHub. A stamp for jphein/palace-daemon#493 posted to
+    techempower-org/palace-daemon#493 and did not verify under that name. Signing only GitHub's name gives every stamp
+    one spelling. Read before anything is signed: an unreadable name is a tool failure, and nothing is posted."""
+    owner, repo, n = parse(target)
+    got = gh(f"repos/{owner}/{repo}")
+    full = got.get("full_name") if isinstance(got, dict) else None
+    if not isinstance(full, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}", full):
+        raise ToolFailed(f"repos/{owner}/{repo}: no full_name in GitHub's answer; nothing signed")
+    if full != f"{owner}/{repo}":
+        raise Refused(f"{owner}/{repo} is not GitHub's name for that repository: use {full}#{n} "
+                      f"(the signature covers the name as typed; a stamp is signed only for GitHub's name)")
+
+
 def main(argv: list[str]) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="lead-stamp", description=__doc__.split("\n\n")[0])
@@ -743,6 +851,7 @@ def main(argv: list[str]) -> int:
             print("lead-stamp: usage: lead-stamp <owner/repo#N> [--sen-stamp] --mail <lane@host> | "
                   "--ruling <id> --text-file <f>  [--dry-run]", file=sys.stderr)
             return 22
+        require_github_name(a.target)
         if a.ruling or a.text_file:
             if not (a.ruling and a.text_file) or a.sen_stamp or a.mail:
                 print("lead-stamp: --ruling and --text-file go together, without --sen-stamp or --mail "

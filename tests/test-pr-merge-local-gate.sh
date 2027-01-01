@@ -7,6 +7,7 @@ set -uo pipefail
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prmlg.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+export DREAMTEAM_LEDGER_ROOT="$t/no-ledger-root"   # the merge ledger never reaches a real ~/Projects tree (dt#861 r1 N2)
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 HEAD=abc1234def5678abc1234def5678abc1234def56
 MERGE40=9999999999999999999999999999999999999999
@@ -43,7 +44,9 @@ printf 'src/app.py\n' > "$t/files"
 sen_stamp_key "$t/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
 SS=$(sen_stamp o/r 7 "$HEAD")
 export T="$t" HEAD SS MERGE40 TREE DREAMTEAM_GH="$t/gh" DREAMTEAM_PR_GATE="$t/gate" DREAMTEAM_LOCAL_GATE_STATUS="$t/lgs"
-run(){ : > "$t/calls"; rm -f "$t/lgs-args" "$t/lgs-calls" "$t/gate-calls"; out=$(bash "$M" "$@" 2>&1); rc=$?; }
+LIM=${PR_MERGE_TEST_LIMIT:-60}   # a call that never returns is ended, and the suite with it (tests/test-pr-merge-bounded.sh)
+spun(){ case $rc in 124|137) echo "FAIL: pr-merge.sh was still running after ${LIM}s: ended, the suite stops here"; exit 1 ;; esac; }
+run(){ : > "$t/calls"; rm -f "$t/lgs-args" "$t/lgs-calls" "$t/gate-calls"; out=$(timeout -k 5 "$LIM" bash "$M" "$@" 2>&1); rc=$?; spun; }
 gated(){ [ -s "$t/gate-calls" ]; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 posted(){ [ -s "$t/lgs-calls" ]; }

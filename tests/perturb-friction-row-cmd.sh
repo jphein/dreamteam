@@ -44,14 +44,14 @@ m "lost: a line break in the reason"   $S "*\$'\\n'*|*\$'\\r'*) die 22 \"the --c
 m "lost: no length cap"                $S '[ "${#CMDLOST}" -le 200 ]' '[ "${#CMDLOST}" -le 2000 ]'
 m "lost: an empty reason"              $S '[ -n "$CMDLOST" ] || die 22' 'true || die 22'
 m "two command options"                $S '[ "$CMDN" -le 1 ] || die 22' 'true || die 22'
-m "a command with a row file"          $S '{ [ "$MODE" = row ] && [ -z "$ROWFILE" ]; }' 'true'
+m "a command with a row file"          $S '[ "$CMDN" -eq 0 ] || { [ "$MODE" = row ] && [ -z "$ROWFILE" ]; }' 'true'
 m "the encoder's refusal not passed"   $S '[ "$erc" -ne 22 ] || exit 22' '[ "$erc" -ne 22 ] || erc=0'
 # gitleaks
 m "gitleaks: a finding ignored"        $S '[ "$glrc" -ne 42 ] || die 22' '[ "$glrc" -ne 42 ] || glrc=0'
 m "gitleaks: a failure fails open"     $S '[ "$glrc" -eq 0 ] || die 3 "gitleaks could not' 'true || die 3 "gitleaks could not'
 m "gitleaks: never run"                $S 'if GL=$(command -v gitleaks 2>/dev/null); then' 'if false; then'
 m "gitleaks: no note when absent"      $S 'echo "friction-row: gitleaks not on PATH' ': "friction-row: gitleaks not on PATH'
-m "gitleaks: gitleaks:allow honoured [real gitleaks]" $S ' --ignore-gitleaks-allow' ''
+m "gitleaks: gitleaks:allow honoured [real gitleaks]" $S ' --ignore-gitleaks-allow --exit-code 42 -i "$W/scan"' ' --exit-code 42 -i "$W/scan"'
 # the encoder: redaction
 m "redact: private key block"          $L '    s = PEM.sub(R, s)' '    s = s'
 m "redact: URL user:password"          $L '    s = URL_USERINFO.sub(lambda m: m.group(1) + R + "@", s)' '    s = s'

@@ -35,7 +35,9 @@ grep -qF '${mf}claude' "$L" || exec sleep 60                       # this mutant
 grep -qF 'echo "lane-launch-lib: raven where' "$L" || exit 1        # this one fails it, after the same 2 s
 exit 0
 EOF
-printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/test-lane-relaunch-parked-unregistered.sh"
+for s in test-lane-relaunch-parked-unregistered test-lane-relaunch-no-sid; do   # the harness's other suites: green here
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/$s.sh"
+done
 
 start=$SECONDS
 out=$(ONLY='^mail-from: (the name is never exported|a kept exit 22 is not said)$' PERTURB_SUITE_MIN_S=1 \

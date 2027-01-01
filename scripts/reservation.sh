@@ -6,9 +6,12 @@
 # (scripts/lib/gpu_fleet.py PROBE, which carries this file's RECORD RULE block verbatim for the ssh round trip, run
 # under the claim's lock) and the gate itself (`outstanding`) count them.
 #
-# Files: <dir>/<gate pid>-<epoch>-<rand>, one line of EXACTLY seven fields "<mb> <expires-epoch> <session> <type>
-# <started-epoch|0> <id|-> <agent|->" (a record from PR A has five fields: id and agent read as -), written tmp +
-# rename. Every read and write runs under the HOST LOCK (DREAMTEAM_HOST_LOCK; --locked = the caller already holds
+# Files: <dir>/<gate pid>-<epoch>-<rand>, one line of seven fields "<mb> <expires-epoch> <session> <type>
+# <started-epoch|0> <id|-> <agent|->", or nine when `start` knew the agent's process: "... <pid> <pid-start>", the
+# process's start time in clock ticks since boot (/proc/<pid>/stat field 22), so a pid the kernel gave to another
+# process later is not mistaken for it (Flow 8b609761). A record from PR A has five fields (id and agent read as -),
+# and a five- or seven-field record has no pid (read as -). A pid without its start time is malformed. Written tmp +
+# rename. The gate pid in the file NAME is the gate hook's own, gone at once: it says nothing about the lane. Every read and write runs under the HOST LOCK (DREAMTEAM_HOST_LOCK; --locked = the caller already holds
 # it, as the gate does), so no reader can see or delete a half-written file.
 #
 # IDENTITY (#289). The gate mints a random 128-bit id (32 hex from /dev/urandom, its pipeline's own status checked),
@@ -33,7 +36,24 @@
 # bound to the agent), and only then deletes the tombstone (xreview r2 #529 #1: the late lane counts while it runs);
 # tombstones older than a day are pruned, but `start` reads its token's tombstones BEFORE any scan or prune, so a
 # start that is more than a day late is still a late start. Started: counts until the lane's SubagentStop releases
-# it (`stop`), NEVER by time: SubagentStart is not proof the RSS is there yet.
+# it (`stop`), NEVER by time: SubagentStart is not proof the RSS is there yet. OR until its process ends (Flow
+# 8b609761, Sen 2026-12-29 09:29: on 12-29 serialhub refused every spawn over 18 started records of 12-24/12-25,
+# 13500 MiB, whose SubagentStop never came). `start --pid P` (start-hook passes the nearest `claude` ancestor of the
+# hook, the process the sub-agent runs in) records P and its start time; `prune`, which every gate run reaches through
+# `outstanding` BEFORE it sums, REAPS a started record whose pid is gone (ENOENT on <proc>/<pid>) or whose start time
+# differs (the pid was reused): one line per reaped record in <dir>/../reaped.log, written before the rm, the id into
+# the seen-set like a release. A started record that cannot be judged (no pid: a five- or seven-field record, or a
+# start that could not read the process; a stat that cannot be read; a log line that cannot be written) is KEPT and
+# counted, and reported once per record in <dir>/../kept.log (never a silent zero). Not reaped: an in-process sub-agent
+# that crashed while its session's claude process lives on (the pid is that process); release it by hand (`stop`).
+# Records written before this change have no pid and are kept by the rule above (#857 Oracle r1: the 18 stuck records
+# of 12-24/12-25 would go on refusing spawns after the deploy). `release-legacy <epoch>`, run BY HAND ONCE at the deploy
+# (`--dry-run` first), releases the STARTED records with no pid that started before <epoch>, each like a reap (one line
+# in reaped.log first, the id into the seen-set, then the rm). Never a record with a pid, an unstarted record, a
+# tombstone, or one started at or after <epoch>; a time in the future is refused (it would take a start after the
+# deploy that could not read its process). A lane still running from before the deploy loses its reservation too: its
+# memory is then counted by the gate's process sample only, until it ends.
+# The GPU probe counts started records without judging their process: an over-count until the next gate run.
 #
 # READS AND WRITES. Every verb first ENUMERATES the directory into an array with the enumeration's own status (an
 # entry that cannot be stat'ed, a symlink or a stray .tmp fails the verb with exit 1 before anything else), then
@@ -44,20 +64,24 @@
 # nothing fails open. A reservations path that does not exist (ENOENT) is "0 0" / RESV,OK,0; one that cannot be
 # reached for any other reason (EACCES on a parent, EIO, a file in its place) is exit 1 / RESV,ERR.
 # Seams: DREAMTEAM_RESERVATIONS (default ~/.local/state/dreamteam/reservations, local disk), DREAMTEAM_HOST_LOCK,
-# DREAMTEAM_HOST_LOCK_WAIT.
+# DREAMTEAM_HOST_LOCK_WAIT, DREAMTEAM_RESV_PROC (default /proc), DREAMTEAM_RESV_AGENT_PID (start-hook: the agent
+# process, instead of the ancestor walk).
 #
 #   reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] [--locked]   write one (default 90 s), print its path
 #   reservation.sh outstanding [--locked]      "<mb-sum> <count>" of the counting ones (exit 1 on any error)
 #   reservation.sh live [--locked]             the MB sum of the counting ones (exit 1 on any error)
 #   reservation.sh session <session> [--locked]   "<started> <unstarted>": that session's counting records, READ-ONLY
 #                                              (no prune); the token sanitised as add writes it (exit 1 on any error)
-#   reservation.sh start <session> <type> [--agent AID]   tombstones first: a late start is logged, written as a
+#   reservation.sh start <session> <type> [--agent AID] [--pid PID]   tombstones first: a late start is logged, written as a
 #                                              started record bound to AID, the tombstone deleted, exit 5 (log or
 #                                              record write failed: tombstone kept, exit 1); else mark one unstarted reservation
 #                                              of the class started and bound to AID; exit 0 · 3 none · 4 lock
 #   reservation.sh stop <session> <type> [--id ID | --agent AID]   one selector at most; exit 0 · 3 none · 2 a seen
 #                                              id or two selectors · 4 lock · 1 error
 #   reservation.sh record-session <session> <dir>   the gate: the session's transcript dir at spawn (realpath)
+#   reservation.sh release-legacy <epoch> [--dry-run]   BY HAND, once at the deploy: release the started records with no
+#                                              pid that started before <epoch>; prints each, then "released N";
+#                                              exit 0 · 2 a missing, malformed or future time · 4 lock · 1 error
 #   reservation.sh start-hook | stop-hook      SubagentStart / SubagentStop from stdin JSON; always exit 0, rc logged
 set -u
 DIR="${DREAMTEAM_RESERVATIONS:-$HOME/.local/state/dreamteam/reservations}"
@@ -65,12 +89,15 @@ LOCK="${DREAMTEAM_HOST_LOCK:-$HOME/.local/state/dreamteam/host.lock}"; WAIT="${D
 TOMB_TTL=86400; SEEN_TTL=604800
 SEEN="$DIR/../released-ids"; SESSIONS="$DIR/../sessions"
 now=$(date +%s)
-LOCKED=0; OPT_ID=""; OPT_AGENT=""; GOT_ID=0; GOT_AGENT=0; args=()
+PROC="${DREAMTEAM_RESV_PROC:-/proc}"; REAPED="$DIR/../reaped.log"; KEPT="$DIR/../kept.log"; NOTED="$DIR/../kept-noted"
+LOCKED=0; OPT_ID=""; OPT_AGENT=""; OPT_PID=""; OPT_DRY=0; GOT_ID=0; GOT_AGENT=0; args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --locked) LOCKED=1 ;;
     --id) OPT_ID="${2:-}"; GOT_ID=1; shift ;;
     --agent) OPT_AGENT="${2:-}"; GOT_AGENT=1; shift ;;
+    --pid) OPT_PID="${2:-}"; shift ;;
+    --dry-run) OPT_DRY=1 ;;
     *) args+=("$1") ;;
   esac; shift
 done
@@ -84,11 +111,14 @@ valid() { case "${1:-}" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac; [ "${#1}" -le 
 # an id: - or exactly 32 hex; a token (session, type, agent): the token alphabet, 1..128
 valid_id() { [ "${1:-}" = - ] || { [ "${#1}" -eq 32 ] && case "$1" in *[!0-9a-f]*) false ;; *) true ;; esac; }; }
 valid_tok() { [ -n "${1:-}" ] && [ "${#1}" -le 128 ] && case "$1" in *[!A-Za-z0-9._:-]*) false ;; *) true ;; esac; }
-# record_ok <mb> <exp> <session> <type> <started> <id> <agent> <extra>: 0 when the seven fields are a record and
-# nothing follows them (id and agent may be - ; an absent id or agent is passed as -)
+# record_ok <mb> <exp> <session> <type> <started> <id> <agent> <pid> <pid-start> <extra>: 0 when the fields are a
+# record and nothing follows them (id, agent, pid and pid-start may be - ; an absent one is passed as -; a pid and its
+# start time come together or not at all)
 record_ok() {
   valid "$1" && valid "$2" && valid_tok "$3" && valid_tok "$4" && valid "$5" && valid_id "${6:--}" \
-    && { [ "${7:--}" = - ] || valid_tok "$7"; } && [ -z "${8:-}" ] && [ "$((10#$1))" -le "$MAX_MB" ]
+    && { [ "${7:--}" = - ] || valid_tok "$7"; } \
+    && { { [ "${8:--}" = - ] && [ "${9:--}" = - ]; } || { valid "${8:-}" && valid "${9:-}"; }; } \
+    && [ -z "${10:-}" ] && [ "$((10#$1))" -le "$MAX_MB" ]
 }
 # --- record rule end
 # the token fields as written and as matched: [A-Za-z0-9._:-] only, at most 128, other bytes become _, empty becomes -
@@ -133,17 +163,17 @@ parse() {
   # record, or trailing garbage was ignored by the read below, so a malformed file could count as another session's)
   mapfile -n 2 lines < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
   [ "${#lines[@]}" -eq 1 ] && [[ "${lines[0]}" == *$'\n' ]] || { echo "reservation: malformed $1 (not exactly one record line)" >&2; return 1; }
-  read -r fmb fexp fses ftyp fst fid fag extra < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
-  fid="${fid:--}"; fag="${fag:--}"
-  record_ok "${fmb:-}" "${fexp:-}" "${fses:-}" "${ftyp:-}" "${fst:-}" "$fid" "$fag" "${extra:-}" || { echo "reservation: malformed $1" >&2; return 1; }
+  read -r fmb fexp fses ftyp fst fid fag fpid fpst extra < "$1" 2>/dev/null || { echo "reservation: cannot read $1" >&2; return 1; }
+  fid="${fid:--}"; fag="${fag:--}"; fpid="${fpid:--}"; fpst="${fpst:--}"
+  record_ok "${fmb:-}" "${fexp:-}" "${fses:-}" "${ftyp:-}" "${fst:-}" "$fid" "$fag" "$fpid" "$fpst" "${extra:-}" || { echo "reservation: malformed $1" >&2; return 1; }
 }
 expired() { [ "$fst" = 0 ] && [ "$((10#$fexp))" -le "$now" ]; }
 # validate_all: enumerate, then ONE pass over every entry, records and tombstones alike; exit 1 on the first failure
-validate_all() { local f fmb fexp fses ftyp fst fid fag; enumerate; for f in "${ENT[@]}"; do parse "$f" || exit 1; done; }
+validate_all() { local f fmb fexp fses ftyp fst fid fag fpid fpst; enumerate; for f in "${ENT[@]}"; do parse "$f" || exit 1; done; }
 # scan <callback>: READ-ONLY, after validate_all. Each live record is reported as
 # "<callback> <file> <mb> <session> <type> <started> <counting|expired> <id> <agent>".
 scan() {
-  local f fmb fexp fses ftyp fst fid fag state
+  local f fmb fexp fses ftyp fst fid fag fpid fpst state
   for f in "${ENT[@]}"; do
     case "$f" in *.expired) continue ;; esac
     parse "$f" || exit 1
@@ -151,19 +181,72 @@ scan() {
     "$1" "$f" "$fmb" "$fses" "$ftyp" "$fst" "$state" "$fid" "$fag" || exit 1
   done
 }
+# pid_start <pid>: prints the process's start time (<proc>/<pid>/stat field 22, read after the LAST ")" so a comm
+# with spaces or parentheses cannot shift it); return 0 read · 2 the process is gone (ENOENT) · 1 cannot be read
+pid_start() {
+  local s e rest
+  if ! s=$(cat -- "$PROC/$1/stat" 2>/dev/null); then
+    e=$(stat -c %n -- "$PROC/$1" 2>&1) && return 1
+    case "$e" in *"No such file or directory"*) return 2 ;; esac
+    return 1
+  fi
+  rest=${s##*) }; [ "$rest" != "$s" ] || return 1
+  set -f; set -- $rest; set +f
+  valid "${20:-}" || return 1
+  printf '%s' "${20}"
+}
+# kept_note <file> <reason>: a started record that cannot be judged is kept and counted; reported ONCE per record
+# (kept.log), the record's name remembered in kept-noted. A report that cannot be written goes to stderr.
+kept_note() {
+  local b; b=$(basename -- "$1")
+  [ -f "$NOTED" ] && grep -qxF -- "$b" "$NOTED" 2>/dev/null && return 0
+  printf '%s %s kept: %s %s %s MB id %s agent %s: %s; it counts until released (scripts/reservation.sh stop %s %s --agent %s)\n' \
+    "$(date -Is)" "$b" "$fses" "$ftyp" "$fmb" "$fid" "$fag" "$2" "$fses" "$ftyp" "$fag" >> "$KEPT" \
+    && printf '%s\n' "$b" >> "$NOTED" || echo "reservation: kept $b ($2), and the report could not be written" >&2
+}
+# reap_check: for the started record just parsed. 0 = keep · 1 = reap, the reason in $reason
+reap_check() {
+  local ps rc
+  reason=""
+  [ "$fst" != 0 ] || return 0
+  if [ "$fpid" = - ]; then kept_note "$f" "no pid recorded (a record from before Flow 8b609761, or a start that could not read its process)"; return 0; fi
+  ps=$(pid_start "$fpid"); rc=$?
+  case "$rc" in
+    0) [ "$ps" = "$fpst" ] && return 0
+       reason="pid $fpid has start time $ps, recorded $fpst: the pid was reused by another process"; return 1 ;;
+    2) reason="pid $fpid is gone: the process ended without a SubagentStop"; return 1 ;;
+    *) kept_note "$f" "the stat of pid $fpid cannot be read"; return 0 ;;
+  esac
+}
 # prune: the ONE housekeeping writer, after validate_all: expired unstarted records become tombstones, day-old
-# tombstones go; every write checked; the array is enumerated again afterwards
+# tombstones go, started records whose process ended are reaped (one log line each, written first; the id into the
+# seen-set); every write checked; the array is enumerated again afterwards, and kept-noted is cut to the live names
 prune() {
-  local f fmb fexp fses ftyp fst fid fag age mt
+  local f fmb fexp fses ftyp fst fid fag fpid fpst age mt reason b gone
   for f in "${ENT[@]}"; do
     case "$f" in
       *.expired) mt=$(stat -c %Y -- "$f") || { echo "reservation: cannot stat $f" >&2; exit 1; }; age=$(( now - mt ))
                  [ "$age" -gt "$TOMB_TTL" ] && { rm -f -- "$f" || exit 1; }; continue ;;
     esac
     parse "$f" || exit 1
-    if expired; then mv -f -- "$f" "$f.expired" || exit 1; fi
+    if expired; then mv -f -- "$f" "$f.expired" || exit 1; continue; fi
+    reap_check && continue
+    if printf '%s reaped %s: %s %s %s MB id %s agent %s: %s\n' "$(date -Is)" "$(basename -- "$f")" "$fses" "$ftyp" "$fmb" "$fid" "$fag" "$reason" >> "$REAPED"; then
+      [ "$fid" != - ] && seen_add "$fid"
+      rm -f -- "$f" || { echo "reservation: cannot reap $f" >&2; exit 1; }
+    else
+      kept_note "$f" "$reason, and the reap could not be logged"
+    fi
   done
   enumerate
+  if [ -s "$NOTED" ]; then   # rewritten only when a noted record is gone (no write on a read that changed nothing)
+    gone=0; while read -r b; do [ -e "$DIR/$b" ] || gone=1; done < "$NOTED"
+    if [ "$gone" = 1 ]; then
+      { while read -r b; do if [ -e "$DIR/$b" ]; then printf '%s\n' "$b"; fi; done < "$NOTED"; } > "$NOTED.tmp" && mv -f -- "$NOTED.tmp" "$NOTED" \
+        || echo "reservation: cannot rewrite $NOTED" >&2
+    fi
+  fi
+  return 0
 }
 # late_start <session> <type> <agent>: the tombstones of the token (validated already). A match is logged; then a
 # STARTED record of the same MB, session, type and id, bound to the agent, is written at <tombstone name less
@@ -173,14 +256,14 @@ prune() {
 # tombstone alone left nothing counting while the lane ran). An unloggable match, or a record that cannot be
 # written, keeps the tombstone (exit 1). return 0 = none
 late_start() {
-  local f fmb fexp fses ftyp fst fid fag
+  local f fmb fexp fses ftyp fst fid fag fpid fpst
   for f in "${ENT[@]}"; do
     case "$f" in *.expired) ;; *) continue ;; esac
     parse "$f" || exit 1
     if [ "$fses" = "$1" ] && [ "$ftyp" = "$2" ]; then
       printf '%s late start: %s %s id %s agent %s (its reservation expired %ss before SubagentStart; a started record covers the lane until its SubagentStop)\n' "$(date -Is)" "$1" "$2" "$fid" "$3" "$(( now - 10#$fexp ))" >> "$DIR/../late-starts.log" \
         || { echo "reservation: late start of $1 $2 could not be logged: tombstone kept" >&2; exit 1; }
-      write_atomic "${f%.expired}-late" "$fmb $fexp $fses $ftyp $now $fid $3" \
+      write_atomic "${f%.expired}-late" "$fmb $fexp $fses $ftyp $now $fid $3${PIDF:+ $PIDF}" \
         || { echo "reservation: late start of $1 $2: its started record could not be written: tombstone kept" >&2; exit 1; }
       rm -f -- "$f" || exit 1; echo "reservation: the token $1 $2 had expired: logged as a late start, counted as started" >&2; exit 5
     fi
@@ -216,7 +299,7 @@ case "${1:-}" in
     take_lock; sum=0; n=0
     acc() { [ "$6" = counting ] || return 0; sum=$((sum + 10#$2)); n=$((n + 1)); [ "$sum" -le "$MAX_MB" ]; }
     dir_ok; st=$?
-    if [ "$st" = 0 ]; then validate_all; scan acc; prune
+    if [ "$st" = 0 ]; then validate_all; prune; scan acc   # reap and tombstone FIRST: a reaped record never counts
     elif [ "$st" = 1 ]; then exit 1; fi
     if [ "$1" = live ]; then echo "$sum"; else echo "$sum $n"; fi ;;
   session)   # READ-ONLY: "<started> <unstarted>" counting records of ONE session (mem-gate's per-session cap)
@@ -228,13 +311,18 @@ case "${1:-}" in
     elif [ "$st" = 1 ]; then exit 1; fi
     echo "$ns $nu" ;;
   start)
-    ses=$(san "${2:?session}"); typ=$(san "${3:?type}"); ag=$(san "$OPT_AGENT"); take_lock; open_dir; validate_all
+    ses=$(san "${2:?session}"); typ=$(san "${3:?type}"); ag=$(san "$OPT_AGENT"); PIDF=""
+    if [ -n "$OPT_PID" ]; then   # the agent's process: its pid and start time, or nothing (a record without a pid is kept)
+      if valid "$OPT_PID" && [ "$((10#$OPT_PID))" -gt 1 ] && ps0=$(pid_start "$((10#$OPT_PID))"); then PIDF="$((10#$OPT_PID)) $ps0"
+      else echo "reservation: the process $OPT_PID cannot be read: started without a pid (kept until released)" >&2; fi
+    fi
+    take_lock; open_dir; validate_all
     late_start "$ses" "$typ" "$ag"      # tombstones BEFORE any scan or prune: a day-late start is still a late start
     oldest=""
     pick() { if [ "$6" = counting ] && [ "$3" = "$ses" ] && [ "$4" = "$typ" ] && [ "$5" = 0 ]; then if [ -z "$oldest" ] || [ "$1" -ot "$oldest" ]; then oldest="$1"; fi; fi; }
     scan pick
     if [ -n "$oldest" ]; then
-      parse "$oldest" || exit 1; write_atomic "$oldest" "$fmb $fexp $fses $ftyp $now $fid $ag" || exit 1
+      parse "$oldest" || exit 1; write_atomic "$oldest" "$fmb $fexp $fses $ftyp $now $fid $ag${PIDF:+ $PIDF}" || exit 1
       echo "$oldest"; exit 0
     fi
     prune                            # an expired live record of the class becomes its tombstone: a late start too
@@ -274,6 +362,28 @@ case "${1:-}" in
       echo "$target"; exit 0
     fi
     echo "reservation: no started reservation for $ses $typ (id $id, agent $ag): nothing released" >&2; exit 3 ;;
+  release-legacy)   # BY HAND, once at the deploy (header): started records with no pid that started before <epoch>
+    cut="${2:-}"
+    [ "$#" -eq 2 ] && valid "$cut" || { echo "reservation: release-legacy <epoch> [--dry-run]: one time, in whole seconds" >&2; exit 2; }
+    [ "$((10#$cut))" -le "$now" ] || { echo "reservation: release-legacy: $cut is in the future; refused (a start after the deploy that could not read its process would go too)" >&2; exit 2; }
+    take_lock; dir_ok; case $? in 1) exit 1 ;; 2) if [ "$OPT_DRY" = 1 ]; then echo "would release 0"; else echo "released 0"; fi; exit 0 ;; esac
+    validate_all; n=0
+    for f in "${ENT[@]}"; do
+      case "$f" in *.expired) continue ;; esac
+      parse "$f" || exit 1
+      [ "$fst" != 0 ] && [ "$fpid" = - ] && [ "$((10#$fst))" -lt "$((10#$cut))" ] || continue
+      if [ "$OPT_DRY" = 1 ]; then
+        echo "would release $f: $fses $ftyp $fmb MB id $fid agent $fag, started $fst, no pid"; n=$((n + 1)); continue
+      fi
+      printf '%s released %s: %s %s %s MB id %s agent %s: no pid, started %s before %s (release-legacy, by hand)\n' \
+        "$(date -Is)" "$(basename -- "$f")" "$fses" "$ftyp" "$fmb" "$fid" "$fag" "$fst" "$cut" >> "$REAPED" \
+        || { echo "reservation: cannot log the release of $f: nothing more released" >&2; exit 1; }
+      [ "$fid" != - ] && seen_add "$fid"   # the id first, then the rm, as in a reap
+      rm -f -- "$f" || { echo "reservation: cannot release $f" >&2; exit 1; }
+      echo "$f"; n=$((n + 1))
+    done
+    if [ "$OPT_DRY" = 1 ]; then echo "would release $n"; else echo "released $n"; fi
+    exit 0 ;;
   record-session)   # the gate, under the lock: the session's transcript directory as recorded at spawn (realpath)
     ses=$(san "${2:?session}"); d="${3:-}"
     [ -n "$d" ] || { echo "reservation: no transcript directory to record" >&2; exit 2; }
@@ -350,6 +460,18 @@ PY
       if [ -n "$rid" ]; then sel=(--id "$rid"); elif [ -n "$aid" ]; then sel=(--agent "$aid"); fi
     else
       [ -n "$aid" ] && sel=(--agent "$aid")
+      # the process the sub-agent runs in: the seam, else the nearest ancestor of this hook whose comm is claude (or a
+      # version number, as a headless run shows), at most 8 hops; none found = started without a pid (kept, reported)
+      apid="${DREAMTEAM_RESV_AGENT_PID:-}"
+      if [ -z "$apid" ]; then
+        cur=$PPID; hops=0
+        while [ -n "$cur" ] && [ "$cur" -gt 1 ] 2>/dev/null && [ "$hops" -lt 8 ]; do
+          comm=$(cat "/proc/$cur/comm" 2>/dev/null) || break
+          case "$comm" in claude|[0-9]*.[0-9]*.[0-9]*) apid=$cur; break ;; esac
+          cur=$(awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$cur/stat" 2>/dev/null); hops=$((hops + 1))
+        done
+      fi
+      [ -n "$apid" ] && sel+=(--pid "$apid")
     fi
     bash "$0" "$verb" "$ses" "$typ" "${sel[@]}" >/dev/null 2>>"$log"; rc=$?
     # a RESUMED agent: its transcript's first message carries the id of its first spawn, released at its first stop,
@@ -361,5 +483,5 @@ PY
     fi
     [ "$rc" -eq 0 ] || printf '%s %s-hook rc %s for %s %s agent %s\n' "$(date -Is)" "$verb" "$rc" "$ses" "$typ" "${aid:--}" >> "$log" || echo "reservation: cannot append to $log" >&2
     exit 0 ;;
-  *) echo "usage: reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] | outstanding | live | session <session> | start <session> <type> [--agent A] | stop <session> <type> [--id ID|--agent A] | record-session <session> <dir> | start-hook | stop-hook  [--locked]" >&2; exit 2 ;;
+  *) echo "usage: reservation.sh add <mb> [ttl-s] [session] [type] [--id ID] | outstanding | live | session <session> | start <session> <type> [--agent A] | stop <session> <type> [--id ID|--agent A] | record-session <session> <dir> | release-legacy <epoch> [--dry-run] | start-hook | stop-hook  [--locked]" >&2; exit 2 ;;
 esac

@@ -352,6 +352,33 @@ dbase; run --count --since 2026-12-02; [ "$(cat "$T/out")" = "shipped=1 since=20
 dbase; run --count; grep -qE '^shipped=[0-9]+ since=[^ ]+ marked=[0-9]+ rows=[0-9]+ dated=[0-9]+ closed=[0-9]+$' "$T/out" && ok "the old fields keep their order; the new ones come last" || bad "count order: out=[$(cat "$T/out")]"
 sbase; run --dated "it blocked a read" 2026-12-20 lane-a; run --closed "other tool" 'gone'; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=3 dated=1 closed=1" ] && ok "rows marked by --dated and --closed are counted by --count" || bad "dated closed then count: out=[$(cat "$T/out")]"
 
+# 16b. --reopen: '; reopened: <reason> <today>' after a closed mark; the row is open again
+sbase; run --closed "it blocked a read" 'by design'; run --reopen "it blocked a read" '  ruled back in  '; rc=$?
+[ "$rc" = 0 ] && [ "$(sed -n 6p "$T/fx/file")" = '| 2026-12-02 | the tool | it blocked a read | open; closed: by design 2026-12-01; reopened: ruled back in 2026-12-01 |' ] && ok "--reopen: the fix cell gains 'reopened: <reason> <today>', the closed mark kept" || bad "reopen: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+[ "$(cat "$T/fx/message")" = "docs(friction): reopened one row" ] && ok "…the message names no lane (as main's marks)" || bad "reopen msg: [$(cat "$T/fx/message")]"
+run --count; grep -q ' closed=0$' "$T/out" && ok "a reopened row is not counted closed" || bad "reopen count: [$(cat "$T/out")]"
+run --dated "it blocked a read" 2026-12-20 lane-a; rc=$?; [ "$rc" = 0 ] && grep -q 'reopened: ruled back in 2026-12-01; due: 2026-12-20 lane-a |' "$T/fx/file" && ok "a reopened row can be dated" || bad "date reopened: rc=$rc err=[$(cat "$T/err")]"
+run --closed "it blocked a read" 'done after all'; rc=$?; run --count; [ "$rc" = 0 ] && grep -q ' closed=1$' "$T/out" && ok "a reopened row can be closed again, and counts closed" || bad "reclose: rc=$rc count=[$(cat "$T/out")] err=[$(cat "$T/err")]"
+run --dated "it blocked a read" 2026-12-21 lane-a; rc=$?; [ "$rc" = 22 ] && ok "…and is then not dated (22)" || bad "date reclosed: rc=$rc"
+sbase; run --reopen "it blocked a read" 'why'; rc=$?; [ "$rc" = 22 ] && [ "$(puts)" = 0 ] && ok "--reopen on a row never closed: 22, nothing sent" || bad "reopen open: rc=$rc puts=$(puts)"
+sbase; run --closed "it blocked a read" 'done'; run --reopen "it blocked a read" 'why'; run --reopen "it blocked a read" 'again'; rc=$?
+[ "$rc" = 4 ] && [ "$(puts)" = 2 ] && ok "a row already reopened: 4" || bad "double reopen: rc=$rc puts=$(puts)"
+for rs in '' 'a;b' 'a|b' 'it only answered on 10.0.6.107'; do
+  sbase; run --closed "it blocked a read" 'done'; run --reopen "it blocked a read" "$rs"; rc=$?
+  [ "$rc" = 22 ] && [ "$(puts)" = 1 ] && ok "--reopen refuses the reason [$rs]" || bad "reopen reason [$rs]: rc=$rc puts=$(puts)"
+done
+bbase; printf '%s\n' '| 2026-11-18 | t9 | zed | open; closed: by design 2026-12-01; reopened: not closed after all 2026-12-02; due: 2026-12-21 lane-b |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run --count --by-lane; grep -q '"lane-b"' "$T/out" && ok "--by-lane counts a reopened row as open (its reason's words do not close it)" || bad "bylane reopened: [$(head -c 300 "$T/out")] err=[$(cat "$T/err")]"
+# reader's rows on #709 (12-29): the state is read from the Fix cell only, and --reopen takes any row the ledger counts
+# closed (a shipped row, "fixed", "merged"), as --by-lane reads it
+base; printf '%s\n' '| 2026-12-02 | t | it blocked; closed: by design 2026-11-30 | open 2026-12-01 |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run --count; c0=$(grep -o ' closed=[0-9]*' "$T/out"); run --closed "it blocked" 'really closed'; rc=$?
+[ "$c0" = " closed=0" ] && [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && ok "a 'closed:' text in the What cell does not make the row closed (count 0, --closed takes it)" || bad "what-cell forge: count[$c0] rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+sbase; run --shipped "it blocked a read" abc1234; run --reopen "it blocked a read" 'it came back'; rc=$?
+[ "$rc" = 0 ] && grep -q 'fixed: abc1234 2026-12-01; reopened: it came back 2026-12-01 |' "$T/fx/file" && ok "--reopen takes a shipped row (its problem came back)" || bad "reopen shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+run --shipped "it blocked a read" def5678; run --reopen "it blocked a read" 'and again'; rc=$?
+[ "$rc" = 0 ] && grep -q 'fixed: def5678 2026-12-01; reopened: and again 2026-12-01 |' "$T/fx/file" && ok "--reopen after a reopen and a new fix: taken again" || bad "reopen re-shipped: rc=$rc row=[$(sed -n 6p "$T/fx/file")] err=[$(cat "$T/err")]"
+
 # 17. every write goes through the host's write pacer (scripts/gh-paced.sh); reads do not
 rm -rf "$T/paced"; base; run "the tool" "it blocked a read" "open"; rc=$?
 [ "$rc" = 0 ] && [ "$(paced)" = 1 ] && grep -q 'api PUT' "$T/paced/log" && ok "a new row's PUT went through the pacer (one line in its log)" || bad "paced row: rc=$rc paced=$(paced) err=[$(cat "$T/err")]"
@@ -606,6 +633,54 @@ echo '{"lanes":{"old":9}}' > "$T/state/keep.json"; bbase; STUB_RAW=fail run --co
 bbase; run --by-lane; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--by-lane without --count: 22" || bad "by-lane alone: rc=$rc"
 bbase; run --count --out "$T/state/x.json"; rc=$?; [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && ok "--out without --by-lane: 22" || bad "out alone: rc=$rc"
 bbase; run --count; [ "$(cat "$T/out")" = "shipped=0 since=all marked=0 rows=9 dated=1 closed=1" ] && ok "--count without --by-lane: the old line, unchanged" || bad "plain count: [$(cat "$T/out")]"
+
+# the buckets (Flow 127a0b36): by_lane and fleet, {rows, shipped, closed, dated, unmarked}: ONE bucket per row by the
+# marks this script writes in the Fix cell, first match shipped, closed, dated, else unmarked; the lane by the same rule
+# as "lanes"; taken_at = at (the plan's /finish reader takes taken_at, by_lane and fleet)
+kbase() { lbase; printf '%s\n' \
+  '| 2026-12-01 | t1 | w1 | alpha | open |' \
+  '| 2026-12-02 | t2 | w2 | alpha | open; due: 2026-12-21 beta |' \
+  '| 2026-12-02 | t3 | w3 | alpha | open; due: 2026-12-21 beta (it waits; no |' \
+  '| 2026-12-03 | t4 | w4 | alpha | open; fixed: abc1234 2026-12-04 |' \
+  '| 2026-12-03 | t5 | w5 | alpha | open; due: 2026-12-21 beta (it waits); fixed: some-org/a.repo@abcdef1 2026-12-04 |' \
+  '| 2026-12-04 | t6 | w6 | gamma | open; closed: a duplicate 2026-12-05 |' \
+  '| 2026-12-04 | t7 | w7 | alpha | open; due: 2026-12-20 gamma (why); closed: moot 2026-12-06 |' \
+  '| 2026-12-05 | t8 | w8 | gamma | open; closed: by hand 2026-12-05; fixed: abc1234 2026-12-06 |' \
+  '| 2026-12-06 | t9 | w9 | an old copy of the script wrote this |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+bk() { jq -c "$1 | [.rows, .shipped, .closed, .dated, .unmarked]" "$T/out" 2>/dev/null; }
+kbase; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '.by_lane | keys' "$T/out" 2>/dev/null)" = '["alpha","beta","fleet","gamma"]' ] && [ "$(bk .by_lane.alpha)" = '[4,1,0,0,3]' ] && [ "$(bk .by_lane.fleet)" = '[1,0,0,0,1]' ] \
+  && ok "buckets: rows with no mark are unmarked, a fixed mark is shipped, in the Lane cell's lane (fleet without one)" || bad "buckets alpha/fleet: rc=$rc out=[$(jq -c . "$T/out" 2>/dev/null)] err=[$(cat "$T/err")]"
+[ "$(bk .by_lane.beta)" = '[2,1,0,1,0]' ] && ok "buckets: a due mark is dated, in its owner's lane; dated and then fixed is shipped, once" || bad "buckets beta: $(bk .by_lane.beta)"
+[ "$(bk .by_lane.gamma)" = '[3,1,2,0,0]' ] && ok "buckets: closed before dated, shipped before closed" || bad "buckets gamma: $(bk .by_lane.gamma)"
+[ "$(bk .fleet)" = '[10,3,2,1,4]' ] && [ "$(jq '[.by_lane[] | .rows == .shipped + .closed + .dated + .unmarked] | all' "$T/out" 2>/dev/null)" = true ] && ok "buckets: fleet is the lanes' sum, and every row is in exactly one bucket" || bad "buckets fleet: $(bk .fleet)"
+[ "$(jq '.taken_at == .at and (.at | type) == "string"' "$T/out" 2>/dev/null)" = true ] && ok "buckets: taken_at is the count's own time" || bad "taken_at: [$(jq -c '[.at, .taken_at]' "$T/out" 2>/dev/null)]"
+[ "$(jq -c .lanes "$T/out" 2>/dev/null)" = '{"alpha":2,"beta":1,"fleet":1}' ] && ok "buckets: the open rows per lane are what they were" || bad "buckets lanes: [$(jq -c .lanes "$T/out" 2>/dev/null)]"
+# a reopened row (--reopen, #709) is bucketed by what follows its last "reopened:" mark, as is_open reads it: a shipped
+# row reopened is unmarked, a closed row reopened and then dated is dated; never open and shipped at once
+kbase; printf '%s\n' \
+  '| 2026-12-07 | t10 | w10 | zeta | open; fixed: abc1234 2026-12-04; reopened: the fix did not hold 2026-12-05 |' \
+  '| 2026-12-07 | t11 | w11 | zeta | open; closed: moot 2026-12-01; reopened: not moot 2026-12-02; due: 2026-12-21 zeta |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"
+run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(bk .by_lane.zeta)" = '[2,0,0,1,1]' ] && [ "$(jq -c .lanes.zeta "$T/out" 2>/dev/null)" = 2 ] \
+  && ok "buckets: a reopened row counts by the marks after its reopening (shipped then reopened is unmarked), and is open" || bad "buckets reopened: rc=$rc zeta=$(bk .by_lane.zeta) lanes=[$(jq -c .lanes "$T/out" 2>/dev/null)]"
+# what looks like a mark and is none: free text, a sha too short, too long or not hex, no date, no owner, a mark not
+# after "; ", a mark quoted in What happened, and an undone due
+nbase() { lbase; for f in 'Fixed in PR 12' 'open; fixed: abc123 2026-12-04' "open; fixed: $(printf 'a%.0s' $(seq 41)) 2026-12-04" 'open; fixed: abcdefg 2026-12-04' 'open; fixed: abc1234 someday' \
+    'open; due: soon beta' 'open; due: 2026-12-21' 'open, due: 2026-12-21 beta' 'open; closed: 2026-12-04' 'open; closed: a duplicate' 'was closed: a duplicate 2026-12-04'; do n=$((${n:-0} + 1)); printf '| 2026-12-01 | n%s | w | nomark | %s |\n' "$n" "$f"; done >> "$T/fx/file"
+  printf '%s\n' '| 2026-12-01 | q1 | it wrote; fixed: abc1234 2026-12-04 | nomark | open |' '| 2026-12-01 | q2 | it wrote; closed: moot 2026-12-04; due: 2026-12-05 beta | nomark | open |' >> "$T/fx/file"; cp "$T/fx/file" "$T/fx/base"; }
+nbase; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(bk .by_lane.nomark)" = '[13,0,0,0,13]' ] && ok "buckets: what is not a mark in the Fix cell counts as no mark (13 shapes)" || bad "buckets nomark: rc=$rc $(bk .by_lane.nomark) err=[$(cat "$T/err")]"
+lbase; printf '%s\n' "| 2026-12-01 | s1 | w | m | open; fixed: $(printf 'a%.0s' $(seq 40)) 2026-12-04 |" '| 2026-12-01 | s2 | w | m | open; fixed: abc12345 (see notes); fixed: def5678 2026-12-04; more text |' '| 2026-12-01 | s3 | w | m | ; closed: moot 2026-12-04; more text |' '| 2026-12-01 | s4 | w | m | ; due: 2026-12-05 m |' >> "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(bk .by_lane.m)" = '[4,2,1,1,0]' ] && ok "buckets: a 40-hex sha, a second fixed mark, text after a mark and an empty Fix before one are read" || bad "buckets marks: rc=$rc $(bk .by_lane.m)"
+lbase; printf '%s\n' '| 2026-12-02 | t | w | x | y | beta | open; fixed: abc1234 2026-12-04 |' >> "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '[.unparsed, .fleet.rows, (.by_lane | keys)]' "$T/out" 2>/dev/null)" = '[1,1,["alpha"]]' ] && ok "buckets: a row the parser cannot read is unparsed, in no bucket" || bad "buckets unparsed: rc=$rc [$(jq -c . "$T/out" 2>/dev/null)]"
+printf '# L\n\n| Date | Tool | What happened | Lane | Fix |\n|---|---|---|---|---|\n' > "$T/fx/file"; run --count --by-lane; rc=$?
+[ "$rc" = 0 ] && [ "$(bk .fleet)" = '[0,0,0,0,0]' ] && [ "$(jq -c '[.lanes, .by_lane]' "$T/out" 2>/dev/null)" = '[{},{}]' ] && ok "buckets: an empty ledger is zeros, not nulls" || bad "buckets empty: rc=$rc [$(jq -c . "$T/out" 2>/dev/null)]"
+kbase; run --count --by-lane; b=$(jq -r '.fleet | "\(.rows) \(.shipped)"' "$T/out" 2>/dev/null); run --count
+[ "$b" = "$(sed -E 's/.*marked=([0-9]+) rows=([0-9]+).*/\2 \1/' "$T/out")" ] && ok "buckets: rows and shipped are --count's rows and marked on the same ledger" || bad "buckets vs count: [$b] [$(cat "$T/out")]"
+kbase; run --count --by-lane --out "$T/state/buckets.json"; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -c '.fleet.rows' "$T/state/buckets.json" 2>/dev/null)" = 10 ] && ok "buckets: --out writes them too" || bad "buckets out: rc=$rc"
 
 # --migrate-lane: the one-time back-fill (and later, rows an old copy of the script wrote with four cells)
 printf '%s\n' lane-one ops-two lead > "$T/lanes.txt"
@@ -957,6 +1032,10 @@ base; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --closed "it misfired" "fixed upstrea
 base; run --closed "it misfired" "the quillhost lane fixed it"; rc=$?
 { [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'deny-list#4' "$T/err"; } && ok "19 a --closed reason with a deny-list hit: 22 before any call" || bad "19 closed: rc=$rc err=[$(cat "$T/err")]"
 base; run --lane-names-ok "why" --closed "it misfired" "the quillhost lane fixed it"; rc=$?; [ "$rc" = 22 ] && ok "19 --lane-names-ok with --closed: 22" || bad "19 ok+closed: rc=$rc"
+# --reopen (#709, merged with main 12-29): its reason is free text, scanned as a --closed reason is
+base; run --reopen "it misfired" "the quillhost lane saw it again"; rc=$?
+{ [ "$rc" = 22 ] && [ ! -e "$T/fx/calls" ] && grep -q 'deny-list#4' "$T/err"; } && ok "19 a --reopen reason with a deny-list hit: 22 before any call" || bad "19 reopen: rc=$rc err=[$(cat "$T/err")]"
+base; STUB_SCRUB_RC=2 STUB_SCRUB_ODD=1 run --reopen "it misfired" "seen again"; rc=$?; [ "$rc" = 3 ] && [ ! -e "$T/fx/calls" ] && ok "19 a --reopen reason with a failing scanner: 3, no call" || bad "19 reopen tb: rc=$rc"
 # the commit message (Sen 12-27 08:1x): it names no lane in any mode, and it goes through scrub-check too
 base; rm -f "$T/fx/scrub.saw"; run "the tool" "it misfired once" "open"; rc=$?
 { [ "$rc" = 0 ] && [ "$(cat "$T/fx/scrub.saw" 2>/dev/null)" = "docs(friction): one row (the tool)" ]; } && ok "19 the commit message goes through scrub-check (the last text it saw)" || bad "19 msg scrub: rc=$rc saw=[$(cat "$T/fx/scrub.saw" 2>/dev/null)]"
