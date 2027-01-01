@@ -200,7 +200,8 @@ sigrun() {
   local sig=$1 call=$2 pid i cpid; shift 2
   : > "$LOG"; rm -f "$FIX"/.n_* "$FIX/server_merged" "$TMP/fifo" "$TMP/fifo.reached"; mkfifo "$TMP/fifo"; RC=0; OUT=""
   set -m
-  env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" PATH="${SIGPATH:+$SIGPATH:}$PATH" STUB_BLOCK="$call" STUB_FIFO="$TMP/fifo" bash "$@" > "$TMP/sig.out" 2> "$TMP/err" &
+  # JENV too (TMPDIR, say): a temp-file check after a signal must look where the script wrote
+  env -u DREAMTEAM_PR_GATE -u DREAMTEAM_PR_MERGE "${GHENV[@]}" ${JENV[@]+"${JENV[@]}"} PATH="${SIGPATH:+$SIGPATH:}$PATH" STUB_BLOCK="$call" STUB_FIFO="$TMP/fifo" bash "$@" > "$TMP/sig.out" 2> "$TMP/err" &
   pid=$!
   set +m
   for i in $(seq 100); do [ -s "$TMP/fifo.reached" ] && break; sleep 0.1; done
@@ -294,6 +295,10 @@ jrun "$MERGE" --json o/r 25
 jok "file list unreadable: error, file_list_unreadable, exit 3 (the file list's own EXIT trap never takes the object's place)" 3 '.outcome == "error" and .reason == "file_list_unreadable"'
 mkdir -p "$TMP/tt"; JENV=(TMPDIR="$TMP/tt"); jrun "$MERGE" --json o/r 25; jrun "$MERGE" --json --dry-run o/r 1; JENV=()
 [ -z "$(ls -A "$TMP/tt")" ] && pass "under --json the file list's temp file is removed on a refusal and on a pass" || fail "left behind: $(ls "$TMP/tt")"
+# the temp-file names are the script's own: one exported by the caller is never removed by the --json emitter
+: > "$TMP/keep-l"; : > "$TMP/keep-m"; JENV=(lerr_f="$TMP/keep-l" merr_f="$TMP/keep-m"); jrun "$MERGE" --json --bogus o/r 1; JENV=()
+[ "$RC" = 2 ] && [ -e "$TMP/keep-l" ] && [ -e "$TMP/keep-m" ] && pass "lerr_f and merr_f from the environment: both files still there after a usage exit" \
+  || fail "a temp-file name from the environment: rc $RC, $(ls "$TMP"/keep-* 2>/dev/null | wc -l) of 2 files left"
 jrun "$MERGE" --json --gated-sha aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1
 jok "--gated-sha without the suite line: usage, suite_line_missing, exit 2" 2 '.outcome == "usage" and .reason == "suite_line_missing" and .merged == false'
 pull 41 4141414141414141414141414141414141414141 false open false feat/side side
@@ -354,12 +359,16 @@ for sig in TERM HUP INT; do
   sigrun $sig "GET_repos_o_r_commits_aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111_check-runs" "$MERGE" --json o/r 1
   jok "merge, $sig during the gate: the gate unknown, merged false, exit $n" "$n" ".ok == false and .outcome == \"error\" and .gate == \"unknown\" and .gate_exit == null and .reason == \"signal:$sig\" and .merged == false"
   ! grep -q '^PUT' "$LOG" && pass "merge, $sig during the gate: no PUT" || fail "merge $sig gate: a PUT"
-  sigrun $sig "PUT_repos_o_r_pulls_1_merge" "$MERGE" --json o/r 1
+  mkdir -p "$TMP/sigt-$sig"; JENV=(TMPDIR="$TMP/sigt-$sig")
+  sigrun $sig "PUT_repos_o_r_pulls_1_merge" "$MERGE" --json o/r 1; JENV=()
+  [ -z "$(ls -A "$TMP/sigt-$sig")" ] && pass "merge, $sig during the merge call: the merge answer's temp file is gone" || fail "merge $sig: temp file left: $(ls -A "$TMP/sigt-$sig")"
   jok "merge, $sig during the merge call: outcome unknown, merged null, interrupted_during_merge, exit $n" "$n" ".ok == false and .outcome == \"unknown\" and .merged == null and .reason == \"interrupted_during_merge\" and .exit_code == $n and .new_base_sha == null"
   [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$MKEYS" ] && pass "merge, $sig: every key of the schema" || fail "merge $sig keys: $OUT"
   sigrun $sig "GET_repos_o_r_pulls_1" "$CASCADE" --json o/r 1:lane-a
   jok "cascade, $sig before the merge: stopped, signal:$sig, stopped at 1, no row, exit $n" "$n" ".ok == false and .outcome == \"stopped\" and .reason == \"signal:$sig\" and .stopped_at == 1 and .prs == []"
-  sigrun $sig "PUT_repos_o_r_pulls_1_merge" "$CASCADE" --json --gate-rc 1=0 --suite "1=bash tests/run.sh" --suite-sha 1=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1:lane-a
+  mkdir -p "$TMP/sigc-$sig"; JENV=(TMPDIR="$TMP/sigc-$sig")
+  sigrun $sig "PUT_repos_o_r_pulls_1_merge" "$CASCADE" --json --gate-rc 1=0 --suite "1=bash tests/run.sh" --suite-sha 1=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 o/r 1:lane-a; JENV=()
+  [ -z "$(ls -A "$TMP/sigc-$sig")" ] && pass "cascade, $sig during a merge: no temp file left" || fail "cascade $sig: temp file left: $(ls -A "$TMP/sigc-$sig")"
   jok "cascade, $sig during a merge: outcome unknown, interrupted_during_merge, the PR's row unknown, exit $n" "$n" ".ok == false and .outcome == \"unknown\" and .reason == \"interrupted_during_merge\" and .stopped_at == 1 and .prs == [{\"pr\":1,\"lane\":\"lane-a\",\"outcome\":\"unknown\",\"sha\":\"aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111\",\"branch\":\"feat/x\",\"base\":\"main\",\"title\":\"change 1\"}]"
   [ "$(printf '%s' "$OUT" | "$REALJQ" -c keys)" = "$CKEYS" ] && pass "cascade, $sig: every key of the schema" || fail "cascade $sig keys: $OUT"
 done
