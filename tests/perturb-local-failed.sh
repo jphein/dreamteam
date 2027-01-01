@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Mutation run for the failed-local record (Flow 0db29ad9): the quality check in scripts/local-jobs.sh and --tag in
-# scripts/local-model.sh, and the withheld line in morning-briefing.sh and self-audit.sh, each against its own suite. By hand, not under run.sh, and only where a gate host lets it run.
+# scripts/local-model.sh, and the withheld line in morning-briefing.sh and self-audit.sh, each against its own suite. By hand, not under run.sh;
+# on a gate host only inside a heavy-run --small or --long ticket (tests/mutant-preamble.sh). --apply-only starts no suite, so it needs none.
 # Each mutant is applied to a fresh COPY; the unmutated copy must pass first. RED = the suite fails with a FAIL line;
 # NOT APPLIED, SURVIVED and BROKEN (anything else, a timeout too) are problems.   --apply-only: apply and parse only
+ONLY=0; [ "$*" != --apply-only ] || { ONLY=1; shift; }
+[ "$ONLY" = 1 ] || . "$(dirname "$0")/mutant-preamble.sh" "$@" || exit 2
 set -uo pipefail
-R="$(cd "$(dirname "$0")/.." && pwd)"; ONLY=0; [ "${1:-}" != --apply-only ] || ONLY=1
+R="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d "${TMPDIR:-$HOME/.cache}/perturb-lf.XXXXXX") || exit 2; trap 'rm -rf -- "${T:?}"' EXIT
 red=0 problems=0 n=0
 copy() { rm -rf -- "${T:?}/t"; mkdir -p "$T/t"; cp -r "$R/scripts" "$R/tests" "$R/hooks" "$R/config.json" "$T/t/"; }
