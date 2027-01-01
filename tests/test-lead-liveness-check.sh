@@ -34,8 +34,13 @@ EOF
 cat > "$STUBS/ask" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS/ask.argv"
+printf '%s %s\n' "${ASK_WHO-<unset>}" "$1" >> "$CALLS/ask.who"   # the asker name each call carries (F1)
 # ask-refuse-first: the gateway refuses the first card of the run (a lint rule), takes the next
 if [ -e "$ASK_REFUSE" ] && [ "$(wc -l < "$CALLS/ask.argv")" = 1 ]; then exit 1; fi
+case "$1" in
+  add) echo "${ASK_SAYS:-filed ab12cd34}" ;;
+  withdraw) exit "${ASK_WITHDRAW_RC:-0}" ;;
+esac
 EOF
 cat > "$STUBS/tmux" <<'EOF'
 #!/usr/bin/env bash
@@ -79,7 +84,7 @@ reset_calls() { rm -f "$CALLS"/*; }
 count() { if [ -f "$CALLS/$1" ]; then grep -c -- "$2" "$CALLS/$1"; else echo 0; fi; }   # grep -c prints 0 itself on no match
 # run <now>: one tick; the line it printed is in $OUT
 run() {
-  OUT=$(env PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
+  OUT=$(env -u ASK_WHO PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
     ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="${LOG_ENV-$LOG}" HOME="${RUN_HOME:-$HOME}" \
     LEAD_OUTPUT_STATE="$T/state" CHECKS_DIR="$T/checks" LEAD_OUTPUT_RECORD="$T/lead.session" \
     LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
@@ -90,7 +95,7 @@ run() {
 }
 # run_split <now>: the same tick, stdout in $OUT and stderr in $T/stderr
 run_split() {
-  OUT=$(env PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
+  OUT=$(env -u ASK_WHO PATH="$STUBS:$PATH" CALLS="$CALLS" TMUX_PANES_FILE="$T/panes" \
     ASK_REFUSE="$T/ask-refuse-first" LEAD_OUTPUT_NOW="$1" LEAD_OUTPUT_HEARTBEAT="$HB" LEAD_OUTPUT_LOG="${LOG_ENV-$LOG}" HOME="${RUN_HOME:-$HOME}" \
     LEAD_OUTPUT_STATE="$T/state" CHECKS_DIR="$T/checks" LEAD_OUTPUT_RECORD="$T/lead.session" \
     LEAD_OUTPUT_SPEAK_CONF="$T/speak.conf" LEAD_OUTPUT_SPEAK_URL="http://127.0.0.1:9/speak" \
@@ -132,29 +137,38 @@ t "Slack: the token is in no argv (all three call logs exist)" bash -c "test -s 
 t "Slack: the token reached curl on stdin, as a header" grep -qF "Authorization: Bearer $TOKEN" "$CALLS/curl.stdin"
 t "Slack: the token is not on the line" bash -c "! printf '%s' \"\$1\" | grep -qF '$TOKEN'" _ "$OUT"
 t "both stale: one card filed" test "$(count ask.argv '^add ')" = 1
+t "F1: the card is filed under the name it is withdrawn by (the unit sets no ASK_WHO)" grep -qx 'lead-output add' "$CALLS/ask.who"
 t "card: keyed, merged on repeat" grep -q -- '--key dreamteam:lead-output' "$CALLS/ask.argv"
 t "card: the quiet time is the fresher output's age" grep -q -- "--title Look at the fleet lead: no output for 90+ min" "$CALLS/ask.argv"
-t "both stale: exactly one Enter" test "$(count tmux.argv send-keys)" = 1
-t "Enter: to the recorded pane, nothing else typed" grep -qx -- "-S $T/tmux/default send-keys -t spire:0.0 Enter" "$CALLS/tmux.argv"
+t "nothing is typed into the lead's pane" test "$(count tmux.argv send-keys)" = 0
+t "the recorded pane was read" grep -qx -- "-S $T/tmux/default capture-pane -p -e -t spire:0.0" "$CALLS/tmux.argv"
 t "no kill, no restart" bash -c "! grep -qE 'kill|respawn|restart' '$CALLS/tmux.argv'"
-t "the line says what was sent" has "speech, slack, card, one Enter to spire:0.0"
-t "a sent Enter: the speech says so" grep -qF "One Enter was sent to its pane" "$CALLS/curl.stdin"
-t "a sent Enter: the Slack DM says so" bash -c "grep slack.invalid '$CALLS/curl.argv' | grep -qF 'One Enter was sent to its pane'"
-t "a sent Enter: the card says so" grep -qF "One Enter was sent to its pane" "$CALLS/ask.argv"
+t "the line says what was sent, and what the pane shows" has "sent for this stall: speech, slack, card; its pane shows an empty input box"
+t "the speech says what the pane shows" grep -qF "Its pane shows an empty input box." "$CALLS/curl.stdin"
+t "the Slack DM says it" bash -c "grep slack.invalid '$CALLS/curl.argv' | grep -qF 'Its pane shows an empty input box.'"
+t "the card says it" grep -qF "Its pane shows an empty input box." "$CALLS/ask.argv"
+t "no channel claims an Enter" bash -c "! grep -qi 'enter was' '$CALLS/curl.stdin' '$CALLS/curl.argv' '$CALLS/ask.argv'"
+t "e316: the card says that answering it starts nothing" grep -qF "Answering this card starts nothing by itself" "$CALLS/ask.argv"
+t "e316: no choice promises to wake the lead" bash -c "! grep -qi 'wake the lead' '$CALLS/ask.argv' && grep -qF -- \"--choices I'll look at it*=go,Leave it=no\" '$CALLS/ask.argv'"
 
 # ── the same stall, next tick: nothing again ────────────────────────────────────
 reset_calls; run "$((NOON + 600))"
 t "second tick: still fail" has "CHECK lead-output fail"
 t "second tick: says JP was told already" has "nothing sent again"
-t "second tick: no second alert or Enter" no_alerts
+t "second tick: no second alert" no_alerts
 
 # ── recovery clears the stall; a new stall alerts again ─────────────────────────
 reset_calls; outputs "$((NOON + 1200))" 1 130; run "$((NOON + 1200))"
 t "recovery: ok" has "CHECK lead-output ok"
 t "recovery: the stall is over" has "stall recorded earlier is over"
 t "recovery: state cleared" test ! -e "$T/state/lead-output.stall"
+t "e316: recovery withdraws the card that was filed, by its id, with why" bash -c "grep -qE -- '^withdraw ab12cd34 --who lead-output --why The lead takes turns again' '$CALLS/ask.argv'"
+t "e316: ... and the line says so" has "card ab12cd34 withdrawn"
+t "F1: the withdraw carries the same name" grep -qx 'lead-output withdraw' "$CALLS/ask.who"
+reset_calls; run "$((NOON + 1500))"
+t "e316: once withdrawn, never again" test "$(count ask.argv .)" = 0
 reset_calls; outputs "$((NOON + 7200))" 60 60; run "$((NOON + 7200))"
-t "a new stall alerts again (once)" test "$(count tmux.argv send-keys)" = 1
+t "a new stall alerts again (once)" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
 
 # ── outside the window ──────────────────────────────────────────────────────────
 rm -rf "$T/state"; reset_calls; outputs "$LATE" 300 300; run "$LATE"
@@ -180,31 +194,28 @@ rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 300; touch "$T/ask-refuse-fi
 t "refused card: filed again (two ask calls)" test "$(count ask.argv '^add ')" = 2
 t "refused card: the second has the constant title" grep -q -- "--title Look at the fleet lead: it takes no turns" "$CALLS/ask.argv"
 t "refused card: said on the line" has "card (plain words)"
+t "refused card: the second says what the pane shows, too" bash -c "tail -n 1 '$CALLS/ask.argv' | grep -qF 'Its pane shows an empty input box.'"
 rm -f "$T/ask-refuse-first"
 
-# ── the Enter only to ONE recorded pane ─────────────────────────────────────────
+# ── the pane is read only when exactly ONE is the recorded one ─────────────────────────────────────────
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 300 300; mv "$T/lead.session" "$T/lead.session.off"; run "$NOON"
-t "no lead record: no Enter" test "$(count tmux.argv send-keys)" = 0
-t "no lead record: the reason on the line" has "no Enter (there is no lead.session)"
+t "no lead record: no pane is read" test "$(count tmux.argv capture-pane)" = 0
+t "no lead record: the reason on the line" has "its pane was not read (there is no lead.session)"
 t "no lead record: the other channels still go" test "$(count ask.argv '^add ')" = 1
-# The messages are worded from the Enter's result: none of them may claim an Enter that never happened.
-no_enter_claim() {  # <reason>: speech, Slack and card stub payloads say "No Enter was sent (<reason>)", never "One Enter"
+pane_reason() {  # <reason>: speech, Slack and card each say "Its pane was not read (<reason>)"
   local slack; slack=$(grep slack.invalid "$CALLS/curl.argv" 2>/dev/null)
-  [ -s "$CALLS/curl.stdin" ] && [ -n "$slack" ] && [ -s "$CALLS/ask.argv" ] || return 1
-  ! grep -qF "One Enter was sent" "$CALLS/curl.stdin" "$CALLS/ask.argv" && ! printf '%s' "$slack" | grep -qF "One Enter was sent" \
-    && grep -qF "No Enter was sent ($1)" "$CALLS/curl.stdin" && printf '%s' "$slack" | grep -qF "No Enter was sent ($1)" \
-    && grep -qF "No Enter was sent ($1)" "$CALLS/ask.argv"
+  grep -qF "Its pane was not read ($1)." "$CALLS/curl.stdin" && printf '%s' "$slack" | grep -qF "Its pane was not read ($1)." \
+    && grep -qF "Its pane was not read ($1)." "$CALLS/ask.argv"
 }
-t "no lead record: speech, Slack and card claim no Enter" no_enter_claim "there is no lead.session"
+t "no lead record: speech, Slack and card give the reason" pane_reason "there is no lead.session"
 rm -rf "$T/state"; reset_calls; touch "$T/ask-refuse-first"; run "$NOON"
-t "no lead record, card refused: the plain-words card claims no Enter either" no_enter_claim "there is no lead.session"
+t "no lead record, card refused: the plain-words card gives the reason too" pane_reason "there is no lead.session"
 t "no lead record, card refused: it was the plain-words card" grep -q -- "--title Look at the fleet lead: it takes no turns" "$CALLS/ask.argv"
 rm -f "$T/ask-refuse-first"
 mv "$T/lead.session.off" "$T/lead.session"
 rm -rf "$T/state"; reset_calls; : > "$T/tmux/dreamteam"; run "$NOON"
-t "the pane on two sockets: no Enter" test "$(count tmux.argv send-keys)" = 0
-t "the pane on two sockets: the reason on the line" has "no Enter (2 panes named spire:0.0)"
-t "the pane on two sockets: speech, Slack and card claim no Enter" no_enter_claim "2 panes named spire:0.0"
+t "the pane on two sockets: none is read" test "$(count tmux.argv capture-pane)" = 0
+t "the pane on two sockets: speech, Slack and card give the reason" pane_reason "2 panes named spire:0.0"
 rm -f "$T/tmux/dreamteam"
 
 # ── a token file open to others is not read ─────────────────────────────────────
@@ -229,7 +240,6 @@ no_id_case() {  # <label> <overlay text|ABSENT>: a stall with no usable id: no D
   t "$1: stderr says so too" grep -q "no Slack id for JP" "$T/stderr"
   t "$1: the speech still goes" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
   t "$1: the card is still filed" test "$(count ask.argv '^add ')" = 1
-  t "$1: the one Enter still goes" test "$(count tmux.argv send-keys)" = 1
   t "$1: the token is never read into a call" bash -c "! grep -qF '$TOKEN' '$CALLS/curl.stdin' 2>/dev/null"
 }
 no_id_case "no overlay" ABSENT
@@ -307,7 +317,6 @@ printf 'since=%s\n' "$NOON" > "$T/state/lead-output.stall"; run "$(( NOON + 600 
 t "r1 #2: killed after the marker: the next tick still speaks" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
 t "r1 #2: ... and sends the DM" test "$(count curl.argv slack.invalid)" = 1
 t "r1 #2: ... and files the card" test "$(count ask.argv '^add ')" = 1
-t "r1 #2: ... and the one Enter" test "$(count tmux.argv send-keys)" = 1
 t "r1 #2: it does not say JP was told before" bash -c 'case "$1" in *"JP was told at"*) exit 1 ;; *) exit 0 ;; esac' _ "$OUT"
 reset_calls; run "$(( NOON + 1200 ))"
 t "r1 #2: once delivered, the tick after sends nothing" no_alerts
@@ -317,7 +326,7 @@ t "r1 #2: and says JP was told" has "JP was told at"
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
 NEXT=$(( NOON + 86400 )); reset_calls; outputs "$NEXT" 1380 1380; run "$NEXT"
 t "r1 #3: output after the recorded stall, stale again a day later: a new alert" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
-t "r1 #3: ... with its one Enter" test "$(count tmux.argv send-keys)" = 1
+t "e316: still stalled: the card is filed again under its key, not withdrawn" bash -c "test \"$(count ask.argv '^add ')\" = 1 && ! grep -q '^withdraw' '$CALLS/ask.argv'"
 
 # r1 #4: a time in the future is no evidence (beyond a 120 s skew)
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
@@ -335,7 +344,7 @@ rm -rf "$T/copy"; mkdir -p "$T/copy/scripts"; cp "$SCRIPT" "$T/copy/scripts/"; c
 cat > "$T/copy/scripts/lib/lead-record.sh" <<'EOF'
 lead_record_read() { LR_ERR=$'bad "q" \\ back\nline'; return 1; }
 EOF
-WANT=$'No Enter was sent (bad "q" \\ back\nline).'
+WANT=$'Its pane was not read (bad "q" \\ back\nline).'
 rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; SAVED=$SCRIPT; SCRIPT="$T/copy/scripts/lead-liveness-check.sh"; run "$NOON"; SCRIPT=$SAVED
 sp=$(call_of 127.0.0.1:9/speak); sl=$(call_of slack.invalid)
 t "r1 #5: the speech body is JSON holding the words as they are" jq -e --arg w "$WANT" '(.text | contains($w)) and .source == "lead-output"' "$sp.stdin"
@@ -349,7 +358,6 @@ reset_calls; run "$(( NOON + 600 ))"
 t "r1 #6: next tick: the speech is tried again" test "$(count curl.argv 127.0.0.1:9/speak)" = 1
 t "r1 #6: next tick: nothing delivered is sent again" test "$(count curl.argv slack.invalid)" = 0
 t "r1 #6: next tick: no second card" test "$(count ask.argv '^add ')" = 0
-t "r1 #6: next tick: no second Enter" test "$(count tmux.argv send-keys)" = 0
 
 # r1 #7: a heartbeat that is a directory is no source
 rm -rf "$T/state"; reset_calls; outputs "$NOON" none 300; mkdir "$HB"; run "$NOON"
@@ -357,26 +365,72 @@ t "r1 #7: a directory as the heartbeat: fail" has "CHECK lead-output fail"
 t "r1 #7: its reason is named" has "heartbeat is not a regular file"
 rmdir "$HB"
 
-# ── r2 #2: the Enter is gated on what the pane shows (pane_plain.py --state), never blind ─────────────────────
+# ── b2c35c95: what the pane shows, in words of our own; nothing is ever typed into it ───────────────────────────────
+screen_busy() { printf '  ...transcript...\n✻ Pondering… (3m 12s · ↓ 2.1k tokens · esc to interrupt)\n\n──── @lead ──\n❯\n────\n  Fable 5.2\n' > "$PANE_SCREEN"; }
 for kind in dialog draft queued dialogbelow nobox; do
   case $kind in
-    dialog)      printf ' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Enter to confirm · Esc to cancel\n' > "$PANE_SCREEN" ;;
-    draft)       printf '──── @lead ──\n❯ a half-written answer for JP\n────\n' > "$PANE_SCREEN" ;;
-    queued)      printf '──── @lead ──\n❯ queued words\n────\n  Press up to edit queued messages\n' > "$PANE_SCREEN" ;;
-    dialogbelow) printf '──── @lead ──\n❯\n────\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Enter to confirm · Esc to cancel\n' > "$PANE_SCREEN" ;;
-    nobox)       : > "$PANE_SCREEN" ;;
+    dialog)      printf ' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Enter to confirm · Esc to cancel\n' > "$PANE_SCREEN"; want="a dialog that waits for an answer" ;;
+    draft)       printf '──── @lead ──\n❯ a half-written answer for JP\n────\n' > "$PANE_SCREEN"; want="typed words that were not sent" ;;
+    queued)      printf '──── @lead ──\n❯ queued words\n────\n  Press up to edit queued messages\n' > "$PANE_SCREEN"; want="a queued message" ;;
+    dialogbelow) printf '──── @lead ──\n❯\n────\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Enter to confirm · Esc to cancel\n' > "$PANE_SCREEN"; want="a dialog that waits for an answer" ;;
+    nobox)       : > "$PANE_SCREEN"; want="no input box" ;;
   esac
   rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
-  t "r2 #2 $kind: no Enter is sent" test "$(count tmux.argv send-keys)" = 0
-  t "r2 #2 $kind: the pane was read first" test "$(count tmux.argv capture-pane)" -ge 1
-  t "r2 #2 $kind: the line says no Enter was sent" has "no Enter ("
-  t "r2 #2 $kind: the three channels still go" bash -c "test \"$(count curl.argv 127.0.0.1:9/speak)\" = 1 && test \"$(count ask.argv '^add ')\" = 1"
-  t "r2 #2 $kind: the words say no Enter was sent" grep -q 'No Enter was sent' "$CALLS/curl.stdin"
+  t "b2c3 $kind: the line says what the pane shows" has "its pane shows $want"
+  t "b2c3 $kind: so do the speech and the card" bash -c "grep -qF 'Its pane shows $want.' '$CALLS/curl.stdin' && grep -qF 'Its pane shows $want.' '$CALLS/ask.argv'"
+  t "b2c3 $kind: the pane's own text goes nowhere" bash -c "! grep -qE 'half-written|queued words|proceed' '$CALLS/curl.stdin' '$CALLS/curl.argv' '$CALLS/ask.argv' && case \"\$1\" in *half-written*|*proceed*) exit 1 ;; esac" _ "$OUT"
+  t "b2c3 $kind: nothing is typed" test "$(count tmux.argv send-keys)" = 0
 done
 screen_empty
-rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
-t "r2 #2: an empty box and no dialog: the one Enter goes" test "$(count tmux.argv send-keys)" = 1
-t "r2 #2: ... read through capture-pane with colour kept (-e)" grep -q -- 'capture-pane -p -e' "$CALLS/tmux.argv"
+# a pane reader that crashes prints the whole pane and exits 0: none of it may reach a channel
+cp "$ROOT/scripts/lib/lead-record.sh" "$T/copy/scripts/lib/lead-record.sh"
+for mode in --state --busy; do
+  printf 'import sys\nif sys.argv[1] == "%s":\n    sys.stdout.write("PANE SECRET line one\\nline two\\n" + sys.stdin.read())\nelse:\n    print("none")\n' "$mode" > "$T/copy/scripts/lib/pane_plain.py"
+  rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; SAVED=$SCRIPT; SCRIPT="$T/copy/scripts/lead-liveness-check.sh"; run "$NOON"; SCRIPT=$SAVED
+  t "b2c3 crash in $mode: no pane text on the line or in a channel" bash -c "! grep -qE 'PANE SECRET|transcript' '$CALLS/curl.stdin' '$CALLS/curl.argv' '$CALLS/ask.argv' && case \"\$1\" in *SECRET*) exit 1 ;; esac" _ "$OUT"
+  t "b2c3 crash in $mode: it is said to be unreadable, and the alert still goes" pane_reason "the pane reader gave no answer"
+done
+
+# ── 99143a75: one long turn is not a stall, until it is a very long one ─────────────────────────────────────────────
+screen_busy; rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"
+t "9914: a turn is running, quiet 90 min: warn, and why" has "CHECK lead-output warn · a turn is running in the lead's pane"
+t "9914: nothing is sent" no_alerts
+t "9914: no stall is recorded" test ! -e "$T/state/lead-output.stall"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 179 300; run "$NOON"
+t "9914: 179 min: still a warning" has "CHECK lead-output warn"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" 181 300; run "$NOON"
+t "9914: 181 min: an alert, turn or not (the 18 h stall)" has "CHECK lead-output fail"
+t "9914: ... and it says that a turn seems to run" grep -qF "Its pane shows a running turn." "$CALLS/curl.stdin"
+rm -rf "$T/state"; reset_calls; outputs "$NOON" none none; run "$NOON"
+t "9914: how long it has been quiet is unknown: an alert" has "CHECK lead-output fail"
+screen_empty; rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"; screen_busy; reset_calls; run "$(( NOON + 600 ))"
+t "9914: a stall JP was told about stays one" has "nothing sent again"
+screen_empty
+
+# ── e316a133: the card's life ───────────────────────────────────────────────────────────────────────────────────────
+back() { reset_calls; outputs "$1" 1 130; run "$1"; }
+stalled() { rm -rf "$T/state"; reset_calls; outputs "$NOON" 120 90; run "$NOON"; }
+export ASK_SAYS="merged into 99ff00aa"; stalled; unset ASK_SAYS; back "$(( NOON + 1200 ))"
+t "e316: a card merged into an open one: that id is withdrawn" grep -q '^withdraw 99ff00aa ' "$CALLS/ask.argv"
+stalled; export ASK_WITHDRAW_RC=3; back "$(( NOON + 1200 ))"; unset ASK_WITHDRAW_RC
+t "e316: the plan unreachable: ok, and the line says the card still stands" has "card ab12cd34 not withdrawn yet"
+back "$(( NOON + 1800 ))"
+t "e316: ... and the next tick withdraws it" grep -q '^withdraw ab12cd34 ' "$CALLS/ask.argv"
+stalled; export ASK_WITHDRAW_RC=22; back "$(( NOON + 1200 ))"; unset ASK_WITHDRAW_RC
+t "e316: the gateway refuses (he answered it): said once" has "card ab12cd34 left as it is (answered or closed)"
+back "$(( NOON + 1800 ))"
+t "e316: ... and not tried again" test "$(count ask.argv .)" = 0
+export ASK_SAYS="filed ; rm -rf x"; stalled; unset ASK_SAYS
+t "e316: an id that is not one: the card counts as filed, and the line says it cannot be withdrawn" has "card (no id read: it stays until someone closes it)"
+back "$(( NOON + 1200 ))"
+t "e316: ... and nothing is withdrawn" test "$(count ask.argv .)" = 0
+
+# ── 45782e5d: how it is installed ───────────────────────────────────────────────────────────────────────────────────
+ROW=$(grep '^| lead-output ' "$ROOT/docs/CHECKS.md")
+t "4578: CHECKS.md links the units" bash -c 'case "$1" in *"systemctl --user link "*dreamteam-lead-liveness-check.service*) ;; *) exit 1 ;; esac' _ "$ROW"
+t "4578: ... and no longer copies them" bash -c 'case "$1" in *COPIED*) exit 1 ;; esac' _ "$ROW"
+t "4578: the timer is enabled only after the first turn line" bash -c 'case "$1" in *"only after"*"turn 1"*"enable --now dreamteam-lead-liveness-check.timer"*) ;; *) exit 1 ;; esac' _ "$ROW"
+
 # ── r2 #1: the lead's log has been "- YYYY-MM-DD HH:MM ..." since 12-25 ────────────────────────────────────────
 rm -rf "$T/state"; reset_calls; rm -f "$HB" "$LOG"
 TURN=$(( ${TURN:-0} + 1 )); printf '%s turn %s\n' "$(( NOON - 120 * 60 ))" "$TURN" > "$HB"; touch -d "@$(( NOON - 120 * 60 ))" "$HB"
