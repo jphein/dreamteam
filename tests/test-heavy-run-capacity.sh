@@ -28,6 +28,7 @@ unset LANE LANE_TMP_BASE LANE_TMP_ALLOW_TMPFS AGENT_MAIL_FROM ASK_WHO CLAUDECODE
 export HEAVY_RUN_MEM_FLOOR_MB=0   # section 9 sets the floor; elsewhere the host's memory never decides
 export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
+export HEAVY_RUN_SMALL_SLOTS=1   # one small slot whatever this host's overlay says (test-heavy-run-small-slots.sh covers more)
 export HEAVY_RUN_HOSTS="gate-a gate-b"   # this host is not a gate host unless a case says so
 ME=$(hostname -s 2>/dev/null || hostname); ME=${ME%%.*}
 L="$T/lock"

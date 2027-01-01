@@ -58,6 +58,7 @@ export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run
 export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
 export HEAVY_RUN_QPOLL=2 HEAVY_RUN_QPOLL_MIN=1   # the old 2 s look (a test seam: the 30 s floor is test-heavy-run-admit.sh's)
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
+export HEAVY_RUN_SMALL_SLOTS=1   # one small slot whatever this host's overlay says (test-heavy-run-small-slots.sh covers more)
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 
 # 1. free lock: CMD runs, its status comes back
@@ -1040,7 +1041,8 @@ HEAVY_RUN_HOSTS="gate-a $ME" HEAVY_RUN_LANE_HOSTS="$ME" bash "$S" --long -- touc
 rm -f "$T/ran19d"
 # 19e. the small warn: past the mark, said once, the job runs on to its own status; the holder line has the mark
 HEAVY_RUN_SMALL_WARN=1 bash "$S" --small --wait 20 --who warn-a -- bash -c 'cat "$0" > "$1"; sleep 3; exit 5' "$SH19" "$T/s19e" 2> "$T/e19e"; rc=$?
-[ $rc -eq 5 ] && [ "$(grep -c 'heavy-run: past 1s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule)' "$T/e19e")" = 1 ] && grep -q 'run a job this long with --long' "$T/e19e" \
+[ $rc -eq 5 ] && [ "$(grep -c 'heavy-run: past 1s on a small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): a small slot is held past 15 min' "$T/e19e")" = 1 ] \
+  && grep -q 'run a job this long with --long' "$T/e19e" && ! grep -q 'every small job on this host waits behind this one' "$T/e19e" \
   && ok "--small past HEAVY_RUN_SMALL_WARN: warned once, ran on to its status (5)" || bad "19e: rc $rc $(cat "$T/e19e")"
 grep -q ' class=small pid=[0-9]* start=20[^ ]* submitted=20[^ ]* slot=1/1 long-after=[0-2][0-9]:[0-5][0-9] cwd=' "$T/s19e" && ok "--small: the holder line says long-after=HH:MM" || bad "19e holder: $(cat "$T/s19e" 2>/dev/null)"
 # a job shorter than the mark: no warn, and the run does not wait out the mark
