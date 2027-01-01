@@ -223,5 +223,7 @@ mutant "mutant-ok: others may write" '[ $(( 8#${m#* } & 8#022 )) -eq 0 ] ||' 'tr
 mutant "mutant-ok: lead host listed" '[ "$(ident "$MUTOK_NEVER")" != "$tgt" ] ||' 'true ||'
 mutant "mutant-ok: file from env"   'MUTOK_FILE=/etc/heavy-run/mutant-ok-hosts' 'MUTOK_FILE=${HEAVY_RUN_MUTOK_FILE:-/etc/heavy-run/mutant-ok-hosts}'
 mutant "mutant-ok: owner from env"  'MUTOK_OWNER=0' 'MUTOK_OWNER=${HEAVY_RUN_MUTOK_OWNER:-0}'
+mutant "mutant-ok: any file kind"   'if [ -L "$MUTOK_FILE" ] || [ ! -f "$MUTOK_FILE" ]; then' 'if false; then'
+mutant "mutant-ok: bad entry stops all" 'e=$( (hostlist "$MUTOK_FILE" "$MF") 2>&1 >/dev/null ) ||' 'true ||'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]

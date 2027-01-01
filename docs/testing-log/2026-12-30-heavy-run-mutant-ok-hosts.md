@@ -17,16 +17,19 @@ In r1 the set came from the caller's `HEAVY_RUN_MUTANT_HOSTS` and went over ssh,
   ignored and said. Set and empty turns mutant runs off.
 - **Never over ssh.** A `--host` run is checked on the caller's side against the caller's own file, then on the far side
   against the far host's own file, so both files must list the target.
-- **The host the lead gates on** (`MUTOK_NEVER=serialhub`) refuses even when its own file lists it.
+- **`MUTOK_NEVER=serialhub`** refuses even when its own file lists it: the lane host's heavy slot stays for gates; its
+  mutants use --small and --long.
+- **A bad entry in the file** (r2 fold) is treated like a wrong owner or mode: the file is ignored and said, an empty
+  set, so mutant runs fail closed and every other run on the host goes on (never 22 for a file only mutant runs read).
+  The check is `hostlist()` run in a subshell, so there is still one reader.
 
 Red at bb999c98 (the rows only, against the heavy-run.sh of the merge of main):
 - fixture: one `MUTOK_FILE` line and one `MUTOK_OWNER` line (the fixture copy points them at per-stub-host files);
 - both are literal constants;
 - the host's own file lists it: runs; by gate identity;
 - caller env adds a host, with no file or with a file that lists another host: 22, said;
-- a bad entry in the file: 22, the file named;
 - a group-writable file, and a file another uid owns: ignored, said, 22;
-- the host the lead gates on: 22 though listed;
+- `MUTOK_NEVER`: 22 though listed;
 - the queue row (75 at `--wait 0`);
 - `--host`: no list in the ssh command; the far side has no file, so 22 there though the caller's file and env name it.
 
@@ -36,12 +39,20 @@ Kept green (they passed on the old code as well, and pin the narrowing side):
 - a bad env entry: 22;
 - `--host gm` with the caller narrowed to go: 22 at the caller, nothing sent.
 
-**Mutants (13):**
+Folds after the r2 read (MERGE, three points), red at 7edbe1c7 against 42fd15ca:
+- a bad entry in the host's own file: a gate run on that host still runs; the mutant run is 22 and says the file is
+  ignored, naming the entry;
+- `MUTOK_NEVER`'s refusal says its reason.
+
+Added with them, green on 42fd15ca too: a symlink to a good file and a directory at `MUTOK_FILE`, each ignored as not a
+regular file.
+
+**Mutants (15):**
 - the six of r1, re-anchored on the file's set: list ignored, any gate host, auto lifts too, raw names, no host list,
   over ssh (r1's "not over ssh" inverted: it puts the list back into the ssh command);
-- added: env widens, narrow ignored, any owner, others may write, lead host listed, file from env, owner from env.
-
-No mutant for the symlink check: a symlink's own mode is 777, so the group/other-write check refuses it anyway.
+- added: env widens, narrow ignored, any owner, others may write, lead host listed, file from env, owner from env;
+- added with the folds: any file kind (drops the symlink and regular-file check; the rows read the reason, since a
+  symlink's own mode 777 and an unreadable directory would still be refused by later checks), bad entry stops all.
 
 ## Round 1
 
