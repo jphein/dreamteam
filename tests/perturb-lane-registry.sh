@@ -259,6 +259,28 @@ m "R3: a failed launch leaves the new record"    $LA '|| { undo; fail "tmux coul
 m "R3: an ACL on the chain is not looked for"    $TP '        if acl(cur):' '        if False:'
 m "R3: an ACL that cannot be read is no ACL"     $TP '        return e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)' '        return False'
 m "R3: the ACL of a symlink's target is asked"   $TP 'getxattr(path, "system.posix_acl_access", follow_symlinks=False)' 'getxattr(path, "system.posix_acl_access")'
+# an ACL is read entry by entry: only the owner's entry may carry w
+m "ACL: w on any entry is trusted"               $TP '        if tag != ACL_USER_OBJ and perm & ACL_WRITE:' '        if False:'
+m "ACL: a mask with w is trusted"                $TP '        if tag != ACL_USER_OBJ and perm & ACL_WRITE:' '        if tag not in (ACL_USER_OBJ, ACL_MASK) and perm & ACL_WRITE:'
+m "ACL: the owning group with w is trusted"      $TP '        if tag != ACL_USER_OBJ and perm & ACL_WRITE:' '        if tag not in (ACL_USER_OBJ, ACL_GROUP_OBJ) and perm & ACL_WRITE:'
+m "ACL: an unknown tag is read as no grant"      $TP '        if tag not in (ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_GROUP, ACL_MASK, ACL_OTHER) or perm & ~0o7:' '        if perm & ~0o7:'
+m "ACL: bits beyond rwx are ignored"             $TP '        if tag not in (ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_GROUP, ACL_MASK, ACL_OTHER) or perm & ~0o7:' '        if tag not in (ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_GROUP, ACL_MASK, ACL_OTHER):'
+m "ACL: any version is read"                     $TP ' or struct.unpack_from("<I", raw, 0)[0] != ACL_VERSION:' ':'
+m "ACL: the base entries are not counted"        $TP '    if any(tags.count(t) != 1 for t in ACL_BASE) or tags.count(ACL_MASK) > 1:' '    if tags.count(ACL_MASK) > 1:'
+m "ACL: a second mask is taken"                  $TP '    if any(tags.count(t) != 1 for t in ACL_BASE) or tags.count(ACL_MASK) > 1:' '    if any(tags.count(t) != 1 for t in ACL_BASE):'
+m "ACL: named entries need no mask"              $TP '    return ACL_MASK in tags or not any(t in (ACL_USER, ACL_GROUP) for t in tags)' '    return True'
+m "ACL: an ACL that fails to parse is trusted"   $TP '    except Exception:
+        return True' '    except Exception:
+        return False'
+m "ACL: any ACL is refused again"                $TP '        return not acl_nowrite(bytes(raw))' '        return True'
+m "ACL: a mask is required for named users only" $TP '    return ACL_MASK in tags or not any(t in (ACL_USER, ACL_GROUP) for t in tags)' '    return ACL_MASK in tags or not any(t in (ACL_USER,) for t in tags)'
+m "ACL: a sticky component skips the ACL check"  $TP '        if acl(cur):
+            return "%s carries an extended ACL that lets someone besides its owner write (or one that cannot be read)" % cur
+        if st.st_mode & stat.S_ISVTX:
+            continue' '        if st.st_mode & stat.S_ISVTX:
+            continue
+        if acl(cur):
+            return "%s carries an extended ACL that lets someone besides its owner write (or one that cannot be read)" % cur'
 m "R3: the getent answer has no size cap"        $TP '            if len(buf) > limit:' '            if False:'
 m "R3: the getent wait is ten times longer"      $TP 'GETENT_BYTES, GETENT_S = 4096, 3.0' 'GETENT_BYTES, GETENT_S = 4096, 30.0'
 m "R3: only getent itself is killed"             $TP '                os.killpg(p.pid, signal.SIGKILL)' '                p.kill()'

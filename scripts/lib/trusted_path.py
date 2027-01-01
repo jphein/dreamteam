@@ -19,8 +19,13 @@ registry in its place. So EVERY component must be
     is missing, fails, hangs, or answers anything else means NOT private: refused. (Home directories on the fleet
     are made 775 with such a group; write access for it is write access for the same one person.)
 Other-writable without sticky is never accepted.
-  - without an extended POSIX ACL: a directory that carries the attribute system.posix_acl_access is refused,
-    whatever it grants (stricter and simpler than reading the grants: the mode bits above are then the whole story).
+  - with no extended POSIX ACL that lets anyone but the owner write: the attribute system.posix_acl_access, when
+    present, is read entry by entry, and every entry but the owner's (user::) must lack the write bit: named users
+    and groups, the owning group, the mask and everyone. A home a VM must traverse (user:libvirt-qemu:--x, mask r-x)
+    passes. An ACL that cannot be read, or is not exactly version 2 with whole 8-byte entries of known tags and rwx
+    bits, each base entry (user::, group::, other::) once and a mask whenever a named entry is there, is refused.
+    Note: on a 775 home (the private-group case above), setfacl gives a named entry a mask of rwx, and the mask's w
+    refuses the chain; run `chmod g-w` on that directory first (the private-group exception does not reach an ACL).
 The getent answer is read with a cap: at most 4 KiB from the pipe and at most 3 s; on more, or later, the child's
 whole process group is killed and reaped and the group is not private.
 """
@@ -30,6 +35,7 @@ import pwd
 import select
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -78,13 +84,41 @@ def capped_output(argv, limit=GETENT_BYTES, seconds=GETENT_S):
     return buf if ok else None
 
 
-def has_acl(path, getxattr=os.getxattr):
-    """True when the directory carries an extended access ACL, or when that cannot be told."""
+ACL_VERSION = 2
+ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_GROUP, ACL_MASK, ACL_OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+ACL_BASE = (ACL_USER_OBJ, ACL_GROUP_OBJ, ACL_OTHER)
+ACL_WRITE = 0x2
+
+
+def acl_nowrite(raw):
+    """True only when raw is a well-formed access ACL (the kernel's little-endian xattr form) in which no entry but
+    the owner's carries the write bit."""
+    if len(raw) < 4 or (len(raw) - 4) % 8 or struct.unpack_from("<I", raw, 0)[0] != ACL_VERSION:
+        return False
+    tags = []
+    for off in range(4, len(raw), 8):
+        tag, perm, _ = struct.unpack_from("<HHI", raw, off)
+        if tag not in (ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_GROUP, ACL_MASK, ACL_OTHER) or perm & ~0o7:
+            return False
+        if tag != ACL_USER_OBJ and perm & ACL_WRITE:
+            return False
+        tags.append(tag)
+    if any(tags.count(t) != 1 for t in ACL_BASE) or tags.count(ACL_MASK) > 1:
+        return False
+    return ACL_MASK in tags or not any(t in (ACL_USER, ACL_GROUP) for t in tags)
+
+
+def acl_grants_write(path, getxattr=os.getxattr):
+    """True when the directory's extended access ACL lets anyone but the owner write, or when that cannot be told
+    (unreadable, malformed). No ACL at all is False: the mode bits are then the whole story."""
     try:
-        getxattr(path, "system.posix_acl_access", follow_symlinks=False)
-        return True
+        raw = getxattr(path, "system.posix_acl_access", follow_symlinks=False)
     except OSError as e:
         return e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)
+    try:
+        return not acl_nowrite(bytes(raw))
+    except Exception:
+        return True
 
 
 def private_group(gid, uid):
@@ -109,7 +143,7 @@ def private_group(gid, uid):
         return False
 
 
-def refusal(path, uid, lstat=os.lstat, private=private_group, existing_only=False, acl=has_acl):
+def refusal(path, uid, lstat=os.lstat, private=private_group, existing_only=False, acl=acl_grants_write):
     """None when the chain is trusted, else the reason."""
     if not path.startswith("/") or "\n" in path:
         return "%r is not an absolute path" % path
@@ -135,7 +169,7 @@ def refusal(path, uid, lstat=os.lstat, private=private_group, existing_only=Fals
         if st.st_uid not in (uid, 0):
             return "%s belongs to uid %d, not to this user or root" % (cur, st.st_uid)
         if acl(cur):
-            return "%s carries an extended ACL (or its ACL cannot be read)" % cur
+            return "%s carries an extended ACL that lets someone besides its owner write (or one that cannot be read)" % cur
         if st.st_mode & stat.S_ISVTX:
             continue
         if st.st_mode & stat.S_IWOTH:

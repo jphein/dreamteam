@@ -664,19 +664,69 @@ assert ".." in tp.refusal("/home/me/../x", 1000) and "absolute" in tp.refusal("r
 import errno
 for where in ("/", "/home", "/home/me", "/home/me/reg"):
     assert "%s carries an extended ACL" % where in r({}, acl=lambda p, w=where: p == w), where
+assert "/home carries an extended ACL" in r({"/home": S(D | 0o1777, 0)}, acl=lambda p: p == "/home")   # sticky too
 def xattr(answer):
     def f(path, name, follow_symlinks=True):
         assert name == "system.posix_acl_access" and follow_symlinks is False
         if isinstance(answer, int): raise OSError(answer, "x")
         return answer
     return f
-assert tp.has_acl("/d", getxattr=xattr(b"\x02\x00\x00\x00")) is True          # the attribute is there
-assert tp.has_acl("/d", getxattr=xattr(b"")) is True                          # there, even when empty
-assert tp.has_acl("/d", getxattr=xattr(errno.ENODATA)) is False               # no such attribute: no ACL
-assert tp.has_acl("/d", getxattr=xattr(errno.ENOTSUP)) is False               # a filesystem without ACLs
-assert tp.has_acl("/d", getxattr=xattr(errno.EACCES)) is True                 # cannot be told: refused
-assert tp.has_acl("/d", getxattr=xattr(errno.EIO)) is True
+assert tp.acl_grants_write("/d", getxattr=xattr(b"\x02\x00\x00\x00")) is True # there with no entries: malformed
+assert tp.acl_grants_write("/d", getxattr=xattr(b"")) is True                          # there, even when empty
+assert tp.acl_grants_write("/d", getxattr=xattr(errno.ENODATA)) is False               # no such attribute: no ACL
+assert tp.acl_grants_write("/d", getxattr=xattr(errno.ENOTSUP)) is False               # a filesystem without ACLs
+assert tp.acl_grants_write("/d", getxattr=xattr(errno.EACCES)) is True                 # cannot be told: refused
+assert tp.acl_grants_write("/d", getxattr=xattr(errno.EIO)) is True
 PY
+#    an extended ACL that lets nobody but the owner write is accepted (a home a VM must traverse: user:libvirt-qemu:--x);
+#    any entry but the owner's with w, a malformed or an unreadable ACL is refused. The reader is a stand-in.
+python3 -I - "$ROOT/scripts/lib/trusted_path.py" <<'PY' && ok "an extended ACL is read: no-write entries (named --x/r-x, mask r-x) pass; w on any entry but the owner's, an unknown tag, a bad version or length, missing base entries, named entries without a mask, and an unreadable ACL refuse" || bad "trusted_path ACL grants"
+import errno, importlib.util, struct, sys
+sp = importlib.util.spec_from_file_location("tp", sys.argv[1]); tp = importlib.util.module_from_spec(sp); sp.loader.exec_module(tp)
+UO, U, GO, G, M, O = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+def blob(*ents, version=2):
+    return struct.pack("<I", version) + b"".join(struct.pack("<HHI", t, p, i) for t, p, i in ents)
+def xattr(answer):
+    def f(path, name, follow_symlinks=True):
+        assert name == "system.posix_acl_access" and follow_symlinks is False
+        if isinstance(answer, int): raise OSError(answer, "x")
+        return answer
+    return f
+def w(b): return tp.acl_grants_write("/d", getxattr=xattr(b))
+NOID = 0xFFFFFFFF
+home = (UO, 7, NOID), (U, 1, 64055), (GO, 5, NOID), (M, 5, NOID), (O, 0, NOID)      # a VM host's home, as read
+assert w(blob(*home)) is False, "the VM-traverse home"
+assert w(blob((UO, 7, NOID), (U, 5, 64055), (G, 5, 120), (GO, 5, NOID), (M, 5, NOID), (O, 5, NOID))) is False   # r-x entries
+assert w(blob((UO, 7, NOID), (GO, 5, NOID), (O, 0, NOID))) is False                # the base three only
+assert w(blob((UO, 7, NOID), (U, 3, 64055), (GO, 5, NOID), (M, 5, NOID), (O, 0, NOID))) is True    # a named user with w
+assert w(blob((UO, 7, NOID), (G, 2, 120), (GO, 5, NOID), (M, 5, NOID), (O, 0, NOID))) is True      # a named group with w
+assert w(blob((UO, 7, NOID), (U, 1, 64055), (GO, 5, NOID), (M, 7, NOID), (O, 0, NOID))) is True    # a mask with w
+assert w(blob((UO, 7, NOID), (GO, 7, NOID), (O, 0, NOID))) is True                 # the owning group with w
+assert w(blob((UO, 7, NOID), (GO, 5, NOID), (O, 2, NOID))) is True                 # everyone with w
+assert w(blob((UO, 7, NOID), (0x40, 0, 1), (GO, 5, NOID), (O, 0, NOID))) is True   # an unknown tag
+assert w(blob((UO, 7, NOID), (GO, 5, NOID), (O, 8, NOID))) is True                 # a perm bit beyond rwx
+assert w(blob(*home, version=1)) is True                                          # another version
+assert w(blob(*home)[:-1]) is True and w(blob(*home) + b"\0") is True             # a cut or a padded entry
+assert w(b"") is True and w(struct.pack("<I", 2)) is True                         # empty; a header only
+assert w(blob((UO, 7, NOID), (GO, 5, NOID))) is True                              # no entry for everyone
+assert w(blob((UO, 7, NOID), (U, 1, 64055), (GO, 5, NOID), (O, 0, NOID))) is True  # a named entry with no mask
+assert w(blob((UO, 7, NOID), (G, 1, 120), (GO, 5, NOID), (O, 0, NOID))) is True     # a named group with no mask
+assert w(blob((UO, 7, NOID), (UO, 7, NOID), (GO, 5, NOID), (O, 0, NOID))) is True  # a base entry twice
+assert w(blob((UO, 7, NOID), (U, 1, 64055), (GO, 5, NOID), (M, 5, NOID), (M, 5, NOID), (O, 0, NOID))) is True  # two masks
+assert w(errno.ENODATA) is False and w(errno.ENOTSUP) is False                    # no ACL
+assert w(errno.EACCES) is True and w(errno.EIO) is True                           # cannot be told: refused
+assert w(None) is True                                                            # an answer that cannot be parsed at all
+assert tp.refusal("/home/me", 1000, lstat=lambda p: type("S", (), {"st_mode": 0o40755, "st_uid": 1000, "st_gid": 1000})(),
+                  acl=lambda p: tp.acl_grants_write(p, getxattr=xattr(blob(*home)))) is None
+PY
+#    the same on a real directory (tmpfs under $T, never a home): u:nobody:--x is trusted, u:nobody:rwx is refused
+fresh; reg record money --cwd "$T/work/a" --sid "$SID1"
+if command -v setfacl > /dev/null && setfacl -m u:nobody:--x "$T" 2> /dev/null; then
+  reg get money; r0=$?
+  setfacl -m u:nobody:rwx "$T"; reg get money; r1=$?; grep -q "carries an extended ACL" "$T/err" || r1=x
+  setfacl -b "$T"; reg get money; r2=$?
+  [ "$r0$r1$r2" = 010 ] && ok "a real ACL on the registry's chain: u:nobody:--x is trusted, u:nobody:rwx is refused, none is trusted" || bad "real ACL: $r0$r1$r2 $(cat "$T/err")"
+else setfacl -b "$T" 2> /dev/null; ok "setfacl not usable here: the real-ACL row skipped (the stand-in rows above still ran)"; fi
 python3 -I "$ROOT/scripts/lib/trusted_path.py" dir; [ "$?" = 22 ] && ok "trusted_path.py without a path: 22" || bad "trusted_path arguments"
 #    a record others can write is not a record
 fresh; reg record money --cwd "$T/work/a" --sid "$SID1"; chmod 660 "$T/lanes/money.lane"; reg get money; r0=$?; chmod 606 "$T/lanes/money.lane"; reg get money; r1=$?; grep -q "others can write it: refused" "$T/err" || r1=x; rel; r2=$?
