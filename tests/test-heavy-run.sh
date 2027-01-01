@@ -238,6 +238,30 @@ wait $WP; rc=$?; wait $BG; BG=""
 # while a run holds, its own ticket is already gone (else the next in line would wait on a run that is not waiting)
 bash "$S" --wait 20 -- bash -c "ls -A '$Q' > '$T/q13own'"
 [ -e "$T/q13own" ] && [ ! -s "$T/q13own" ] && ok "a holding run has left the queue" || bad "holder still queued: $(cat "$T/q13own")"
+# ... whichever way it took the slot: the line above took a free lock at its first look; here one that waited for the
+# lock, and one on a host with two slots
+bash "$S" --wait 20 --who holder13w -- sleep 2 & BG=$!
+waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]"
+bash "$S" --wait 30 -- bash -c "ls -A '$Q' > '$T/q13wait'" 2> "$T/e13wait"; rc=$?; wait $BG; BG=""
+[ $rc -eq 0 ] && grep -q 'waiting up to' "$T/e13wait" && [ -e "$T/q13wait" ] && [ ! -s "$T/q13wait" ] && ok "a run that waited for the lock has left the queue" \
+  || bad "waited, still queued: rc $rc $(cat "$T/q13wait" "$T/e13wait" 2>&1)"
+HEAVY_RUN_SLOTS=2 bash "$S" --wait 20 -- bash -c "ls -A '$Q' > '$T/q13two'" 2>/dev/null; rc=$?
+[ $rc -eq 0 ] && [ -e "$T/q13two" ] && [ ! -s "$T/q13two" ] && ok "a holding run has left the queue, two slots" || bad "two slots, still queued: rc $rc $(cat "$T/q13two" 2>&1)"
+# a run that gives up leaves the line at once, also while it waits for the mark lock (up to 30 s): the lock is still held
+# and the run still alive, so an empty queue here is the ticket's own removal, not the exit trap's
+L13g="$T/lock13g"; Q13g="$L13g.queue"
+HEAVY_RUN_LOCK="$L13g" bash "$S" --wait 20 --who h13g -- bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel13g" 2>/dev/null & BG=$!
+waitfor "[ -s '$L13g.holder' ]" || bad "13g: holder never appeared"
+echo 'ticket=none who=x by=lead@t at=x reason=stand-in' > "$L13g.next"; : > "$L13g.next.lock"
+flock "$L13g.next.lock" bash -c 'while [ ! -e "$0" ]; do sleep 0.1; done' "$T/rel13gl" & LK=$!
+waitfor "! flock -n '$L13g.next.lock' true" || bad "13g: the mark lock was never held"
+HEAVY_RUN_LOCK="$L13g" bash "$S" --wait 2 --who w13g -- true 2>/dev/null & WP=$!
+waitfor "grep -qs 'who=w13g ' '$Q13g'/*" || bad "13g: the waiter never queued"
+for i in $(seq 1 60); do [ -z "$(ls -A "$Q13g")" ] && break; kill -0 $WP 2>/dev/null || break; sleep 0.2; done   # 12 s: its 2 s wait, then the removal
+[ -z "$(ls -A "$Q13g")" ] && kill -0 $WP 2>/dev/null && ok "a run that gives up is out of the line while it still waits for the mark lock" \
+  || bad "13g: given up, still queued (or already gone): $(ls -A "$Q13g")"
+touch "$T/rel13gl" "$T/rel13g"; wait $WP; rc=$?; wait $LK; wait $BG; BG=""
+[ $rc -eq 75 ] && ok "and ends with 75" || bad "13g: rc $rc"
 # Sen 2026-12-15: a waiter SIGKILLed in line must never block the one behind it
 bash "$S" --wait 20 --who holder13b -- sleep 2 & BG=$!
 waitfor "[ -s '$H' ] && [ \"\$(qcount)\" -eq 0 ]"

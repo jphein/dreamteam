@@ -1902,7 +1902,7 @@ if [ "$have" = 1 ] && [ "$first" = 0 ] && ! before_dl; then
   flock -u 9; have=0
   echo "heavy-run: the lock came only at or after the ${WAIT}s deadline (a late retry): released, CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75
 fi
-rm -f -- "$QDIR/$ME"   # holding, or giving up: either way we are out of the line
+[ "$have" = 1 ] || rm -f -- "$QDIR/$ME"   # giving up: out of the line before the mark lock below, which can take 30 s (a holder left it as it took the slot)
 if [ -e "$LOCK.next" ] && [ ! -L "$LOCK.next.lock" ]; then   # and so is the lead's mark on us: under the mark lock, and only
   # while it still names us (Oracle R3 of #823: a --next landing between the read and the rm used to lose its new mark).
   # A lock not had in 30 s leaves the mark: it is inert, its ticket is gone.
