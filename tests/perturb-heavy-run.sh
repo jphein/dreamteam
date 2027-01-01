@@ -68,7 +68,7 @@ mutant "inherited ignores kept"    'env --default-signal=HUP,INT,PIPE -- "${JOB[
 mutant "only HUP reset"            'env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP -- "${JOB[@]}" 9>&-'
 mutant "PIPE not reset"            'env --default-signal=HUP,INT,PIPE -- "${JOB[@]}" 9>&-'     'env --default-signal=HUP,INT -- "${JOB[@]}" 9>&-'
 mutant "old env fallback silent"   'echo "heavy-run: this env has no --default-signal; the job keeps the signal dispositions it inherited" >&2' ':'
-mutant "old env drops the job"     $'  "${JOB[@]}" 9>&- {AFD}>&- <&0 &\nfi'                  $'  : &\nfi'
+mutant "old env drops the job"     $'  HEAVY_RUN_JOB_IDS=$JOBIDS "${JOB[@]}" 9>&- {AFD}>&- <&0 &\nfi'  $'  : &\nfi'
 mutant "octal wait"                'WAIT=$((10#$WAIT))'                           'WAIT=$((WAIT))'
 mutant "who ignores env"           'WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"' 'WHO="${USER:-$(id -un)}"'
 mutant "stale note missing"        'h="$h (pid $pid gone: a stale holder file; the lock is held by something else)"' ':'

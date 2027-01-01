@@ -58,11 +58,38 @@ export HEAVY_RUN_MEM_FLOOR_MB=0   # the small-job memory floor is test-heavy-run
 export HEAVY_RUN_MAX_LOAD=0 HEAVY_RUN_MAX_PAYLOAD=0   # the admission cap is test-heavy-run-admit.sh's; here the host's load and units never decide
 export HEAVY_RUN_QPOLL=2 HEAVY_RUN_QPOLL_MIN=1   # the old 2 s look (a test seam: the 30 s floor is test-heavy-run-admit.sh's)
 export HEAVY_RUN_MIN_FREE_GB=0 HEAVY_RUN_CONFIG=/nonexistent/config.json   # the free-space preflight is test-heavy-run-disk.sh's; here the host's disk never decides
+export HEAVY_RUN_SMALL_SLOTS=1   # one small slot whatever this host's overlay says (test-heavy-run-small-slots.sh covers more)
 waitfor() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.05; done; return 1; }
 
 # 1. free lock: CMD runs, its status comes back
 bash "$S" --wait 20 -- true; [ $? -eq 0 ] && ok "free lock: rc 0" || bad "free lock: rc 0"
 bash "$S" --wait 20 -- bash -c 'exit 7'; [ $? -eq 7 ] && ok "CMD's own status (7)" || bad "CMD's own status (7)"
+# a job's own 127 (a missing script or command) is its status, not "no such child": it must never read as 0
+bash "$S" --wait 20 -- bash -c 'exit 127'; rc=$?; [ $rc -eq 127 ] && ok "CMD's own status 127 comes back" || bad "CMD's own 127 came back as $rc"
+bash "$S" --wait 20 -- bash "$T/no-such-job.sh" 2>/dev/null; rc=$?; [ $rc -eq 127 ] && ok "a missing job script: 127, not 0" || bad "a missing job script came back as $rc"
+# a signal passed on while waiting (xreview r1 and r2 of 570): the job's own final status comes back, 127 included. A copy
+# of the script with no lane-tmp-run.sh beside it and the hold cap off (its timeout answers a passed-on TERM with 124), so
+# the job itself gets the TERM. The job says ready only once its parent (the wrapper) catches TERM (SigCgt bit 15), and
+# acks each TERM it handles; solo_end bounds the wait at 10 s and KILLs the wrapper and the job if either is left.
+mkdir -p "$T/solo"; cp "$S" "$T/solo/heavy-run.sh"
+cat > "$T/solo/job.sh" <<'JOB'
+echo $$ > "$1.pid"; n=0
+trap 'n=$((n+1)); : > "$1.ack$n"; [ "$n" -ge "$2" ] && exit "$3"' TERM
+for i in $(seq 1 200); do m=$(awk '/^SigCgt:/{print $2}' "/proc/$PPID/status"); [ $((0x$m & 0x4000)) != 0 ] && break; sleep 0.05; done
+: > "$1"; while :; do sleep 0.1; done
+JOB
+solo_end() {   # solo_end <wrapper pid> <job pid file>: rc= the wrapper's status, or "hung" (both then KILLed and reaped);
+  local i      # not in $( ): a subshell cannot wait for this shell's child
+  for i in $(seq 1 200); do kill -0 "$1" 2>/dev/null || break; sleep 0.05; done
+  if kill -0 "$1" 2>/dev/null; then kill -KILL "$1" 2>/dev/null; wait "$1" 2>/dev/null; rc=hung; else wait "$1"; rc=$?; fi
+  [ -s "$2" ] && kill -KILL "$(cat "$2")" 2>/dev/null; return 0
+}
+HEAVY_RUN_LOCK="$T/solo.lock" HEAVY_RUN_MAX_HOLD=0 bash "$T/solo/heavy-run.sh" --wait 20 -- bash "$T/solo/job.sh" "$T/r127" 1 127 2>/dev/null & hp=$!
+waitfor '[ -e "$T/r127" ]' && kill -TERM "$hp"; solo_end "$hp" "$T/r127.pid"
+[ "$rc" = 127 ] && ok "TERM passed on, the job answers 127: 127 comes back, not the interrupted wait's 143" || bad "TERM then a job's 127 came back as $rc"
+HEAVY_RUN_LOCK="$T/solo.lock" HEAVY_RUN_MAX_HOLD=0 bash "$T/solo/heavy-run.sh" --wait 20 -- bash "$T/solo/job.sh" "$T/r9" 2 9 2>/dev/null & hp=$!
+waitfor '[ -e "$T/r9" ]' && kill -TERM "$hp" && waitfor '[ -e "$T/r9.ack1" ]' && kill -TERM "$hp"; solo_end "$hp" "$T/r9.pid"
+[ "$rc" = 9 ] && ok "two TERMs passed on (the second after the job acked the first), the job exits 9: 9 comes back" || bad "two TERMs then a job's 9 came back as $rc"
 
 # 2. the holder file names the run while it holds, and is gone after
 bash "$S" --wait 20 --who lane-a -- bash -c "cat '$H' > '$T/seen'"
@@ -1014,7 +1041,8 @@ HEAVY_RUN_HOSTS="gate-a $ME" HEAVY_RUN_LANE_HOSTS="$ME" bash "$S" --long -- touc
 rm -f "$T/ran19d"
 # 19e. the small warn: past the mark, said once, the job runs on to its own status; the holder line has the mark
 HEAVY_RUN_SMALL_WARN=1 bash "$S" --small --wait 20 --who warn-a -- bash -c 'cat "$0" > "$1"; sleep 3; exit 5' "$SH19" "$T/s19e" 2> "$T/e19e"; rc=$?
-[ $rc -eq 5 ] && [ "$(grep -c 'heavy-run: past 1s on the small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule)' "$T/e19e")" = 1 ] && grep -q 'run a job this long with --long' "$T/e19e" \
+[ $rc -eq 5 ] && [ "$(grep -c 'heavy-run: past 1s on a small slot (HEAVY_RUN_SMALL_WARN; the 15-min rule): a small slot is held past 15 min' "$T/e19e")" = 1 ] \
+  && grep -q 'run a job this long with --long' "$T/e19e" && ! grep -q 'every small job on this host waits behind this one' "$T/e19e" \
   && ok "--small past HEAVY_RUN_SMALL_WARN: warned once, ran on to its status (5)" || bad "19e: rc $rc $(cat "$T/e19e")"
 grep -q ' class=small pid=[0-9]* start=20[^ ]* submitted=20[^ ]* slot=1/1 long-after=[0-2][0-9]:[0-5][0-9] cwd=' "$T/s19e" && ok "--small: the holder line says long-after=HH:MM" || bad "19e holder: $(cat "$T/s19e" 2>/dev/null)"
 # a job shorter than the mark: no warn, and the run does not wait out the mark

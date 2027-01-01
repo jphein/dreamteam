@@ -4,12 +4,16 @@
 # file: "<path relative to TREE> <rc>", or "<path> REFUSED". A ticket compares two such listings (base and head) for newly
 # failing files, and must treat a non-zero exit of this script as "the listing cannot be compared" (setup failed).
 #   test-*.sh   bash FILE
-#   test_*.py   read with Python's ast (never grep), then:
+#   test_*.py, test-*.py   read with Python's ast (never grep), then:
 #     - the trusted shape runs itself: every test* is a method of a TestCase class defined in the file,
 #       there is no module-level test* def, no star import, no load_tests, no module-level import, assignment or plain
 #       class binding a test* name (any case; the TestCase names excepted), and the file's one main guard is its LAST
 #       statement and exactly `unittest.main(...)` with no positional argument and no argv/module/exit=False/testRunner
 #       keyword: python3 -I FILE (unittest.main finds every TestCase test and exits non-zero on a failure);
+#     - the exit shape runs itself too: the file's LAST statement is a module-level sys.exit(...) and nothing in it shows
+#       a test (no test* def or binding, no star import, no from-import of a module outside the standard library, no word
+#       unittest or pytest as a name, attribute or import). pytest cannot collect such a file: importing it raises the
+#       exit, rc 3 even when the script passes. With any sign of a test in it the file goes to pytest, and reads red;
 #     - every other file goes to pytest (python3 -m pytest -q on it), whether or not a `def` shows a test (r2 review:
 #       an imported test or TestCase, type(), setattr or an assigned factory product shows none). pytest's rc 5 (no
 #       tests collected) hands the verdict to python3 -I FILE; a file with a main guard also runs as a script after a
@@ -17,7 +21,7 @@
 #       be `pass`, call one test of two, or call pytest.main without sys.exit (r1 review). On a host with no pytest such
 #       a file reads REFUSED (a plain script with no tests too: the safe side) and the script exits 3 after the loop:
 #       two listings that both say REFUSED must never compare equal and pass (a bare rc 5 did).
-#   Test-like files the loop does not list (tests/sub/..., x_test.py, test-x.py, a broken link, a file in a linked dir)
+#   Test-like files the loop does not list (tests/sub/..., x_test.py, a broken link, a file in a linked dir)
 #   are named on stderr as "not run", so a ticket reader can see them; they do not change the exit.
 # Each file runs with a timeout of TICKET_SUITE_TIMEOUT seconds (default 900); its output goes to TMPDIR/one.log,
 # overwritten per file; an unwritable TMPDIR is refused (3) before any file runs. Exit 0 once every file has run with
@@ -124,10 +128,26 @@ def trusted(g):
         if k.arg == "exit" and isinstance(k.value, ast.Constant) and k.value.value is True: continue
         return False
     return True
+def exits_last(): # the last statement is sys.exit(...), sys being the plainly imported module
+    n = tree.body[-1] if tree.body else None
+    if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)): return False
+    f = n.value.func
+    return (isinstance(f, ast.Attribute) and f.attr == "exit" and isinstance(f.value, ast.Name) and f.value.id == "sys"
+            and any(isinstance(m, ast.Import) and any(a.name == "sys" and a.asname is None for a in m.names) for m in tree.body))
+def shows_a_test():
+    if star or tests or untrusted or binds_hidden_test(): return True
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and (n.level or (n.module or "").split(".")[0] not in sys.stdlib_module_names): return True
+        words = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""] if isinstance(n, ast.ImportFrom) \
+            else [n.id] if isinstance(n, ast.Name) else [n.attr] if isinstance(n, ast.Attribute) else []
+        if any(w.split(".")[0] in ("unittest", "pytest") or w in TC for w in words): return True
+    return False
 # trusted also needs (r2): the guard is the file's last statement (a TestCase defined after it never runs), no
 # load_tests, and no module-level binding of a test* name that unittest cannot see
 if (not star and not untrusted and imports_unittest and len(guards) == 1 and trusted(guards[0])
         and tree.body[-1] is guards[0] and not binds_hidden_test()):
+    print("trusted")
+elif exits_last() and not guards and not shows_a_test():
     print("trusted")
 elif guards:
     print("pytest+script")
@@ -139,7 +159,7 @@ for f in hooks/tests/test-*.sh tests/test-*.sh; do
   [ -f "$f" ] || continue
   timeout -k 5 "$T" bash "$f" > "$L" 2>&1; echo "$f $?"
 done
-for f in hooks/tests/test_*.py tests/test_*.py; do
+for f in hooks/tests/test[_-]*.py tests/test[_-]*.py; do
   [ -f "$f" ] || continue
   kind=$(python3 -I -c "$CLASSIFY" "$f" 2>/dev/null) || kind=pytest+script
   case "$kind" in
@@ -162,7 +182,7 @@ find -L hooks/tests tests -maxdepth 4 -mindepth 1 \( -name 'test*' -o -name '*_t
   \( -name '*.py' -o -name '*.sh' \) 2>/dev/null | LC_ALL=C sort | while IFS= read -r p; do
   case "$p" in
     hooks/tests/*/*|tests/*/*) ;;
-    hooks/tests/test_*.py|tests/test_*.py|hooks/tests/test-*.sh|tests/test-*.sh) [ -f "$p" ] && continue ;;
+    hooks/tests/test[_-]*.py|tests/test[_-]*.py|hooks/tests/test-*.sh|tests/test-*.sh) [ -f "$p" ] && continue ;;
   esac
   echo "ticket-suite: not run (outside the loop's patterns, or not a regular file): $p" >&2
 done

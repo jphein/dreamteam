@@ -38,6 +38,9 @@ if [ "$1" = -X ]; then shift 2; f="${3#body=@}"
   cp -- "$f" "$FAKE_GH/posted.md"; if [ -f "$FAKE_GH/postresp" ]; then cat "$FAKE_GH/postresp"; else echo '{"id": 9000000001}'; fi; exit 0; fi
 case "$1" in
   # pr.next.json / rounds.next: what the SECOND read sees (a head or a round that moved while the signer worked)
+  # Flow 724b3feb: GitHub's name for the repository; old/r (a transfer) and O/r (case) answer with it too
+  repos/o/r) [ -f "$FAKE_GH/repofail" ] && { echo "stub gh: 502" >&2; exit 1; }; echo '{"full_name": "o/r"}' ;;
+  repos/old/r|repos/O/r) echo '{"full_name": "o/r"}' ;;
   repos/o/r/pulls/7) cat "$FAKE_GH/pr.json"; if [ -f "$FAKE_GH/pr.next.json" ]; then mv "$FAKE_GH/pr.next.json" "$FAKE_GH/pr.json"; fi ;;
   repos/o/r/issues/7/comments\?per_page=100\&page=1) cat "$FAKE_GH/comments.json"; if [ -f "$FAKE_GH/comments.next.json" ]; then mv "$FAKE_GH/comments.next.json" "$FAKE_GH/comments.json"; fi ;;
   repos/o/r/issues/7/comments\?*) echo '[]' ;;
@@ -88,7 +91,7 @@ roundlog() {   # roundlog <n> <head> <verdict line> [model]
 run_ls() { python3 -I "$LS" "$@" > "$T/out" 2> "$T/err"; echo $?; }
 run_ls_at() { local s=$1; shift; python3 -I "$s" "$@" > "$T/out" 2> "$T/err"; echo $?; }
 reset() {
-  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail" "$T/gh/postresp" "$T/gh/readlist" "$T/gh/mailsleep"
+  rm -f -- "$T/gh/posted.md" "$T/gh/pr.next.json" "$T/gh/rounds.next" "$T/gh/tamper" "$T/gh/readfail" "$T/gh/comments.next.json" "$T/gh/mail.log" "$T/gh/mailfail" "$T/gh/postresp" "$T/gh/readlist" "$T/gh/mailsleep" "$T/gh/repofail"
   echo 3 > "$T/gh/rounds"; printf '{"head": {"sha": "%s"}}' "$HEAD" > "$T/gh/pr.json"; FAKE_PANE=spire:0.0
 }
 
@@ -171,6 +174,77 @@ reset; comments 7300000005 OWNER "no verdict line here"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling on a comment with no canonical verdict is refused (rc $rc)" '[ "$rc" = 3 ]'
 reset; comments 7300000005 OWNER "xreview: DO-NOT-MERGE · $MODEL · round 3 · $VSHA"$'\n'"xreview: MERGE · $MODEL · round 3 · $VSHA"
 rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a ruling on a comment with two canonical lines is refused (rc $rc)" '[ "$rc" = 3 ] && grep -q "2 canonical" "$T/err"'
+
+# ---- a ruling on xreview's raw block (Flow a10cc09a): a round log with one model: and one VERDICT: line, as the stamp reads it
+raw() { roundlog "$1" "$VSHA" "$2" "${3:-}"; }     # raw <round> <verdict line> [model]
+rule() { reset; comments 7300000005 "${2:-OWNER}" "$1"; rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); }
+refused() { [ "$rc" = 3 ] && [ ! -e "$T/gh/posted.md" ] && grep -q "$1" "$T/err"; }
+for v in DO-NOT-MERGE MERGE-AFTER-FIXES MERGE; do
+  rule "$(raw 3 "VERDICT: $v")"; RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md" 2>/dev/null)
+  ok "THE RED: a ruling on a raw block that says $v signs that outcome, the model, the round and the head it read (rc $rc)" \
+    '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 $v $MODEL 3 $VSHA" "$RTOK"'
+done
+LINE="xreview: MERGE · $MODEL · rounds 3 · $VSHA"
+ok "it prints the line the gate still needs in that comment" 'grep -qxF "$LINE" "$T/err"'
+reset; comments 7300000005 OWNER "$(raw 3 'VERDICT: MERGE')"$'\n'"$LINE"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); RTOK2=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md")
+ok "with that line added the same message is signed, so the first token still verifies; nothing more is printed (rc $rc)" \
+  '[ "$rc" = 0 ] && [ -n "$RTOK" ] && [ "$RTOK" = "$RTOK2" ] && ! grep -qF "$LINE" "$T/err"'
+rule "$(printf 'xreview round 2 (head %s)\n\n**model: %s**\n> **VERDICT: DO-NOT-MERGE**\n' "${VSHA:0:12}" "$MODEL")"; RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md" 2>/dev/null)
+ok "the other round header, a short head and Markdown are read (rc $rc)" '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 DO-NOT-MERGE $MODEL 2 ${VSHA:0:12}" "$RTOK"'
+rule "$(printf 'model: %s\nVERDICT: MERGE\n' "$MODEL")"; ok "a raw block with no round header is refused: no round, no head (rc $rc)" 'refused "round header"'
+rule "$(raw 3 'VERDICT: MERGE')" NONE; ok "a raw block by an untrusted author is refused (rc $rc)" 'refused "not a trusted comment"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\nVERDICT: DO-NOT-MERGE'; ok "a raw block with two verdicts is refused (rc $rc)" 'refused "declares a verdict 2 times"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\nmodel: gpt-other'; ok "a raw block with two models is refused (rc $rc)" 'refused "declares a model 2 times"'
+rule "$(raw 3 'VERDICT: MERGE' claude-opus-5)"; ok "a raw block by a model the gate does not read is refused (rc $rc)" 'refused "model line"'
+for v in 'VERDICT: MERGE (HOLD)' 'VERDICT: CHANGES' 'verdict: MERGE' 'VERDICT: merge'; do
+  rule "$(raw 3 "$v")"; ok "a raw block whose verdict line is '$v' is refused (rc $rc)" 'refused "verdict line"'
+done
+rule "$(raw 3 'VERDICT: MERGE')"$'\n'"xreview: DO-NOT-MERGE · $MODEL · round three · $VSHA"
+ok "a raw block beside a malformed canonical line is refused, not read past it (rc $rc)" 'refused "canonical"'
+rule "$(raw 3 'VERDICT: MERGE')"$'\n'"$LINE"$'\n'"xreview: DO-NOT-MERGE · $MODEL · rounds 3 · $VSHA"
+ok "a raw block beside two canonical lines is refused (rc $rc)" 'refused "2 canonical"'
+reset; comments 7300000005 OWNER "$(raw 3 'VERDICT: MERGE')"; cp "$T/gh/comments.json" "$T/keep.json"; comments 7300000005 OWNER "$(raw 3 'VERDICT: DO-NOT-MERGE')"
+mv "$T/gh/comments.json" "$T/gh/comments.next.json"; mv "$T/keep.json" "$T/gh/comments.json"
+rc=$(run_ls o/r#7 --ruling 7300000005 --text-file "$T/ruling.md"); ok "a raw verdict that changes before the read-back is exit 4 (rc $rc)" '[ "$rc" = 4 ]'
+
+# ---- what the parse counts is what a reader sees (review r1 on #876, S1 + S2), on the ruling path and the stamp path
+Z=$'\u200b' DNM='VERDICT: DO-NOT-MERGE' GOOD="$(raw 3 'VERDICT: MERGE')"
+CAN="xreview: DO-NOT-MERGE · $MODEL · rounds 3 · $VSHA"
+hide() { printf 'xreview log (lane realmwatch) round 3 (head %s)\n\n%s' "$VSHA" "$1"; }   # hide <the lines under the header>
+unseen() {   # unseen <what> <body>: a ruling on it, and a stamp on the same lines at the PR's head, are refused with exit 3
+  rule "$2"; ok "a raw block with $1 is refused (rc $rc)" 'refused .'
+  reset; comments 7300000005 OWNER "${2//$VSHA/$HEAD}"; rc=$(run_ls o/r#7 --mail lane@host)
+  ok "a stamp on a raw block with $1 is refused (rc $rc)" 'refused .'; }
+unseen "a second verdict led by a zero-width space" "$GOOD"$'\n'"$Z$DNM"
+unseen "a second verdict spelled with a Cyrillic letter" "$GOOD"$'\n'$'V\u0415RDICT: DO-NOT-MERGE'
+unseen "a second verdict with a fullwidth colon" "$GOOD"$'\n'$'VERDICT\uff1a DO-NOT-MERGE'
+unseen "a second verdict with a ratio sign for its colon" "$GOOD"$'\n'$'VERDICT\u2236 DO-NOT-MERGE'
+unseen "a second verdict with a combining mark in it" "$GOOD"$'\n'$'VERDI\u0307CT: DO-NOT-MERGE'
+unseen "a second verdict led by a Hangul filler" "$GOOD"$'\n'$'\u3164'"$DNM"
+unseen "a second verdict whose colon is an HTML entity" "$GOOD"$'\n''VERDICT&#58; DO-NOT-MERGE'
+unseen "a second verdict whose colon is escaped" "$GOOD"$'\n''VERDICT\: DO-NOT-MERGE'
+unseen "the visible verdict uncounted and a MERGE inside an HTML comment" "$(hide "model: $MODEL"$'\n'"$Z$DNM"$'\n<!--\nVERDICT: MERGE\n-->')"
+unseen "its only verdict inside an HTML comment" "$(hide "model: $MODEL"$'\n<!--\nVERDICT: MERGE\n-->')"
+unseen "its only verdict inside an HTML comment that never ends" "$(hide "model: $MODEL"$'\n<!--\nVERDICT: MERGE')"
+unseen "another verdict in a one-line HTML comment" "$GOOD"$'\n'"<!-- $DNM -->"
+unseen "another verdict shown between a quoted comment start and end" "$GOOD"$'\n''the marks `<!--`'$'\n'"$DNM"$'\n''and `-->`'
+unseen "a visible Claude model led by a zero-width space and a gpt model in an HTML comment" "$(hide "${Z}model: claude-opus-5"$'\n<!--\n'"model: $MODEL"$'\n-->\nVERDICT: MERGE')"
+unseen "a U+2028 and a condition after the verdict" "$(raw 3 'VERDICT: MERGE' | sed 's/`//g; s/MERGE$/MERGE\xe2\x80\xa8(HOLD for fixes)/')"
+unseen "a second verdict after a U+2028" "$GOOD"$'\n'$'notes\u2028'"$DNM"
+unseen "a second verdict spelled with a dotless i (S2)" "$GOOD"$'\n'$'VERD\u0131CT: DO-NOT-MERGE'
+unseen "its only verdict spelled with a dotless i (S2)" "$(raw 3 $'VERD\u0131CT: MERGE')"
+unseen "its only verdict spelled with a dotted capital I (S2)" "$(raw 3 $'VERD\u0130CT: MERGE')"
+for c in "led by a zero-width space|$Z$CAN" "with one inside its first word|x${Z}${CAN#x}" "in an HTML comment|<!-- $CAN -->" \
+         "with a Cyrillic letter in its first word|"$'xr\u0435'"${CAN#xre}" "with a Cyrillic letter in its outcome|${CAN/NOT-ME/$'NOT-M\u0415'}"; do
+  rule "$GOOD"$'\n'"${c#*|}"; ok "a raw block beside a canonical line ${c%%|*} is refused (rc $rc)" 'refused "canonical"'
+  rule "$LINE"$'\n'"${c#*|}"; ok "a canonical line beside another one ${c%%|*} is refused (rc $rc)" 'refused "canonical"'
+done
+rule "$Z$LINE"; ok "a canonical line the gate cannot read (a zero-width space) is refused, not signed (rc $rc)" 'refused "canonical"'
+rule "$GOOD"$'\n<!-- a marker -->\nüber: a note · “quoted” … 模型\nпример: слово\n'"model$Z card"
+ok "a raw block with harmless non-ASCII text and an HTML comment that declares nothing still signs (rc $rc)" '[ "$rc" = 0 ] && [ -e "$T/gh/posted.md" ]'
+reset; comments 7300000005 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n<!-- a marker -->\nüber: “quoted” …'; rc=$(run_ls o/r#7 --mail lane@host)
+ok "a stamp on such a raw block still signs (rc $rc)" '[ "$rc" = 0 ] && [ -e "$T/gh/posted.md" ]'
 
 # ---- --am-i-lead
 FAKE_PANE=lanes:0.0
@@ -713,6 +787,24 @@ rm -f -- "$T/mark"; python3 -I "$T/moments.py" "$LS" early "$T/mark" > /dev/null
 ok "a TERM before the pacer's start has returned still stops it (rc $rc)" '[ "$rc" = 143 ] && [ ! -e "$T/mark" ]'
 rm -f -- "$T/mark"; python3 -I "$T/moments.py" "$LS" late "$T/mark" > /dev/null 2> "$T/err"; sleep 9
 ok "a HUP during the clean-up after the time limit does not cut it short: a group that ignores TERM gets its KILL" '[ ! -e "$T/mark" ]'
+
+# Flow 724b3feb (friction 3de554d, 2026-12-29): a stamp signed for jphein/palace-daemon#493 did not verify, because GitHub
+# redirected the post to techempower-org/palace-daemon#493 and pr-merge.sh verifies that name. The signer now signs only
+# the name GitHub gives for the repository: any other spelling of it is refused before anything is signed or posted.
+reset; rc=$(run_ls old/r#7 --sen-stamp --mail lane@hostb)
+ok "--sen-stamp on a name GitHub redirects (old/r, now o/r) is refused (rc $rc), naming o/r#7, nothing posted or mailed" \
+  '[ "$rc" = 3 ] && grep -q "use o/r#7" "$T/err" && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; comments 7300000001 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"; rc=$(run_ls old/r#7 --mail lane@hostb)
+ok "a lead stamp on a redirecting name is refused the same way (rc $rc)" \
+  '[ "$rc" = 3 ] && grep -q "use o/r#7" "$T/err" && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; rc=$(run_ls O/r#7 --sen-stamp --mail lane@hostb)
+ok "a name that differs only in case is refused too: the signed text is GitHub's exactly (rc $rc)" \
+  '[ "$rc" = 3 ] && grep -q "use o/r#7" "$T/err" && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; : > "$T/gh/repofail"; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "a repository name that cannot be read is a tool failure (rc $rc), nothing posted or mailed" \
+  '[ "$rc" = 5 ] && [ ! -e "$T/gh/posted.md" ] && [ "$(mails)" = 0 ]'
+reset; rc=$(run_ls o/r#7 --sen-stamp --mail lane@hostb)
+ok "GitHub's own name still stamps (rc $rc)" '[ "$rc" = 0 ] && [ "$(head -n 1 "$T/gh/posted.md")" = "sen-stamp: $HEAD" ]'
 
 echo "lead-stamp: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

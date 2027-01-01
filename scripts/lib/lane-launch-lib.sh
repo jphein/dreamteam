@@ -1,7 +1,8 @@
 # lane-launch-lib.sh — how a lane is started and briefed: ONE implementation, sourced by scripts/lane-launch.sh (the
 # lead starts a lane) and scripts/lane-relaunch.sh (a boot brings the registered ones back). Sourced, never run.
 #
-# The caller sets: ROOT, ENVF (the env file a lane's shell sources: a plain absolute path, checked by the caller),
+# The caller sets: ROOT, HOST (this host's name, lower case: lane_prio reads it; unset is any host but familiar),
+# ENVF (the env file a lane's shell sources: a plain absolute path, checked by the caller),
 # PROJECTS (Claude Code's projects dir), PANE_PLAIN, READY_S, PAUSE_S, STEP_S, and BRIEF before calling brief().
 #
 # What this is NOT: an authorization boundary. Every process of this user can run `claude --resume <any session id>`
@@ -40,7 +41,8 @@ ready() {   # the input box is on the screen: only a box state the parser recogn
 # The fleet default: what launch() passes as --model for a lane that names no model. Never left out (review r1 on PR 827):
 # without --model, ANTHROPIC_MODEL from the env file or from the settings sidecar's env, or the sidecar's own model, decides,
 # and `cc sonnet` on a host would start its lanes on Sonnet. --model outranks all three (measured on Claude Code 2.1.358
-# against a local stub API). The same id as EXPECTED_DEFAULT in model-default-check.sh; that one's suite pins the two.
+# against a local stub API). docs/MODEL-POLICY.md "Fleet default" names this id; CHECK model-default accepts any Opus
+# id in settings.json (lane_model_ok below), so this one need not follow JP's pick there.
 LANE_DEFAULT_MODEL="claude-opus-5-5"   # docs/MODEL-POLICY.md "Fleet default"
 # lane_model_ok <model>: may a LANE run on it? 0 for none (launch() then passes LANE_DEFAULT_MODEL) and for a
 # claude-opus-* id, with a [1m]-style suffix or without; 1 for anything else, the CLI's short names (opus, sonnet)
@@ -62,6 +64,23 @@ lane_host_ok() {
   [ "$(date -d "$d" +%F 2>/dev/null)" = "$d" ] && [[ ! "$d" > "$(date +%F)" ]] && [[ ! "$d" < "$(date -d "$(date +%F) -7 days" +%F)" ]]
 }
 LANE_HOST_RULE='ubox0 carries no lane (docs/MODEL-POLICY.md "Lane hosts") without --host-reason "YYYY-MM-DD: why" (a date of the last 7 days, and a word or more)'
+
+# lane_prio <host> <lane>: what a lane's Claude is started under on this host: "ionice -c3 nice -n 15 " on familiar (its
+# full name too), nothing anywhere else. Friction 2026-12-31 07:06: a lane there ran at I/O class none, and its reads (1 GB a
+# minute) stalled the NVMe until the lead set the class by hand. The fleet's rule for heavy work on familiar, given at the
+# start: every process the lane starts inherits both, and a user cannot take a nice value back.
+# What the class does there: familiar's disks run mq-deadline (read 2026-12-31), which has read the class since Linux 5.14
+# (block/mq-deadline.c, dd_dispatch_request): an idle request goes out only when no request of a higher class is queued, or
+# after prio_aging_expire (10 s). Nice alone would not do it: mq-deadline takes the class only, and `none` takes neither.
+# What it does NOT do: it orders a queue, it is no cap. A lane that reads alone still gets the whole disk, and what is
+# already in the device is not called back. A bound on lanes is io.cost with a weight (scripts/host/io-shield, lanes.slice).
+# Nor does it reach a server the lane asks, or a pane teammate: tmux starts that one, not the lane.
+# Without ionice or nice on PATH: nothing and one stderr note, since a lane that does not start is worse.
+lane_prio() {
+  [ "${1%%.*}" = familiar ] || return 0
+  if command -v ionice >/dev/null 2>&1 && command -v nice >/dev/null 2>&1; then printf 'ionice -c3 nice -n 15 '; return 0; fi
+  echo "lane-launch-lib: lane $2: no ionice or nice on PATH: it starts without the idle I/O class" >&2
+}
 
 # resumable <cwd> <sid>: may this session id be resumed in this directory?
 #   0 yes: its transcript is a plain file under the project dir Claude Code derives from <cwd> (every character
@@ -276,8 +295,11 @@ PY
   return 0
 }
 
+# launch <name> <cwd> [sid] [model] [session]: the lane <name> started in tmux session <session> (default: its name;
+# Flow deeae0d0, lane squire runs in session ember). The lane's NAME stays its identity (settings sidecar, AGENT_MAIL_FROM,
+# the systemd unit); the SESSION is what tmux, the session key and the scope name are given.
 launch() {
-  local s; s=$(lane_settings "$1") || return 3
+  local s ts=${5:-$1}; s=$(lane_settings "$1") || return 3
   # AGENT_MAIL_FROM=<lane>: every mail the lane sends by agent-mail carries its own name (Flow row e57241c9: with it unset
   # 2273 of sen.md's mails read from=agent, and a lane's reply could not be told from any other's). The lane name is the
   # tmux session name and already matches RX_NAME (letters, digits . _ -), so it is safe inside the single quotes.
@@ -298,12 +320,13 @@ launch() {
     echo "lane-launch-lib: raven where $1 failed (exit $wrc: $(timeout -k 2 10 "$r" where "$1" 2>&1 >/dev/null 9>&- | head -1)): AGENT_MAIL_FROM=$1 kept" >&2
   fi
   lane_diff_panel_closed 9>&- || :   # the diff panel never opens by itself in this lane (a842ef11); never the result
+  mf+=$(lane_prio "${HOST:-}" "$1")   # familiar: the idle I/O class and nice 15, right before the word claude
   local cmd="bash -lc '. $ENVF; ${mf}claude${3:+ --resume $3} --permission-mode bypassPermissions --model \"${4:-$LANE_DEFAULT_MODEL}\"${s:+ --settings \"$s\"}'"
   local -a run=()
   if [ "${LANE_RELAUNCH_SCOPE:-auto}" != off ] && command -v systemd-run >/dev/null 2>&1; then
     run=(systemd-run --user --scope --quiet --collect "--unit=lane-tmux-$1-$(date +%s)")
   fi
-  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -P -F '#{pane_id}' -s "$1" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
+  "${run[@]}" tmux ${DREAMTEAM_TMUX_SOCKET:+-L "$DREAMTEAM_TMUX_SOCKET"} new-session -d -P -F '#{pane_id}' -s "$ts" -x 200 -y 50 -c "$2" "$cmd" 2>/dev/null 9>&-
   local rc=$?
   # 9>&-: a tmux SERVER started here lives on after this run and would otherwise keep the run's lock descriptor
   # open for ever; every later run would then be refused as "another run holds the lock" (found on a real tmux)
@@ -317,9 +340,9 @@ launch() {
   # that could not be named still runs, in tmux's scope, until the next `lane-slice.sh name`.
   # the placeholder key for pane teammates (friction 5a263cd): after the session exists, never the launch's result
   # 9>&- for the whole helper (xreview r2 on dt#545, finding 2): every command it starts runs without the lock
-  if [ "$rc" = 0 ]; then lane_session_key "$1" 9>&- || :; fi   # || : so a caller with set -e is never stopped by it
+  if [ "$rc" = 0 ]; then lane_session_key "$ts" 9>&- || :; fi   # || : so a caller with set -e is never stopped by it
   if [ "$rc" = 0 ] && [ "${#run[@]}" -gt 0 ]; then
-    timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$1" > /dev/null 2>&1 9>&- \
+    timeout --kill-after=1 "${LANE_NAME_SECS:-10}" bash "$LANE_SLICE_SH" name "$ts" > /dev/null 2>&1 9>&- \
       || echo "lane-launch-lib: lane $1 is not named yet (lane-slice.sh name did not finish); it runs in tmux's own scope" >&2
   fi
   # lexicon's validate pre-commit hook in this host's lexicon clones (Flow 6ea8e0bf): never the launch's result

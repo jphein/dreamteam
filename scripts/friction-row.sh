@@ -12,8 +12,9 @@
 #   friction-row.sh --dated <row> <YYYY-MM-DD> <owner> [--reason '<why>'] give one row a due date: "; due: <date> <owner>"
 #                                                                      (with --reason: "; due: <date> <owner> (<why>)")
 #   friction-row.sh --closed <row> '<reason>'                          close one row: "; closed: <reason> <today>"
+#   friction-row.sh --reopen <row> '<reason>'                          reopen a closed row: "; reopened: <reason> <today>"
 #   friction-row.sh --count [--since YYYY-MM-DD]                       print shipped= since= marked= rows= dated= closed=
-#   friction-row.sh --count --by-lane [--out <file>]                   open rows per lane as JSON (the plan's burn-down)
+#   friction-row.sh --count --by-lane [--out <file>]                   rows per lane as JSON: open, and by bucket (the plan)
 #   friction-row.sh --migrate-lane --lanes <file>                      give every row its Lane cell (once; then stragglers)
 #
 # Why this exists (lead's order 2026-12-01, Flow row "Friction rows need a mechanism"): docs/TOOLING-FRICTION.md lives
@@ -71,6 +72,9 @@
 # --closed: the fix cell gains "; closed: <reason> <today>". The reason is trimmed and refused (22) when empty, over 200
 #   characters, or holding '|', ';' (it would end the mark and could forge another), a line break, a private address
 #   or an e-mail address. A row closed already is 4.
+# --reopen: the same reason rules; the closed mark stays and "; reopened: <reason> <today>" goes after it. A row is
+#   closed when its LAST closed/reopened mark is closed; a row never closed is 22, one reopened already is 4. --count
+#   and --by-lane follow that rule.
 #   A row added by a commit is still found by that commit once it carries marks: the added row, its last " |" cut,
 #   then "; " must start the line.
 # --count reads main and prints one line: shipped = dated rows whose LATEST "fixed: <sha> <date>" mark is on or after
@@ -114,13 +118,18 @@
 #   header has a Lane cell, a new row (and each row of a row file, written as the four old cells) gets the filer's lane:
 #   the filer (below). The lane is in the row before the public-data, personal-data and gitleaks checks run, so they
 #   see it. Without that header a row is written in the old four cells.
-# The filer (the commit message's "from <filer>" and the Lane cell, one helper): DREAMTEAM_FRICTION_WHO, else ASK_WHO,
+# The filer (the Lane cell; the commit message names no lane, above): DREAMTEAM_FRICTION_WHO, else ASK_WHO,
 #   used as it is and refused (22, before any call, in every mode that writes) unless it is a lane name
 #   (^[a-z0-9][a-z0-9-]{0,31}$); neither set: "fleet". Never the tmux session or the hostname: the ledger and the git
 #   log of this repository are public. (Until 2026-12-24 the commit name fell back to them and any name was reduced to
 #   plain characters; that is gone on purpose.) The same incident is still the same date, tool and what happened:
 #   the lane is not part of it.
-# --count --by-lane prints {"lanes": {lane: n}, "unparsed": u, "at": <ISO time>, "main": <blob sha>}, reading rows
+# --count --by-lane prints {"lanes": {lane: n}, "unparsed": u, "at": <ISO time>, "main": <blob sha>, "taken_at": <at>,
+#   "by_lane": {lane: {rows, shipped, closed, dated, unmarked}}, "fleet": {the same five, summed}} (Flow 127a0b36). Each
+#   row is in ONE bucket, by the marks --shipped, --closed and --dated write in its Fix cell, first match in that order,
+#   else unmarked; a mark quoted in What happened is not one. unmarked is not n: "fixed in PR 12" as free text has no
+#   mark, yet is not open. Both take the lane by the one rule below. The plan's /finish reader takes taken_at, by_lane
+#   and fleet; its burn-down reader takes lanes. Rows are read
 #   with the one parser: u = dated rows inside the ledger the parser refuses (in no lane; repair them); a structural
 #   problem counts nothing (3, the last --out file kept). n = that lane's OPEN rows, a row
 #   being open when its Fix cell names none of closed, shipped, fixed, merged, done (whole word, any case: the plan's
@@ -172,6 +181,7 @@ while [ "$#" -gt 0 ]; do case "$1" in
   --shipped) [ "$#" -ge 3 ] || usage; MODE=shipped; SROW=$2; SFIX=$3; shift 3 ;;
   --dated) [ "$#" -ge 4 ] || usage; MODE=dated; SROW=$2; DDATE=$3; DOWNER=$4; shift 4 ;;
   --closed) [ "$#" -ge 3 ] || usage; MODE=closed; SROW=$2; CREASON=$3; shift 3 ;;
+  --reopen) [ "$#" -ge 3 ] || usage; MODE=reopen; SROW=$2; CREASON=$3; shift 3 ;;
   --reason) [ "$#" -ge 2 ] || usage; DREASON=$2; DRSET=1; shift 2 ;;
   --count) MODE=count; shift ;;
   --by-lane) BYLANE=1; shift ;;
@@ -188,7 +198,15 @@ esac; done
 
 MARK='fixed: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}'
 DUE='; due: [0-9]{4}-[0-9]{2}-[0-9]{2} [A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(; | \|$)'      # the due mark, as --dated writes it
-CLOSED='; closed: [^;|]+ [0-9]{4}-[0-9]{2}-[0-9]{2}(; | \|$)'                    # the closed mark, as --closed writes it
+# a row's last closed or reopened mark in its FIX cell, "closed" or "reopened" (empty: neither). The Fix cell only: a
+# "; closed: …" in the What cell is the filer's text, never a mark (reader's row on #709)
+last_state() { printf '%s\n' "$1" | awk "$AWK_LIB"'{ print fix_raw($0) }' | awk -F'; ' '{ for (i = 2; i <= NF; i++)
+  if ($i ~ /^(closed|reopened): .+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) s = substr($i, 1, index($i, ":") - 1) } END { print s }'; }
+# what --reopen may do with a row, read as --by-lane reads it (is_open on the Fix cell): "closed" when what follows its
+# last reopened mark closes it (a closed mark, a shipped "fixed:", "merged", "done"), else "reopened" when it carries a
+# reopened mark, else "never" (reader's row on #709: a shipped row whose problem came back is reopened too)
+reopen_state() { printf '%s\n' "$1" | awk "$AWK_LIB"'{ f = fix_raw($0)
+  if (!is_open(f)) print "closed"; else if (f ~ /(^|; )reopened: .+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9](; |$)/) print "reopened"; else print "never" }'; }
 [ -z "$SINCE" ] || [ "$MODE" = count ] || usage
 [ "$DRSET" -eq 0 ] || [ "$MODE" = dated ] || { echo "friction-row: --reason goes only with --dated" >&2; usage; }
 [ "$BYLANE" = 0 ] || [ "$MODE" = count ] || usage
@@ -231,7 +249,7 @@ case "$MODE" in
   count)
     [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] || usage
     [ -z "$SINCE" ] || [[ "$SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die 22 "--since takes YYYY-MM-DD" ;;
-  shipped|dated|closed)
+  shipped|dated|closed|reopen)
     [ "$#" -eq 0 ] && [ -z "$ROWFILE" ] || usage
     [ "$MODE" != shipped ] || [[ "$SFIX" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@)?[0-9a-f]{7,40}$ ]] || die 22 "the fix is a commit sha (7-40 hex) or owner/repo@sha"
     [ -n "$SROW" ] || die 22 "an empty row key: give the commit that added the row, or words found in that one row"
@@ -258,16 +276,16 @@ case "$MODE" in
         [ "${#DREASON}" -le 200 ] || die 22 "the --reason is over 200 characters: say it shorter"
         MTEXT="$MTEXT ($DREASON)"
       fi
-    elif [ "$MODE" = closed ]; then
+    elif [ "$MODE" = closed ] || [ "$MODE" = reopen ]; then
       case "$CREASON" in
         *$'\n'*|*$'\r'*) die 22 "the reason holds a line break: one row is one line" ;;
         *'|'*) die 22 "the reason holds a '|' (it would split the cell)" ;;
         *';'*) die 22 "the reason holds a ';' (it would end the mark and could forge another)" ;;
       esac
       CREASON="${CREASON#"${CREASON%%[![:space:]]*}"}"; CREASON="${CREASON%"${CREASON##*[![:space:]]}"}"
-      [ -n "$CREASON" ] || die 22 "an empty reason: say why the row is closed"
+      [ -n "$CREASON" ] || die 22 "an empty reason: say why the row is closed (or reopened)"
       [ "${#CREASON}" -le 200 ] || die 22 "the reason is over 200 characters: say it shorter"
-      MTEXT="closed: $CREASON $SDATE"
+      MTEXT="closed: $CREASON $SDATE"; [ "$MODE" = closed ] || MTEXT="reopened: $CREASON $SDATE"
     fi ;;
 esac
 
@@ -282,7 +300,7 @@ http_status() {  # the HTTP status gh reported, and nothing else of its text
   printf '%s' "${s:-no HTTP status}"
 }
 WHO_RE='^[a-z0-9][a-z0-9-]{0,31}$'
-filer() {  # the filer, for the commit message AND the Lane cell (one rule, so they cannot drift apart):
+filer() {  # the filer, for the Lane cell:
   # DREAMTEAM_FRICTION_WHO, else ASK_WHO, as it is; neither set: fleet. 1 when the name set is not a lane name. Never
   # the tmux session or the hostname: this repository, its ledger and its git log are public
   local w="${DREAMTEAM_FRICTION_WHO:-${ASK_WHO:-}}"
@@ -313,7 +331,26 @@ function due_owner(fix,   rest, o, i, w) { o = ""; rest = fix                 # 
     if (rest ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(;|$)/) {
       w = substr(rest, 12); sub(/[ ;].*/, "", w); if (lname(w) != "") o = lname(w) } }
   return o }
-function is_open(fix) { return tolower(fix) !~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/ }
+# the ONE bucket of a row, by the marks this script writes in its Fix cell (MARK, CLOSED and DUE below, without the {n}
+# intervals), first match: shipped, closed, dated, else unmarked. Free text ("fixed in PR 12") is no mark
+function has_fixed(fix,   rest, i, w) { rest = fix
+  while ((i = index(rest, "fixed: ")) > 0) { rest = substr(rest, i + 7); w = rest
+    sub(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@/, "", w)
+    if (w ~ /^[0-9a-f]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) { i = index(w, " ") - 1; if (i >= 7 && i <= 40) return 1 } }
+  return 0 }
+function bucket(fix) { fix = live(fix)
+  if (has_fixed(fix)) return "shipped"
+  if (fix ~ /; closed: [^;|]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9](; |$)/) return "closed"
+  if (fix ~ /; due: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [A-Za-z][A-Za-z0-9._-]*( \([^;|()]+\))?(; |$)/) return "dated"
+  return "unmarked" }
+# a "reopened:" mark sets aside all before it (and its own reason): only what follows can close, date or ship the row
+# again; is_open and bucket both read the row through this, so a reopened row is never open and shipped at once
+function live(fix,   p, n, i, from, rest) { n = split(fix, p, "; "); from = 1
+  for (i = 2; i <= n; i++) if (p[i] ~ /^reopened: .+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) from = i + 1
+  if (from == 1) return fix
+  rest = "open"; for (i = from; i <= n; i++) rest = rest "; " p[i]
+  return rest }
+function is_open(fix) { return tolower(live(fix)) !~ /(^|[^a-z0-9_])(closed|shipped|fixed|merged|done)([^a-z0-9_]|$)/ }
 function ledger_hdr(t) { return t ~ /^\| *Date *\| *Tool *\| *What happened *\|( *Lane *\|)? *Fix *\|$/ }
 function ledger_sep(t) { return t ~ /^\|( *:?-+:? *\|)+$/ }
 # lenient shapes, used ONLY to refuse (xreview r4 on PR 544): leading blanks gone, tabs as blanks, any case; the
@@ -539,8 +576,8 @@ scrub_check() {  # $1 a file of what is written, $2 what it is (for the refusal)
   esac
 }
 
-if [ "$MODE" = dated ] || [ "$MODE" = closed ]; then printf '%s\n' "$MTEXT" > "$W/mark"; public_check "$W/mark"
-  [ "$MODE" != closed ] || scrub_check "$W/mark"   # a --dated mark holds its owner, a lane name by design: not scanned
+if [ "$MODE" = dated ] || [ "$MODE" = closed ] || [ "$MODE" = reopen ]; then printf '%s\n' "$MTEXT" > "$W/mark"; public_check "$W/mark"
+  [ "$MODE" = dated ] || scrub_check "$W/mark"   # a --dated mark holds its owner, a lane name by design: not scanned; a closed or reopened reason is scanned
   # its --reason is free text, though: scanned alone (the owner left out), as a --closed reason is (#701)
   if [ "$MODE" = dated ] && [ -n "$DREASON" ]; then printf '%s\n' "$DREASON" > "$W/reason"; scrub_check "$W/reason" "the --reason"; fi
 elif [ "$MODE" != row ]; then :
@@ -608,7 +645,6 @@ if grep -qE "$CMDFIELD" "$W/rows"; then
   fi
 fi
 
-WHO=$FILER
 # the commit message names no lane (Flow 96f3a497, Sen 12-27 08:1x): the git log of this public repository is public
 # too; the Lane cell keeps the filer. The message goes through scrub-check as well (below).
 if [ "$N" -eq 1 ]; then MSG="docs(friction): one row ($LABEL)"; else MSG="docs(friction): $N rows ($LABEL)"; fi
@@ -617,6 +653,7 @@ fi
 [ "$MODE" = shipped ] && { MSG="docs(friction): shipped $SFIX for one row"; DONE="the shipped mark"; }
 [ "$MODE" = dated ] && { MSG="docs(friction): due $DDATE for one row"; DONE="the due mark"; }
 [ "$MODE" = closed ] && { MSG="docs(friction): closed one row"; DONE="the closed mark"; }
+[ "$MODE" = reopen ] && { MSG="docs(friction): reopened one row"; DONE="the reopened mark"; }
 [ "$MODE" = migrate ] && { MSG="docs(friction): Lane column, a lane cell before Fix on each row"; DONE="the Lane column"; }
 MSG=$(printf '%s' "${MSG:-}" | tr -d '\r\n')
 # scanned whole before the cut (a long --shipped fix held a name past column 200), and strictly
@@ -664,13 +701,14 @@ if [ "$MODE" = count ] && [ "$BYLANE" = 1 ]; then
     { t = rtrim($0); k = lp(t)
       if (k == "bad" && dated(t)) { un++; next }
       if (k != "row") next
-      n = ucells(t); fix = ucell(t, n); if (!is_open(fix)) next
+      n = ucells(t); fix = ucell(t, n)
       L = due_owner(fix)
       if (L == "" && n == 5) L = lname(ucell(t, 4))
       if (L == "") L = "fleet"
-      cnt[L]++ }
+      all[L]++; bk[L, bucket(fix)]++; if (is_open(fix)) cnt[L]++ }
     END { lp_end(); if (LP_NS) { print LP_S1 > "/dev/stderr"; exit 3 }
-          for (k in cnt) print k "\t" cnt[k]; print (un + 0) > UNF }' UNF="$W/unparsed" "$W/cur" 2> "$W/blerr" | sort > "$W/lanes"
+          for (k in all) print k "\t" (cnt[k] + 0) "\t" all[k] "\t" (bk[k, "shipped"] + 0) "\t" (bk[k, "closed"] + 0) "\t" (bk[k, "dated"] + 0) "\t" (bk[k, "unmarked"] + 0)
+          print (un + 0) > UNF }' UNF="$W/unparsed" "$W/cur" 2> "$W/blerr" | sort > "$W/lanes"
   ps=("${PIPESTATUS[@]}")   # every stage, read at once: a failed sort must not leave a partial count (xreview r4)
   [ "${ps[0]}" -ne 3 ] || die 3 "$FPATH on $BRANCH does not parse as one ledger ($(head -c 300 "$W/blerr")): nothing counted"
   [ "${ps[0]}" -eq 0 ] && [ "${ps[1]}" -eq 0 ] || die 3 "counting by lane failed (awk ${ps[0]}, sort ${ps[1]}): nothing counted, the last file left as it was"
@@ -679,7 +717,11 @@ if [ "$MODE" = count ] && [ "$BYLANE" = 1 ]; then
   at=$(date -Iseconds) && [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$ ]] \
     && [ "$(date -d "$at" -Iseconds 2>/dev/null)" = "$at" ] || die 3 "no valid time to stamp the count with: nothing counted, the last file left as it was"
   jq -Rn --arg at "$at" --arg main "$sha" --argjson un "$(cat "$W/unparsed")" \
-    '{lanes: ([inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}), unparsed: $un, at: $at, main: $main}' < "$W/lanes" > "$W/json" \
+    '["rows", "shipped", "closed", "dated", "unmarked"] as $b
+     | [inputs | split("\t") | {lane: .[0], open: (.[1] | tonumber), n: (.[2:] | map(tonumber))}] as $l
+     | {lanes: ([$l[] | select(.open > 0) | {(.lane): .open}] | add // {}), unparsed: $un, at: $at, main: $main, taken_at: $at,
+        by_lane: ([$l[] | . as $x | {(.lane): ([range(5) | {($b[.]): $x.n[.]}] | add)}] | add // {}),
+        fleet: ([range(5) | . as $i | {($b[$i]): ([$l[].n[$i]] | add // 0)}] | add)}' < "$W/lanes" > "$W/json" \
     || die 3 "the by-lane JSON failed"
   if [ -z "$OUT" ]; then cat "$W/json"; exit 0; fi
   [ ! -d "$OUT" ] || die 22 "--out $OUT is a directory (or a link to one): name the file itself"
@@ -746,7 +788,7 @@ if [ "$MODE" = count ]; then
   while IFS= read -r r; do
     rows=$((rows + 1))
     printf '%s\n' "$r" | grep -qE "$DUE" && dated=$((dated + 1))
-    printf '%s\n' "$r" | grep -qE "$CLOSED" && closed=$((closed + 1))
+    [ "$(last_state "$r")" != closed ] || closed=$((closed + 1))
     latest=$(printf '%s\n' "$r" | grep -oE "$MARK" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}$' | sort | tail -n 1)
     [ -n "$latest" ] || continue
     marked=$((marked + 1))
@@ -808,7 +850,7 @@ while :; do
     printf '%s\n' "$old" | grep -oE "$MARK" | grep -qE "^fixed: ${SFIX//./\\.} " && die 4 "already marked: $SFIX on that row"
     new="$pre $fixc; fixed: $SFIX $SDATE |" ;;
     dated)
-      printf '%s\n' "$old" | grep -qE "$CLOSED" && die 22 "that row is closed: a closed row is not dated"
+      [ "$(last_state "$old")" != closed ] || die 22 "that row is closed: a closed row is not dated (--reopen it first)"
       case "$old" in *"; $MTEXT; "*|*"; $MTEXT |"*) die 4 "already $MTEXT on that row" ;; esac
       # the fix cell's parts ("; "-separated): the first due mark becomes the new one where it stands, any further one
       # goes, every other part stays as it is; no due mark yet: the new one goes last
@@ -820,7 +862,14 @@ while :; do
         o = a[1]; for (i = 2; i <= n; i++) o = o "; " a[i]; print o }') || die 3 "scratch copy failed"
       new="$pre $fix |" ;;
     closed)
-      printf '%s\n' "$old" | grep -qE "$CLOSED" && die 4 "already closed: that row carries a closed mark"
+      [ "$(last_state "$old")" != closed ] || die 4 "already closed: that row carries a closed mark"
+      new="$pre $fixc; $MTEXT |" ;;
+    reopen)
+      case "$(reopen_state "$old")" in
+        closed) ;;
+        reopened) die 4 "already reopened: that row carries a reopened mark" ;;
+        *) die 22 "that row was never closed: nothing to reopen" ;;
+      esac
       new="$pre $fixc; $MTEXT |" ;;
     esac
     # the marked row, checked as a ledger row of this table before it is written

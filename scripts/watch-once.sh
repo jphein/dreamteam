@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # watch-once.sh <sen|serialhub> — run the lead's watch until its FIRST event line,
-# print that line and exit at once (kills the watcher), so a background Bash job
-# completes on the event itself. Replaces the 5-min-expiring Monitor re-arm loop
+# print that line and end the watch at once, so a background Bash job
+# completes on the event itself. What a source has marked as said is printed too (FAILS THAT ARRIVE TOGETHER, below).
+# Replaces the 5-min-expiring Monitor re-arm loop
 # (friction row 49ea53f, 12-14). The plain `| head -1` form only completed on the
 # SECOND event (the watcher kept running until its next write hit SIGPIPE).
 # Tracked since fix/watch-orphans (Sen 12-17); scratch/lead/watch-once.sh is a one-line exec shim to this file.
@@ -366,8 +367,21 @@ agents_summary() {
   echo "watch-once: $agents_total agents-pane reading(s) ($agents_new new) went to $AGENTS_LOG; none ended the watch" >&2
 }
 BW_NUDGE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[-+][0-9]{4} from=plan-chat@[A-Za-z0-9._-]+: \[raven [0-9A-Z]{26} task\] flow [0-9a-f]{8}: no raven mailbox for backlog-worker, so this (order|due) nudge stays with you: '
-while IFS= read -r line <&3; do
+# FAILS THAT ARRIVE TOGETHER (Flow bb4023d7): this loop stopped at its first line and closed the pipe, while the check-fail
+# followers had recorded the fails behind it as announced: of 6 that came together 1 to 3 were printed, and the rest only
+# when their detail changed. Now the first event, whatever it is, ends the watch (TERM), and what had been sent by then is
+# read to the end of the pipe, through the same rules, for DRAIN_SECS at most (a writer that ignores TERM cannot hold it).
+# Printed from it: the sources that mark a line as said once its write succeeded, since here every write does (check-fail,
+# sent, squire, plan-chat). Any other line is dropped, as before: agent-mail replays its last 10 minutes, the sweep and the
+# dispatch line come again, and a line with no prefix is a shell's "Terminated". A new source that marks belongs in the list.
+DRAIN_SECS=5; drain_end=0
+next_line() {
+  [ "$said" = 1 ] || { IFS= read -r line <&3; return; }
+  local left=$((drain_end - SECONDS)); [ "$left" -gt 0 ] && IFS= read -r -t "$left" line <&3
+}
+while next_line; do
   [ -z "$line" ] && continue
+  [ "$said" = 0 ] || case "$line" in "[check-fail] "*|"[sent] "*|"[squire] "*|"[plan-chat] "*) ;; *) continue ;; esac
   muted_line "$line" && continue
   host_muted_line "$line" && continue
   helper_note "$line" && continue
@@ -406,8 +420,7 @@ while IFS= read -r line <&3; do
     *) seen_recently "$line" && continue ;;
   esac
   printf '%s\n' "$line"
-  said=1
-  break
+  [ "$said" = 1 ] || { said=1; drain_end=$((SECONDS + DRAIN_SECS)); kill -TERM "$wpid" 2>/dev/null; }
 done
 exec 3<&-
 # End the watch: TERM to the wrapper, which ends the watch's whole tree and then exits (bounded wait). The old tree

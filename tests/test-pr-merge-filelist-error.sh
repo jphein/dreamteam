@@ -6,6 +6,7 @@ set -uo pipefail
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prmfe.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+export DREAMTEAM_LEDGER_ROOT="$t/no-ledger-root"   # the merge ledger never reaches a real ~/Projects tree (dt#861 r1 N2)
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 HEAD=abc1234def5678abc1234def5678abc1234def56
 mkdir -p "$t/bin"
@@ -31,7 +32,9 @@ sen_stamp_key "$t/sk" || { echo "FAIL: no throwaway stamp key"; exit 1; }
 SS=$(sen_stamp o/r 7 "$HEAD")
 export T="$t" HEAD SS DREAMTEAM_PR_GATE="$t/gate" PATH="$t/bin:$PATH"
 unset DREAMTEAM_GH
-run(){ : > "$t/calls"; out=$(bash "$M" o/r 7 2>&1); rc=$?; }
+LIM=${PR_MERGE_TEST_LIMIT:-60}   # a call that never returns is ended, and the suite with it (tests/test-pr-merge-bounded.sh)
+spun(){ case $rc in 124|137) echo "FAIL: pr-merge.sh was still running after ${LIM}s: ended, the suite stops here"; exit 1 ;; esac; }
+run(){ : > "$t/calls"; out=$(timeout -k 5 "$LIM" bash "$M" o/r 7 2>&1); rc=$?; spun; }
 merged(){ grep -q -- "-X PUT" "$t/calls"; }
 
 ERR1='gh: API rate limit exceeded for user ID 1. (HTTP 403)'
