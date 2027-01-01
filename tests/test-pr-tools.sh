@@ -33,6 +33,7 @@ pass() { echo "PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+export DREAMTEAM_LEDGER_ROOT="$TMP/no-ledger-root"   # the merge ledger never reaches a real ~/Projects tree (dt#861 r1 N2)
 FIX="$TMP/fix"; mkdir -p "$FIX"
 
 # ── the gh stub ──────────────────────────────────────────────────────────────

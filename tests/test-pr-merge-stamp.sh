@@ -8,6 +8,7 @@ unset REPO   # a REPO from the caller's environment would reach run()'s ${REPO-o
 M="$(cd "$(dirname "$0")/.." && pwd)/scripts/pr-merge.sh"
 [ -n "${MERGE_SCRIPT-}" ] && M=$MERGE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/prm.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+export DREAMTEAM_LEDGER_ROOT="$t/no-ledger-root"   # the merge ledger never reaches a real ~/Projects tree (dt#861 r1 N2)
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 HEAD=abc1234def5678abc1234def5678abc1234def56
 cat > "$t/gh" <<'FAKE'
@@ -71,8 +72,10 @@ SS="sen-stamp: $HEAD"$'\n'"sen-stamp-sig: v1 $TOK"
 SSF="sen-stamp: $HEAD\\nsen-stamp-sig: v1 $TOK"
 # each run gets an empty TMPDIR, and whatever exit the script took must leave it empty (cb11: #810's refresh exits left
 # pr-merge.XXXXXX files that run.sh refused the suite for; teamclaude, 2026-12-29)
+LIM=${PR_MERGE_TEST_LIMIT:-60}   # a call that never returns is ended, and the suite with it (tests/test-pr-merge-bounded.sh)
+spun(){ case $rc in 124|137) echo "FAIL: pr-merge.sh was still running after ${LIM}s: ended, the suite stops here"; exit 1 ;; esac; }
 run(){ : > "$t/calls"; rm -f "$t/creads" "$t/head-moved" "$t/refreshed"; rm -rf "$t/tmpx"; mkdir "$t/tmpx"
-  out=$(TMPDIR="$t/tmpx" bash "$M" "$@" "${REPO-o/r}" 7 2>&1); rc=$?
+  out=$(TMPDIR="$t/tmpx" timeout -k 5 "$LIM" bash "$M" "$@" "${REPO-o/r}" 7 2>&1); rc=$?; spun
   local left; left=$(ls -A "$t/tmpx"); [ -z "$left" ] || bad "exit $rc left a temp file ($left): ${out:0:100}"; }
 patched(){ grep -q -- "-X PATCH repos/o/r/pulls/7 -f base=main" "$t/calls"; }
 nopages(){ rm -f "$t"/cpage.*.json "$t"/later/cpage.*.json; }

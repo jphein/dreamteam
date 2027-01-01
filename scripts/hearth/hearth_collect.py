@@ -5,7 +5,8 @@ Runs ON the host it reads (locally on familiar, over one ssh on serialhub/gpu0/g
 leaves it. Read-only: tmux capture-pane, the agent-mail mailboxes, systemctl --user list-units/show, heavy-run's
 holder files. It types nothing and writes nothing.
 
-  lanes  one per tmux session that runs Claude Code (its first pane whose command is `claude` or a version number):
+  lanes  one per tmux session that runs Claude Code (its first pane whose command is `claude` or a version number; for a
+         --map session also a shell with claude below it, as Squire's launcher leaves it):
          name (the raven id: --map SESSION=ID:MAILBOX from the registry, else ALIASES, else the session), pane, model, ctx_pct, state, the last 8
          plain lines (scripts/lib/pane_plain.py), raven_last (the mailbox's newest line: its sender and time only), redactions
   gate   every heavy-run unit on this host: lane, unit, since, class, holding
@@ -21,7 +22,9 @@ Redaction (contract "Redaction"): every pane line goes through gitleaks 8.30.1's
 be read, or a finding's secret is not on its stated lines, no line is judged: every line is dropped and `redaction_error`
 says why.
 
-Usage: hearth_collect.py [--host NAME] [--no-lanes] [--map SESSION=ID:MAILBOX ...]
+Usage: hearth_collect.py [--host NAME] [--no-lanes] [--registered-only] [--map SESSION=ID:MAILBOX ...]
+--registered-only (JP's desktop, katana; Flow d57dbe69): only sessions named by a --map, and no pane line leaves the
+host: who, state, model and time only. The feed is served without a login.
 Which gitleaks (Flow 4e34f033): gitleaks_cmd(), shared with tests/test-hearth-feed.sh. mise on PATH, else ~/.local/bin/mise
 (each as `mise exec gitleaks@8.30.1 -- gitleaks`), else a gitleaks on PATH whose `version` prints 8.30.1; else no pass
 runs and `redaction_error` names why (a source build that prints no version is not taken for 8.30.1).
@@ -104,20 +107,52 @@ def iso(ts: str):
     return ts[:-2] + ":" + ts[-2:] if re.search(r"[+-]\d{4}$", ts) else ts
 
 
-def lane_panes():
+SHELLS = {"bash", "sh"}
+
+
+def claude_below(pid, depth=3) -> bool:
+    """A child of process pid (at most `depth` levels down) is Claude Code. A process that cannot be read is no claude."""
+    proc = os.environ.get("HEARTH_PROC", "/proc")
+    level = [pid]
+    for _ in range(depth):
+        below = []
+        for p in level:
+            try:
+                with open(os.path.join(proc, p, "task", p, "children"), encoding="ascii") as f:
+                    below += f.read().split()
+            except (OSError, ValueError):
+                continue
+        for p in below:
+            try:
+                with open(os.path.join(proc, p, "comm"), encoding="utf-8", errors="replace") as f:
+                    comm = f.read().strip()
+            except OSError:
+                continue
+            if comm == "claude" or VERSION.match(comm):
+                return True
+        level = below[:32]
+    return False
+
+
+def lane_panes(mapped=(), registered_only=False):
     rc, out, _ = run(tool("HEARTH_TMUX", "tmux") + ["list-panes", "-a", "-F",
-                                                     "#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_id}\t#{pane_current_command}"])
+                                                     "#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_id}\t#{pane_current_command}\t#{pane_pid}"])
     if rc != 0:
         return {}
     best = {}
     for row in out.splitlines():
         parts = row.split("\t")
-        if len(parts) != 5:
+        if len(parts) not in (5, 6):
             continue
-        sess, win, idx, pid, cmd = parts
-        if cmd != "claude" and not VERSION.match(cmd):
+        sess, win, idx, pid, cmd = parts[:5]
+        if registered_only and sess not in mapped:
             continue
-        key = (int(win), int(idx)) if win.isdigit() and idx.isdigit() else (1 << 30, 0)
+        shell = cmd != "claude" and not VERSION.match(cmd)
+        if shell:
+            ppid = parts[5] if len(parts) == 6 else ""
+            if not (sess in mapped and cmd in SHELLS and ppid.isdigit() and claude_below(ppid)):
+                continue
+        key = (shell,) + ((int(win), int(idx)) if win.isdigit() and idx.isdigit() else (1 << 30, 0))    # claude's own pane first
         if sess not in best or key < best[sess][0]:
             best[sess] = (key, pid)
     return {s: v[1] for s, v in best.items()}
@@ -342,12 +377,12 @@ def flights():
         return [], f"flights: {type(e).__name__}"
 
 
-def collect(host: str, want_lanes: bool, names=None) -> dict:
+def collect(host: str, want_lanes: bool, names=None, registered_only=False) -> dict:
     names = names or {}
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     lanes, texts, where = [], [], []
     if want_lanes:
-        for sess, pane in sorted(lane_panes().items()):
+        for sess, pane in sorted(lane_panes(names, registered_only).items()):
             name, mailbox = names.get(sess, (ALIASES.get(sess, sess), ALIASES.get(sess, sess)))
             lane = {"name": name, "host": host, "pane": pane, "model": None, "ctx_pct": None, "state": "unknown",
                     "lines": [], "redactions": 0, "raven_last": None, "error": None}
@@ -361,7 +396,7 @@ def collect(host: str, want_lanes: bool, names=None) -> dict:
                     plain = pane_plain.split_line_plain(cap).splitlines()
                 lane["state"] = classify(cap, plain)
                 lane["model"], lane["ctx_pct"] = status_bits(plain)
-                for ln in [ln.rstrip()[:MAX_LINE] for ln in plain if ln.strip()][-MAX_LINES:]:
+                for ln in [] if registered_only else [ln.rstrip()[:MAX_LINE] for ln in plain if ln.strip()][-MAX_LINES:]:
                     where.append((len(lanes), "line"))
                     texts.append(ln)
             mail = last_mail(mailbox)
@@ -388,7 +423,7 @@ def collect(host: str, want_lanes: bool, names=None) -> dict:
 
 
 def main(argv) -> int:
-    host, want, names = socket.gethostname().split(".")[0], True, {}
+    host, want, names, registered = socket.gethostname().split(".")[0], True, {}, False
     args = argv[1:]
     while args:
         a = args.pop(0)
@@ -396,13 +431,15 @@ def main(argv) -> int:
             host = args.pop(0)
         elif a == "--no-lanes":
             want = False
+        elif a == "--registered-only":
+            registered = True
         elif a == "--map" and args and re.match(r"^[A-Za-z0-9_.-]+=[a-z][a-z0-9-]*:[A-Za-z0-9_.-]+$", args[0]):
             sess, rest = args.pop(0).split("=", 1)
             names[sess] = tuple(rest.split(":", 1))
         else:
             print(__doc__.strip(), file=sys.stderr)
             return 22
-    print(json.dumps(collect(host, want, names), sort_keys=True, ensure_ascii=False))
+    print(json.dumps(collect(host, want, names, registered), sort_keys=True, ensure_ascii=False))
     return 0
 
 

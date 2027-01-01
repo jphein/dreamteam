@@ -132,6 +132,32 @@ J 1; waitfor "[ -e '$T/st.1' ]"; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2
 [ ! -e "$T/st.5" ] && ok "...and that ticket is still waiting for memory (a real waiter, not a finished one)" || bad "the memory waiter ran"
 reset
 
+# 11b. (2026-12-30) a job held by its LANE CAP was listed as "waiting for memory ... floor=6144MB" in every line, --probe and --queue, so a
+#      host with plenty of memory looked short of it. It is named by what holds it; a real memory waiter beside it still reads as memory.
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]"
+J 3; neg 3 || bad "11b: the third was not held by the lane cap"
+export HEAVY_RUN_SLOTS=2                 # both slots taken: another lane's job waits in line and says who else waits
+WHO=other J 4; waitfor "grep -q 'waiting up to' '$T/err.4' 2>/dev/null"
+grep -q '1 waiting for its lane cap: who=lane1 since=' "$T/err.4" && ! grep -q 'waiting for memory' "$T/err.4" \
+  && ok "a lane-cap waiter is named as one in another job's waiting line, never as waiting for memory" || bad "11b waiting line: $(tr '\n' '|' < "$T/err.4" | cut -c1-400)"
+qj=$(bash "$S" --queue --json 2>/dev/null)
+[ "$(python3 -c 'import json,sys; print([(q["who"], q["memory"], q["lane_cap"]) for q in json.loads(sys.argv[1])["queue"]])' "$qj" 2>&1)" = "[('lane1', False, True), ('other', False, False)]" ] \
+  && ok "--queue --json: memory false and lane_cap true for it, both false for a job in line" || bad "11b json: $qj"
+reset
+export HEAVY_RUN_SLOTS=2
+HEAVY_RUN_MEM_FLOOR_MB=9999999 bg bash "$S" --wait 60 --who other --small -- bash -c "$(job 5)" 2> "$T/err.5"
+waitfor "grep -q 'waiting for memory' '$T/err.5' 2>/dev/null"
+qj=$(bash "$S" --small --queue --json 2>/dev/null)
+[ "$(python3 -c 'import json,sys; print([(q["who"], q["memory"], q["lane_cap"]) for q in json.loads(sys.argv[1])["queue"]])' "$qj" 2>&1)" = "[('other', True, False)]" ] \
+  && bash "$S" --small --probe 2>&1 | grep -q '1 waiting for memory: who=other floor=9999999MB' \
+  && ok "control: a job under its memory floor still reads as waiting for memory" || bad "11b memory control: $qj"
+echo "mem who=other floor=0MB since=20:00 on=next" > "$(ls "$T/small.lock.queue"/*)"   # the same live ticket, as one that let the lead's next mark go first
+qj=$(bash "$S" --small --queue --json 2>/dev/null)
+[ "$(python3 -c 'import json,sys; print([(q["who"], q["memory"], q["lane_cap"]) for q in json.loads(sys.argv[1])["queue"]])' "$qj" 2>&1)" = "[('other', False, False)]" ] \
+  && ok "--queue --json: a ticket set aside for the lead's next mark reads as neither memory nor lane cap" || bad "11b next: $qj"
+reset
+export HEAVY_RUN_SLOTS=4
+
 # 14. a stale ticket (its pid gone) of another lane is no waiter: lane1 runs two beside it
 mkdir -p "$T/lock.queue"; sp=$(sh -c 'echo $$')   # the pid of a process that has exited (never a kill of a fresh child: it would run this EXIT trap)
 printf 'who=other class=heavy since=2026-12-26T00:00:00-0800\n' > "$T/lock.queue/99999999999999999999.$sp.1"
@@ -212,6 +238,19 @@ reset
 race 1 heavy small long heavy small long
 [ "$ran" = 6 ] && ok "18. six submits of one lane in three classes at cap 1 all ran" || bad "18. not every submit ran: $ran of 6 ($(cat "$T"/err.r* | tr '\n' '|' | cut -c1-300))"
 [ "$peak" = 1 ] && ok "...one at a time across the classes: the lane lock is one per lane, not per class" || bad "18. the lane cap did not hold across classes: $peak ran at once (cap 1; starts saw: $(tr '\n' ' ' < "$T/conc"))"
+reset
+
+# 19. the lane lock itself, without a race: the races above let a claim that skips the lock through when its waiters happen not to meet.
+#     Here the test holds lane1's lock. A submit of lane1 with free slots must be seen WAITING on that lock (/proc/locks lists a blocked
+#     flock with "->"), must not have started, and runs when the lock is let go. Another lane is not held by it.
+LK="$T/heavy-lane.lane1.lock"; : >> "$LK"; ino=$(stat -c %i "$LK")
+exec 7>>"$LK"; flock -n 7 || bad "19. the test could not take the lane lock"
+J 1 7>&-
+waitfor "grep -qE -- '-> FLOCK .*:$ino ' /proc/locks" && [ ! -e "$T/st.1" ] && ok "19. a submit waits on its lane's lock while another holds it, not started" \
+  || bad "19. the claim did not wait for the lane lock: started=$([ -e "$T/st.1" ] && echo yes || echo no) $(tr '\n' '|' < "$T/err.1" | cut -c1-200)"
+WHO=other J 2 7>&-; waitfor "[ -e '$T/st.2' ]" && ok "19. another lane is not held by lane1's lock" || bad "19. lane1's lock held another lane"
+exec 7>&-
+waitfor "[ -e '$T/st.1' ]" && ok "19. and it starts when the lock is let go" || bad "19. it never started after the lock was let go: $(tr '\n' '|' < "$T/err.1" | cut -c1-200)"
 reset
 
 echo "heavy-run lane cap: $pass passed, $fail failed"

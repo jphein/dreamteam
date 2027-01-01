@@ -154,12 +154,12 @@ STUB_LINES="$T/lines" SEN_WATCH_STATE="$S11b" SEN_WATCH_MUTED_FILE="$ROOT/script
 
 # 12. no filter rule names a fleetwatch-run host any more: the jphein rule's cause is fixed (realmwatch Flow 868ff6ed,
 #     done 12-15: a 90 s timeout and one retry), and its pattern no longer matched realmwatch's line since #843. A jphein
-#     not-read is a new red, so with no mute list it is printed, first of the two
+#     not-read is a new red, so with no mute list it is printed, and the other fail that came with it too (Flow bb4023d7)
 S12="$T/s12"; mkdir -p "$S12"
 JP='[check-fail] CHECK fleetwatch-run fail · 1 of 22 steps failed (hostchecks): hosts not read: jphein at 12-18 07:23 · realmwatch'
 OTHER='[check-fail] CHECK fleetwatch-run fail · unit Result=exit-code (1); 1 of 22 steps failed (aptsources) · realmwatch'
 run "$S12" "$JP" "$OTHER"
-[ "$(out)" = "$JP" ] && ok "12: a jphein fleetwatch-run line is no longer skipped by a filter rule" || bad "12: a jphein fleetwatch-run line is no longer skipped by a filter rule" "$(out)"
+[ "$(out)" = "$JP"$'\n'"$OTHER" ] && ok "12: a jphein fleetwatch-run line is no longer skipped by a filter rule" || bad "12: a jphein fleetwatch-run line is no longer skipped by a filter rule" "$(out)"
 
 # 13. a plan-chat due nudge for a backlog-worker row is skipped (Flow 2089b2bb: ~40 a night, each the same "stays with
 #     you" note; the worker's queue is its own instrument). Controls: the same nudge for a lane that has no mailbox is

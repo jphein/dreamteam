@@ -10,6 +10,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 C="$ROOT/scripts/cascade.sh"
 [ -n "${CASCADE_SCRIPT-}" ] && C=$CASCADE_SCRIPT
 t=$(mktemp -d "${TMPDIR:-/tmp}/cascadelg.XXXXXX"); trap 'rm -rf "${t:?}"' EXIT
+export DREAMTEAM_LEDGER_ROOT="$t/no-ledger-root"   # the merge ledger never reaches a real ~/Projects tree (dt#861 r1 N2)
 fails=0; ok(){ echo "ok:   $1"; }; bad(){ echo "FAIL: $1"; fails=$((fails+1)); }
 HEAD=abc1234def5678abc1234def5678abc1234def56
 MERGE40=9999999999999999999999999999999999999999

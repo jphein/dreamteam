@@ -1,0 +1,11 @@
+[Unit]
+Description=CHECK lead-output every 10 min (dreamteam scripts/lead-liveness-check.sh)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
