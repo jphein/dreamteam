@@ -1,0 +1,8 @@
+[Unit]
+Description=dreamteam: CHECK hook-load hourly
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+[Install]
+WantedBy=timers.target
