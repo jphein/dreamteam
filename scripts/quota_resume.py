@@ -798,10 +798,18 @@ def seat_wall(pid, cmd, name, raw, v):
     if left:
         # Enter alone (Oracle r1 on PR 736, medium): the first look held our typed text, so a box that changed says
         # nothing. Still walled is the notice up, nobody working, and the box empty, faint, or still holding our text.
+        # Other typed text or a queued hint under the notice (Oracle r2 on PR 736, low; Flow 1b956011) is neither:
+        # the line says changed, never resumed. The report only: no further key either way.
         still = after is not None and not after["working"] and after["seat"]
+        other = False
         if still:
             a = pane_state(after_raw)
+            other = a[3] == "queued" or (a[3] == "typed" and a[1] != left)
             still = a[3] in ("empty", "ghost") or (a[3] == "typed" and a[1] == left)
+        if other:
+            walled.append((name, why + did + ", changed: the notice is still up and the box holds other text"))
+            log(f"changed {pid} ({cmd}): seat wall, {did}, the notice is still up and the box holds other text")
+            return
         gone = not still
     else:
         gone = after is None or after["working"] or not after["seat"] or pane_state(after_raw)[3] != st or pane_state(after_raw)[1:3] != pane_state(raw)[1:3]
