@@ -54,7 +54,7 @@
 # Test seams, ignored when unset: HEAVY_RUN_PROC (default /proc: where qread reads a waiter's stat and cgroup for the
 # frozen rule) and HEAVY_RUN_CGROOT (default /sys/fs/cgroup: where it reads cgroup.freeze).
 #
-#   heavy-run.sh --host auto|HOST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
+#   heavy-run.sh --host auto|HOST | --hosts LIST [--dir DIR] [--wait SECS] [--who NAME] -- CMD [ARG...]
 #   heavy-run.sh --detach LOG [any of the above] -- CMD [ARG...]
 #
 # DETACHED, or capped (friction ffbb05b, 2026-12-19): under memory pressure Claude Code reaps a session's
@@ -80,9 +80,15 @@
 # Only the direct parent is looked at: a timeout further up (around a shell or an ssh) is not seen.
 #
 # --host runs the job on a lane host instead of here (Sen 2026-12-15 05:10, Flow 2c575e47: serialhub, gpu0, gpu1).
-# `auto` looks at the hosts in HEAVY_RUN_HOSTS (default "serialhub gpu0 gpu1"), in that order, and takes the FIRST
+# `auto` looks at the hosts in HEAVY_RUN_HOSTS (default "serialhub gpu0 gpu1"); `--hosts LIST` is auto over LIST instead
+# (a HOST LIST, below). LOAD PICK (12-26 12:1x: gate capacity is the fleet's bottleneck): first it reads load1 and the
+# core count on each (over `timeout -k 5 15 ssh -o BatchMode=yes HOST`, this host without ssh), skips a host whose load1
+# is over 2x its cores or that does not answer (it counts as full and is named), and orders the rest least loaded per
+# core first, the first given on a tie; it says every host's load1/cores on stderr. Every host skipped: 75, CMD never
+# ran, each host and why on the `no host can run it` line. Then, in that order, it takes the FIRST host
 # that its own `heavy-run.sh --probe` calls free (no live run queued, the lock free); when none is free it waits (up to
-# SECS) on the first that is reachable and busy, in that host's queue. A host that does not answer over ssh, has no DIR,
+# SECS) on the first that is reachable and busy, in that host's queue. HEAVY_RUN_LOAD_FILE (default /proc/loadavg) is
+# the file read on each host, a test seam. --host NAME reads no load and runs on NAME as before. A host that does not answer over ssh, has no DIR,
 # has no copy of this script at the same path (HEAVY_RUN_REMOTE_SCRIPT overrides) or a copy that refuses --probe (older
 # than the queue) is skipped and said. The choice is a look, not a claim: the job itself queues and takes the lock on the
 # chosen host with this same script, so two jobs never run at once on one host, and a host taken between the look and
@@ -92,7 +98,9 @@
 # lh.site-a.example. and LH.Site-A.Example all name it; lh.site-b.example does not), is run here, without ssh; any other
 # host gets ssh to the name as written. No host usable: 75, CMD never ran. The exit
 # status is otherwise the remote job's; 255 can also be ssh's own. The remote login shell must be bash (%q quoting).
-# A set HEAVY_RUN_MAX_HOLD goes to the host with the job (the hold is enforced there); no other HEAVY_RUN_* does.
+# A set HEAVY_RUN_MAX_HOLD, HEAVY_RUN_MAX_LOAD or HEAVY_RUN_MAX_PAYLOAD goes to the host with the job (they are enforced
+# there; ADMISSION CAP); no other HEAVY_RUN_* does. The slot settings (HEAVY_RUN_SLOTS, HEAVY_RUN_HOST_SLOTS) never do:
+# the far host counts its own table, so no caller can raise its count (Oracle r1 F1 on #746).
 #
 #   heavy-run.sh --small [--detach LOG | --attached] [--wait SECS] [--who NAME] -- CMD [ARG...]   |   --probe --small
 #
@@ -114,7 +122,7 @@
 # GATE CAPACITY (2026-12-20: one lane held all three gate hosts while 13 tickets waited):
 # - SLOTS: a heavy job takes one of N slots on this host: slot 1 is LOCK itself (so an older copy that knows one lock
 #   still counts against slot 1), slot K is LOCK.K, each with its own holder file (LOCK.holder, LOCK.K.holder). N is
-#   HEAVY_RUN_SLOTS, else this host's short name in HEAVY_RUN_HOST_SLOTS (default "serialhub=2 gpu0=2 gpu1=2"), else 1;
+#   HEAVY_RUN_SLOTS, else this host's short name in HEAVY_RUN_HOST_SLOTS (default "serialhub=2 gpu0=4 gpu1=4"), else 1;
 #   1-8, else 22. The queue stays one line: the run with K live tickets ahead takes a free slot only while more than K
 #   are free, so arrival order holds. The taken slot's lock is moved to fd 9, which the job never gets.
 # - SMALL SLOTS (2027-01-01): the small class takes N slots the same way (slot 1 the small lock, slot K LOCK.K, the same
@@ -363,7 +371,7 @@
 # setsid is missing or the group does not form (CMD then killed, nothing recorded).
 set -uo pipefail
 
-usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]  |  heavy-run.sh --side start|stop|status FILE ..." >&2; exit 22; }
+usage() { echo "usage: heavy-run.sh [--small | --long | --host auto|HOST | --hosts LIST [--dir DIR]] [--detach LOG | --attached] [--wait SECS] [--min-free-gb N] [--who NAME] [--expect-artifact PATH]... [--summary LOG] [--shard I/N] -- CMD [ARG...]  |  heavy-run.sh --failed LOG  |  heavy-run.sh --probe [--small | --long]  |  heavy-run.sh --queue [--json] [--small | --long]  |  heavy-run.sh --next PID|WHO --reason WHY [--small | --long] [--host HOST]  |  heavy-run.sh --side start|stop|status FILE ..." >&2; exit 22; }
 clean() { local LC_ALL=C c=${1-}; c=${c//[![:print:]]/?}; printf '%s' "${c:0:${2:-200}}"; }   # bytes: every unprintable one is ?, then at most $2; builtins only (the wait loop calls it)
 lc() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
 okname() {   # $1, lowercased: a host name, label by label (see HOST LISTS in the header)
@@ -512,7 +520,7 @@ side_main() {
 ARGV0=("$@")   # as given: a --summary run runs this script again with these, less each --summary LOG the parser took
 WAIT=2700; PROBE=0; QUEUE=0; JSON=0; SUMMARY=""; FAILED=""; SIDX=()   # never from the environment
 WHO="${AGENT_MAIL_FROM:-${ASK_WHO:-${USER:-$(id -un)}}}"
-HOST=""; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
+HOST=""; HOSTSOPT=""; HOSTSSET=0; DIR=""; DIRSET=0; DETACH=""; ATTACHED=0; CLASS=heavy; MINFREE=""; MINFREESET=0; ARTS=()
 NEXT=""; NEXTSET=0; REASON=""; REASONSET=0; LEADCHK=""   # --next (THE LEAD'S NEXT MARK)
 CALLER=${HEAVY_RUN_CALLER:-}; unset HEAVY_RUN_CALLER   # ssh: --host sets it on the far side; none: held by nobody (THE CALLER); a job never sees it
 SHARD=""; SHARDSET=0; SHW=""; unset HEAVY_RUN_SHARD   # never from the environment: only --shard sets it (see SHARD)
@@ -528,6 +536,7 @@ while [ $# -gt 0 ]; do
     --lead-checked) [ $# -ge 2 ] || usage; LEADCHK=$2; shift 2 ;;   # internal: a --next forwarded by the lead's host (see the header)
     --json) JSON=1; shift ;;
     --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
+    --hosts) [ $# -ge 2 ] || usage; HOST=auto; HOSTSOPT=$2; HOSTSSET=1; shift 2 ;;   # auto over LIST (LOAD PICK)
     --dir)  [ $# -ge 2 ] || usage; DIR=$2; DIRSET=1; shift 2 ;;
     --detach) [ $# -ge 2 ] || usage; DETACH=$2; [ -n "$DETACH" ] || usage; shift 2 ;;
     --attached) ATTACHED=1; shift ;;
@@ -750,6 +759,7 @@ LANES=${HEAVY_RUN_LANE_HOSTS-serialhub}       # gate hosts that are also a lane'
 # --small, --probe, --host, --detach, the cap): a list that cannot be read is 22 for every one of them (HOST LISTS).
 hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}")
 hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}")
+AL=("${GL[@]}"); if [ "$HOSTSSET" = 1 ]; then hostlist --hosts "$HOSTSOPT"; AL=("${HL[@]}"); fi   # --host auto's candidates
 if [ -n "$HOST" ] && [ "$HOST" != auto ]; then okname "$(lc "$HOST")" || { echo "heavy-run: not a host name: $(clean "$HOST" 64)" >&2; exit 22; }; fi
 myname() {   # sets MYNAME; 0 only when a hostname call succeeded and the whole of what it gave is a host name (HOST LISTS)
   MYNAME=$(hostname -s 2>/dev/null) || MYNAME=$(hostname 2>/dev/null) || { MYNAME=""; return 1; }
@@ -1037,8 +1047,8 @@ if [ "$PROBE" = 0 ] && [ "$QUEUE" = 0 ] && [ "$NEXTSET" = 0 ] && [ "$ATTACHED" =
 fi
 
 if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's lock is never touched here
-  if [ "$HOST" = auto ]; then HOSTS=("${GL[@]}"); else HOSTS=("$HOST"); fi   # every name already checked, above
-  [ "${#HOSTS[@]}" -ge 1 ] || { echo "heavy-run: HEAVY_RUN_HOSTS is empty" >&2; exit 22; }
+  if [ "$HOST" = auto ]; then HOSTS=("${AL[@]}"); else HOSTS=("$HOST"); fi   # every name already checked, above
+  [ "${#HOSTS[@]}" -ge 1 ] || { echo "heavy-run: the host list is empty (HEAVY_RUN_HOSTS or --hosts)" >&2; exit 22; }
   [ -n "$DIR" ] || DIR=$PWD
   SELF=${HEAVY_RUN_REMOTE_SCRIPT:-$(readlink -f -- "$0")}
   SSH=${HEAVY_RUN_SSH:-ssh}
@@ -1047,6 +1057,23 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   # --probe · 3 no DIR · 4 no script · anything else (ssh's 255) unreachable
   probe="cd -- $(q "$DIR") 2>/dev/null || exit 3; [ -f $(q "$SELF") ] || exit 4; bash $(q "$SELF") --probe >/dev/null 2>&1"
   pick=""; busy=""; seen=()
+  if [ "$HOST" = auto ]; then   # LOAD PICK (see the header): skip a host over 2x its cores or silent; least loaded per core first
+    lcmd="read -r l _ < $(q "${HEAVY_RUN_LOAD_FILE:-/proc/loadavg}") && echo \"\$l \$(nproc)\""
+    loads=(); order=(); li=0
+    for h in "${HOSTS[@]}"; do
+      if islocal "$h"; then lo=$(bash -c "$lcmd" < /dev/null 2>/dev/null); r=$?
+      else lo=$(timeout -k 5 15 "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$h" "$lcmd" < /dev/null 2>/dev/null); r=$?; fi
+      ld=""; nc=""; read -r ld nc _ <<< "$lo"
+      if [ "$r" != 0 ]; then loads+=("$h unreachable"); seen+=("$h unreachable (rc $r)")
+      elif ! [[ "$ld" =~ ^[0-9]{1,6}(\.[0-9]{1,3})?$ && "$nc" =~ ^[1-9][0-9]{0,4}$ ]]; then loads+=("$h unreadable"); seen+=("$h load unreadable")
+      elif awk -v l="$ld" -v n="$nc" 'BEGIN { exit !(l > 2 * n) }'; then loads+=("$h $ld/$nc over 2x cores"); seen+=("$h over 2x cores ($ld/$nc)")
+      else loads+=("$h $ld/$nc"); order+=("$(awk -v l="$ld" -v n="$nc" -v i="$li" 'BEGIN { printf "%.6f %06d", l / n, i }') $h"); fi
+      li=$((li + 1))
+    done
+    echo "heavy-run: load1/cores: $(IFS=';'; printf '%s' "${loads[*]}" | sed 's/;/; /g')" >&2
+    HOSTS=()
+    while read -r _ _ h; do [ -z "$h" ] || HOSTS+=("$h"); done < <(printf '%s\n' "${order[@]}" | LC_ALL=C sort -k1,1g -k2,2n)
+  fi
   for h in "${HOSTS[@]}"; do
     if islocal "$h"; then bash -c "$probe" < /dev/null; r=$?   # this host, by its routing name; ssh gets $h
     else "$SSH" -o BatchMode=yes -o ConnectTimeout=8 "$h" "$probe" < /dev/null; r=$?; fi
@@ -1075,6 +1102,7 @@ if [ -n "$HOST" ]; then   # run on a lane host (see the header); this host's loc
   fi
   # the hold cap and the admission limits set here go with the run (friction 2026-12-25 04:26); ssh carries no
   # environment, so without this the far side applied its own defaults. Each was checked above (a bad one is 22).
+  # The slot settings stay here: sent, a HEAVY_RUN_SLOTS=8 beat the far host's own count of 4 (Oracle r1 F1 on #746).
   for v in HEAVY_RUN_MAX_HOLD HEAVY_RUN_MAX_LOAD HEAVY_RUN_MAX_PAYLOAD; do
     [ -z "${!v:-}" ] || run="$run && export $v=$(q "${!v}")"
   done
@@ -1165,7 +1193,7 @@ if [ "$CLASS" = heavy ]; then
   if [ -n "${HEAVY_RUN_SLOTS:-}" ]; then SLOTS=$HEAVY_RUN_SLOTS
   else
     MES=$(hostname -s 2>/dev/null || hostname); MES=${MES%%.*}
-    for e in ${HEAVY_RUN_HOST_SLOTS-serialhub=2 gpu0=2 gpu1=2}; do [ "${e%%=*}" != "$MES" ] || SLOTS=${e#*=}; done
+    for e in ${HEAVY_RUN_HOST_SLOTS-serialhub=2 gpu0=4 gpu1=4}; do [ "${e%%=*}" != "$MES" ] || SLOTS=${e#*=}; done
   fi
   [[ "$SLOTS" =~ ^[1-8]$ ]] || { echo "heavy-run: slots must be 1-8 (HEAVY_RUN_SLOTS, HEAVY_RUN_HOST_SLOTS): $(clean "$SLOTS" 20)" >&2; exit 22; }
 elif [ "$CLASS" = small ]; then   # SMALL SLOTS (see the header): this tree's overlay only; a caller variable may only lower it

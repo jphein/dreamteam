@@ -63,8 +63,10 @@ both() {   # $1 = env assignment list; prints "together" when two jobs overlappe
 [ "$(both HEAVY_RUN_HOST_SLOTS="$ME=2")" = together ] && ok "this host's entry in HEAVY_RUN_HOST_SLOTS: 2 slots" || bad "host table not read"
 [ "$(both HEAVY_RUN_HOST_SLOTS="other-host=2")" = apart ] && ok "a host not in the table: 1 slot" || bad "a host not in the table ran two"
 [ "$(both HEAVY_RUN_HOST_SLOTS="$ME=2" HEAVY_RUN_SLOTS=1)" = apart ] && ok "HEAVY_RUN_SLOTS overrides the table" || bad "HEAVY_RUN_SLOTS ignored"
-gdef=$(sed -n 's/.*HEAVY_RUN_HOST_SLOTS-\([^}]*\)}.*/\1/p' "$S" | head -n 1)
-[ "$gdef" = "serialhub=2 gpu0=2 gpu1=2" ] && ok "default table: serialhub=2 gpu0=2 gpu1=2" || bad "default table: $gdef"
+# the table's default is the one HEAVY_RUN_HOST_SLOTS expansion whose default names a host (has an =); an empty-default
+# test of the variable would not be it, and two defaults fail here
+gdef=$(sed -n 's/.*HEAVY_RUN_HOST_SLOTS-\([^}]*=[^}]*\)}.*/\1/p' "$S")
+[ "$gdef" = "serialhub=2 gpu0=4 gpu1=4" ] && ok "default table: serialhub=2 gpu0=4 gpu1=4" || bad "default table: $gdef"
 for v in 0 9 x 2a; do
   HEAVY_RUN_SLOTS=$v bash "$S" --wait 5 -- touch "$T/ran2" 2>/dev/null; rc=$?
   [ $rc -eq 22 ] && [ ! -e "$T/ran2" ] && ok "slots '$v': 22, CMD not run" || bad "slots '$v': rc $rc"
@@ -82,6 +84,29 @@ waitfor "[ -e '$T/w1' ]" && ok "first waiter ran when a slot freed" || bad "firs
 [ ! -e "$T/w2" ] && ok "second waiter still waits (one slot was free)" || bad "second waiter jumped in beside the first"
 wait; BGS=()
 [ -e "$T/w2" ] && ok "second waiter ran later" || bad "second waiter never ran"
+
+# 3b. the same rule without a race: the first waiter is stopped (alive, its ticket live, not looking), so a slot that frees
+# stays free. The second waiter has one ticket ahead and one slot free: it must leave that slot alone.
+hold() { bash "$S" --wait 30 --who "$1" -- bash -c "until [ -e '$T/go-$1' ]; do sleep 0.1; done"; }
+queued() { waitfor "compgen -G '$L*/*.$1.*' > /dev/null"; }   # its ticket is in the queue
+bg hold h3; bg hold h4
+waitfor "[ -s '$L.holder' ] && [ -s '$L.2.holder' ]"
+bg bash "$S" --wait 60 --who w3 -- touch "$T/w3"; wp=$!
+queued "$wp" && ok "order: the first waiter is queued" || bad "order: no ticket for the first waiter"
+kill -STOP "$wp"
+bg bash "$S" --wait 60 --who w4 -- touch "$T/w4"; wq=$!
+queued "$wq" && ok "order: the second waiter is queued" || bad "order: no ticket for the second waiter"
+touch "$T/go-h3"
+if waitfor "[ ! -e '$L.holder' ] || [ ! -e '$L.2.holder' ]"; then
+  fs="$L.2"; [ -e "$L.holder" ] || fs=$L
+  sleep 3   # three looks of the second waiter (HEAVY_RUN_QPOLL=1)
+  [ ! -e "$T/w4" ] && ok "order: a free slot is left to the waiter ahead" || bad "order: the second waiter took the first one's slot"
+  waitfor "flock -n '$fs' true" && ok "order: that slot really was free" || bad "order: the slot was not free, so the row above shows nothing"
+else bad "order: no slot freed"; fi
+kill -CONT "$wp"
+waitfor "[ -e '$T/w3' ]" && ok "order: the first waiter runs once it looks again" || bad "order: the first waiter never ran"
+touch "$T/go-h4"; wait; BGS=()
+[ -e "$T/w4" ] && ok "order: the second waiter ran after it" || bad "order: the second waiter never ran"
 
 # 4. --probe: free while more slots are free than tickets queued
 bash "$S" --probe > "$T/p0"; rc=$?
@@ -184,6 +209,12 @@ mkdir -p "$T/perturb-d"; bash "$S" --wait 5 -- touch "$T/perturb-d/ok" 2>/dev/nu
 [ $rc -eq 0 ] && ok "a path with perturb before its last part runs" || bad "mid-path word refused: rc $rc"
 bash "$S" --host auto --wait 5 -- bash tests/perturb-x.sh 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran8" ] && ok "--host auto with a perturb: 22" || bad "--host auto perturb: rc $rc"
+# this host is on the list above, so the pick could come back here and be refused by the local bar; with only other hosts
+# listed, --host auto itself must count as a gate host: refused before any host is asked
+printf '#!/bin/sh\necho "$*" >> "%s/ssh8.log"\nexit 255\n' "$T" > "$T/ssh8"; chmod +x "$T/ssh8"
+HEAVY_RUN_HOSTS="gate-b gate-c" HEAVY_RUN_SSH="$T/ssh8" bash "$S" --host auto --wait 5 -- bash tests/perturb-x.sh 2> "$T/e8a"; rc=$?
+[ $rc -eq 22 ] && [ ! -e "$T/ssh8.log" ] && grep -q 'never runs on a gate host' "$T/e8a" && ok "--host auto among other hosts, a perturb: 22, no host asked" \
+  || bad "--host auto among other hosts: rc $rc, $(cat "$T/ssh8.log" 2>/dev/null | wc -l) ssh calls"
 bash "$S" --host gate-b --wait 5 -- bash tests/perturb-x.sh 2>/dev/null; rc=$?
 [ $rc -eq 22 ] && [ ! -e "$T/ran8" ] && ok "--host on the gate list with a perturb: 22" || bad "--host gate-b perturb: rc $rc"
 HEAVY_RUN_HOSTS="gate-a gate-b" bash "$S" --wait 5 -- bash tests/perturb-x.sh; rc=$?

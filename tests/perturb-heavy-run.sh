@@ -167,7 +167,7 @@ mutant "bar: host as written"      '[ -z "$HOST" ] || tgt=$(ident "$HOST")'     
 mutant "small: gates own reader"   'hostlist HEAVY_RUN_HOSTS "$GATES"; GL=("${HL[@]}")' 'read -r -a GL <<< "$GATES"'
 mutant "lane: own reader"          'hostlist HEAVY_RUN_LANE_HOSTS "$LANES"; LL=("${HL[@]}")' 'read -r -a LL <<< "$LANES"'
 mutant "bar: own reader"           'for g in "${GL[@]}"; do [ "$(ident "$g")" != "$tgt" ]' 'for g in $GATES; do [ "$(ident "$g")" != "$tgt" ]'
-mutant "auto: own reader"          'then HOSTS=("${GL[@]}");'                       'then read -r -a HOSTS <<< "$GATES";'
+mutant "auto: own reader"          'then HOSTS=("${AL[@]}");'                       'then read -r -a HOSTS <<< "$GATES";'
 mutant "auto: this host by case"   'if islocal "$h"; then bash -c "$probe"' 'if [ "$h" = "$MYID" ]; then bash -c "$probe"'
 # round 2 (2026-12-21): both lists read once, before any class goes its way; a host name label by label; one identity
 # for this host; a heavy run with no host name is 22

@@ -49,7 +49,7 @@ open(p, "w").write(s.replace(o, w))' "$S"; then
 mutant "slots ignored"             'if [ "$SLOTS" -gt 1 ]; then   # one of N slots'  'if false; then   # one of N slots'
 mutant "host table not read"       '[ "${e%%=*}" != "$MES" ] || SLOTS=${e#*=}'      ':'
 mutant "slots env ignored"         'if [ -n "${HEAVY_RUN_SLOTS:-}" ]; then SLOTS=$HEAVY_RUN_SLOTS'  'if false; then SLOTS=$HEAVY_RUN_SLOTS'
-mutant "default table changed"     'serialhub=2 gpu0=2 gpu1=2}'                    'serialhub=1 gpu0=2 gpu1=2}'
+mutant "default table changed"     'serialhub=2 gpu0=4 gpu1=4}'                    'serialhub=2 gpu0=2 gpu1=4}'
 mutant "any slot count accepted"   '[[ "$SLOTS" =~ ^[1-8]$ ]] ||'                   'true ||'
 mutant "order across slots lost"   '[ "$(nfree)" -gt "$1" ] || return 1'            ':'
 mutant "slot lock kept off fd 9"   'exec 9>&"$fd" {fd}>&-; SLOT=$k'                 'SLOT=$k'
