@@ -292,6 +292,21 @@ rungw "$CFG_ON" down up --timeout 7 "hi"
 OVERLAY_FILE="$GW" rungw "$CFG_OFF" up up "hi"
 { [ "$RC" -eq 3 ] && [ ! -s "$REC" ]; } && pass "disabled → the gateway is not called either (exit 3, curl untouched)" || fail "disabled with gateway (rc=$RC rec: $(cat "$REC"))"
 
+# §27 --tag (row 0db29ad9): the record of a failed local answer, carried on a later gateway call as metadata.tags
+rungw "$CFG_ON" up up --tag local-failed:source-line "hi"
+{ [ "$RC" -eq 0 ] && grep -q '"metadata":{"tags":\["local-failed:source-line"\]}' "$REC"; } && pass "--tag: the gateway call carries metadata.tags" || fail "--tag (rc=$RC rec: $(cat "$REC"))"
+rungw "$CFG_ON" up up --tag=local-failed:format "hi"
+{ [ "$RC" -eq 0 ] && grep -q '"tags":\["local-failed:format"\]' "$REC"; } && pass "--tag=…: the same" || fail "--tag= (rc=$RC rec: $(cat "$REC"))"
+rungw "$CFG_ON" up up "hi"
+{ [ "$RC" -eq 0 ] && ! grep -q metadata "$REC"; } && pass "no --tag: no metadata in the body, as before" || fail "untagged (rc=$RC rec: $(cat "$REC"))"
+rungw "$CFG_ON" down up --tag local-failed:format "hi"
+{ [ "$RC" -eq 0 ] && [ "$OUT" = "MOCK COMPLETION" ]; } && pass "--tag with the gateway down: Ollama answers (it keeps no log)" || fail "--tag fallback (rc=$RC out=[$OUT])"
+n=0; for t in '' local-failed: local-failed:Bad local-failed:-x 'local-failed:a b' paid "local-failed:$(printf 'a%.0s' $(seq 41))"; do
+  rungw "$CFG_ON" up up --tag "$t" "hi"; { [ "$RC" -eq 1 ] && [ -z "$OUT" ] && [ ! -s "$REC" ]; } && n=$((n+1)) || fail "--tag [$t] (rc=$RC)"; done
+[ "$n" = 7 ] && pass "a --tag that is not local-failed:<check>: 1, no call (7 shapes)"
+rungw "$CFG_ON" up up --embed --tag local-failed:format "hi"
+[ "$RC" -eq 1 ] && pass "--tag with --embed: 1 (embeddings are local only)" || fail "--tag --embed (rc=$RC)"
+
 echo "─────────────────────────────────────────────────────────────────"
 echo "SUMMARY: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"
 [ "$FAIL" -eq 0 ] || exit 1

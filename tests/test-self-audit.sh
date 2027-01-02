@@ -115,7 +115,7 @@ grep -q "FAIL: wrong message: NOT inside tmux" "$R/out" && ok "red: the failing 
 # 2b. the digest (row 4159452b): on a red run, scripts/local-jobs.sh digest-audit gets the suite output on stdin and its
 #     answer is printed under "--- digest (local lane, draft) ---"; the CHECK line is byte-identical with and without it;
 #     on a green run the lane is never asked. local-jobs.sh is a stub through DREAMTEAM_LOCAL_JOBS.
-printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$*" > "$JOBS_ARGS"; cat > "$JOBS_IN"' '[ "${FAKE_DIGEST:-}" = none ] && exit 3' 'echo "One suite failed: test-standards.sh on a tmux message."' > "$TMP/bin/local-jobs.sh"; chmod +x "$TMP/bin/local-jobs.sh"
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$*" > "$JOBS_ARGS"; cat > "$JOBS_IN"' '[ "${FAKE_DIGEST:-}" = none ] && exit 3' '[ "${FAKE_DIGEST:-}" = local ] && { echo "a line of noise" >&2; echo "local-failed:source-line" >&2; exit 3; }' '[ "${FAKE_DIGEST:-}" = other ] && { echo "check-failed:source-line (served by nebius/m)" >&2; exit 3; }' '[ "${FAKE_DIGEST:-}" = noise ] && { echo "curl: local-failed: no" >&2; exit 3; }' 'echo "One suite failed: test-standards.sh on a tmux message."' > "$TMP/bin/local-jobs.sh"; chmod +x "$TMP/bin/local-jobs.sh"
 L0=$(line "$R")
 R2=$(mkroot reddigest "$BODY"); JOBS_ARGS="$R2/jobs.args" JOBS_IN="$R2/jobs.in" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" audit "$R2"
 grep -q '^--- digest (local lane, draft) ---$' "$R2/out" && grep -q 'One suite failed: test-standards.sh on a tmux message.' "$R2/out" \
@@ -126,6 +126,15 @@ grep -q '^--- digest (local lane, draft) ---$' "$R2/out" && grep -q 'One suite f
 R3=$(mkroot reddigestnone "$BODY"); JOBS_ARGS="$R3/jobs.args" JOBS_IN="$R3/jobs.in" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_DIGEST=none audit "$R3"
 ! grep -q 'digest (local lane' "$R3/out" && grep -q "FAIL: wrong message: NOT inside tmux" "$R3/out" && [ "$(cat "$R3/rc")" = 0 ] \
   && ok "red, lane unavailable: no digest heading, the report complete, exit 0" || bad "red no digest: $(grep -c digest "$R3/out") headings, rc $(cat "$R3/rc")"
+for c in "local|local-failed:source-line" "other|check-failed:source-line (served by nebius/m)"; do
+  R5=$(mkroot "redwithheld${c%%|*}" "$BODY"); JOBS_ARGS="$R5/jobs.args" JOBS_IN="$R5/jobs.in" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_DIGEST="${c%%|*}" audit "$R5"
+  [ "$(grep -c 'digest' "$R5/out")" = 1 ] && grep -qxF -- "--- local lane: digest withheld: ${c#*|} ---" "$R5/out" && [ "$(cat "$R5/rc")" = 0 ] \
+    && [ "$(line "$R5" | sed 's/(run [^)]*)//')" = "$(printf '%s' "$L0" | sed 's/(run [^)]*)//')" ] && ! ls -A "$R5/state" 2>/dev/null | grep -q '^\.local-jobs' \
+    && ok "red, the digest failed its check (${c%%|*}): one line says it was withheld and why; the CHECK line and exit code unchanged, no temp file left" \
+    || bad "red withheld ${c%%|*}: $(grep -n digest "$R5/out" | head -3 | tr '\n' '|') rc $(cat "$R5/rc")"
+done
+R6=$(mkroot rednoise "$BODY"); JOBS_ARGS="$R6/jobs.args" JOBS_IN="$R6/jobs.in" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_DIGEST=noise audit "$R6"
+! grep -q 'digest' "$R6/out" && ok "red, lane unavailable with other text on stderr: not called withheld" || bad "red noise: $(grep -n digest "$R6/out" | head -3 | tr '\n' '|')"
 R4=$(mkroot greendigest "$GREEN"); JOBS_ARGS="$R4/jobs.args" JOBS_IN="$R4/jobs.in" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" audit "$R4"
 [ ! -e "$R4/jobs.args" ] && ! grep -q 'digest' "$R4/out" && ok "green: the lane is never asked (no digest of nothing)" || bad "green asked the lane: $(cat "$R4/jobs.args" 2>/dev/null)"
 

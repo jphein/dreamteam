@@ -107,7 +107,7 @@ grep -q "OOM unmeasured" "$TMP/oomfail/state/briefing-$DATE.md" && [[ "$(line oo
 # 5c. the digest (row 4159452b): on an active night the briefing gets a "## Digest (local lane, draft)" section when
 #     scripts/local-jobs.sh answers, byte-identical content otherwise (exit 3 = the lane unavailable); the CHECK line is
 #     the same in both cases. local-jobs.sh is a stub through DREAMTEAM_LOCAL_JOBS; its stdin/args are recorded.
-printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$*" > "$JOBS_ARGS"' '[ "${FAKE_DIGEST:-}" = none ] && exit 3' 'echo "Overnight: one PR merged, nothing else moved."' > "$TMP/bin/local-jobs.sh"; chmod +x "$TMP/bin/local-jobs.sh"
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$*" > "$JOBS_ARGS"' '[ "${FAKE_DIGEST:-}" = none ] && exit 3' '[ "${FAKE_DIGEST:-}" = local ] && { echo "a line of noise" >&2; echo "local-failed:source-line" >&2; exit 3; }' '[ "${FAKE_DIGEST:-}" = other ] && { echo "check-failed:source-line (served by nebius/m)" >&2; exit 3; }' '[ "${FAKE_DIGEST:-}" = noise ] && { echo "curl: local-failed: no" >&2; exit 3; }' 'echo "Overnight: one PR merged, nothing else moved."' > "$TMP/bin/local-jobs.sh"; chmod +x "$TMP/bin/local-jobs.sh"
 mkdir -p "$TMP/digest/state"; touch "$TMP/digest/state/HANDOFF-auto.md"; guard digest no-work "nothing"
 JOBS_ARGS="$TMP/digest/jobs.args" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_OOM=0 brief digest
 bd="$TMP/digest/state/briefing-$DATE.md"
@@ -124,6 +124,18 @@ nd="$TMP/nodigest/state/briefing-$DATE.md"
   || bad "nodigest: brief=$(tr '\n' '|' < "$nd") line='$(line nodigest)' rc=$(cat "$TMP/nodigest/rc")"
 grep -v '^## Digest' "$bd" | grep -v '^Overnight: one PR' | grep -v '^_Drafted' | grep -v '^$' > "$TMP/digest/stripped"; grep -v '^$' "$nd" > "$TMP/nodigest/stripped"
 cmp -s "$TMP/digest/stripped" "$TMP/nodigest/stripped" && ok "digest: apart from the section, the two briefings are the same text" || bad "digest changes the rest: $(diff "$TMP/digest/stripped" "$TMP/nodigest/stripped" | head -3 | tr '\n' '|')"
+for c in "local|local-failed:source-line" "other|check-failed:source-line (served by nebius/m)"; do
+  k="withheld${c%%|*}"; mkdir -p "$TMP/$k/state"; touch "$TMP/$k/state/HANDOFF-auto.md"; guard "$k" no-work "nothing"
+  JOBS_ARGS="$TMP/$k/jobs.args" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_DIGEST="${c%%|*}" FAKE_OOM=0 brief "$k"
+  wd="$TMP/$k/state/briefing-$DATE.md"
+  [ "$(grep -ci digest "$wd")" = 1 ] && grep -qxF -- "- **Local lane**: digest withheld: ${c#*|}" "$wd" && head -n 1 "$wd" | grep -q "^# Dreamteam briefing" \
+    && [[ "$(line "$k")" == "CHECK dreamteam-briefing ok · briefing-$DATE.md written "* ]] && grep -qF -- "${c#*|}" "$TMP/$k/state/local-jobs.log" && ! ls -A "$TMP/$k/state" | grep -q '^\.local-jobs' \
+    && ok "digest failed its check (${c%%|*}): one line in the briefing says it was withheld and why; the log keeps it, no temp file left" \
+    || bad "$k: brief=$(tr '\n' '|' < "$wd") line='$(line "$k")'"
+done
+mkdir -p "$TMP/noise/state"; touch "$TMP/noise/state/HANDOFF-auto.md"; guard noise no-work "nothing"
+JOBS_ARGS="$TMP/noise/jobs.args" DREAMTEAM_LOCAL_JOBS="$TMP/bin/local-jobs.sh" FAKE_DIGEST=noise FAKE_OOM=0 brief noise
+! grep -qi digest "$TMP/noise/state/briefing-$DATE.md" && ok "lane unavailable with other text on stderr: not called withheld" || bad "noise: $(tr '\n' '|' < "$TMP/noise/state/briefing-$DATE.md")"
 
 # an ACTIVE (non-quiet) night whose journal is unreadable: the spoken sentence must not claim "no memory incidents"
 mkdir -p "$TMP/actfail/state"; touch "$TMP/actfail/state/HANDOFF-auto.md"; guard actfail no-work "nothing"

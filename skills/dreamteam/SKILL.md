@@ -1400,7 +1400,10 @@ fleet's embedding server through `embedApi: openai` (`embedHost`, `embedKeyFile`
 measured line per call. **The jobs** that belong here are in `scripts/local-jobs.sh`
 (`digest-briefing`, `digest-audit`, `commit-stub`, `triage`): a commit stub or a triage list starts
 with a `# DRAFT by the local lane …` header naming this law, a digest lands marked as a draft, and
-`triage` never names a file that was not in its input.
+`triage` never names a file that was not in its input. An answer that fails its job's check is not
+printed: exit 3 and `local-failed:<check>` on stderr, which a caller that then pays carries on that
+call with `local-model.sh --tag`. The briefing and the self-audit show it as `digest withheld: …`; no
+digest line at all means the lane is down.
 
 **Verification law:** anything the local lane generates that will **land in a repo** goes
 through the **oracle** (Fable/Opus) before commit — treat local output as a draft, never as

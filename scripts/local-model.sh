@@ -28,6 +28,8 @@
 #   local-model.sh --embed [--model M] "text"                                  # embedding JSON array → stdout
 #   local-model.sh --check                                                     # human status → STDERR (stdout stays clean)
 #   local-model.sh --available                                                 # quiet probe (no output at all)
+#   --tag local-failed:<check>: the record that a local answer failed its check (docs/MODEL-POLICY.md; local-jobs.sh
+#            prints it), sent as metadata.tags on the gateway call; raw Ollama keeps no log, so it carries none
 #   --stats: ONE JSON line on stderr per completed call: {"backend","model","served_by","prompt_tokens",
 #            "completion_tokens","seconds","tok_s"} (the measured line per job; nothing without the flag)
 #
@@ -36,7 +38,7 @@
 #   exit 3  → lane UNAVAILABLE: disabled, no backend answering, curl/jq missing,
 #             model/API error, or empty completion. NOTHING on stdout. The caller
 #             MUST fall back to the cloud path.
-#   exit 1  → usage error (a generate/embed call with no prompt/text).
+#   exit 1  → usage error (a generate/embed call with no prompt/text; a --tag of another shape, or with --embed).
 #
 # Config lane (.local in config.json) + the private overlay + env overrides (env > overlay > config > default):
 #   enabled        (bool, DEFAULT false)  DREAMTEAM_LOCAL_ENABLED          — only literal true arms it (config/env only)
@@ -57,7 +59,7 @@ RC_OK=0; RC_USAGE=1; RC_UNAVAIL=3
 
 # ── args ─────────────────────────────────────────────────────────────────────
 MODE=generate                       # generate | embed | check | available
-MODEL=""; SYSTEM=""; TIMEOUT=""; PROMPT=""; STATS=0
+MODEL=""; SYSTEM=""; TIMEOUT=""; PROMPT=""; STATS=0; TAGGED=0; TAG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --embed)     MODE=embed; shift;;
@@ -68,6 +70,8 @@ while [ $# -gt 0 ]; do
     --model=*)   MODEL="${1#--model=}"; shift;;
     --system)    SYSTEM="${2:-}"; shift 2 2>/dev/null || shift;;
     --system=*)  SYSTEM="${1#--system=}"; shift;;
+    --tag)       TAGGED=1; TAG="${2:-}"; shift 2 2>/dev/null || shift;;
+    --tag=*)     TAGGED=1; TAG="${1#--tag=}"; shift;;
     --timeout)   TIMEOUT="${2:-}"; shift 2 2>/dev/null || shift;;
     --timeout=*) TIMEOUT="${1#--timeout=}"; shift;;
     -h|--help)   sed -n '2,55p' "$0"; exit 0;;
@@ -75,6 +79,10 @@ while [ $# -gt 0 ]; do
     *)           PROMPT="$1"; shift;;
   esac
 done
+
+if [ "$TAGGED" = 1 ] && { [ "$MODE" != generate ] || ! [[ "$TAG" =~ ^local-failed:[a-z0-9][a-z0-9-]{0,39}$ ]]; }; then
+  echo "local-model.sh: --tag takes local-failed:<check> (lower case, digits, '-'), on a generate call" >&2; exit $RC_USAGE
+fi
 
 # Prompt may arrive on stdin — but only READ it for generate/embed and only when
 # stdin is NOT a tty (so an interactive `--check` never blocks on cat).
@@ -216,7 +224,7 @@ fi
 if [ -n "$GATEWAY" ] && mkhdr "$GW_KEYFILE" && hf=$HF; then
   if [ -n "$SYSTEM" ]; then msgs="$(jq -cn --arg p "$PROMPT" --arg s "$SYSTEM" '[{role:"system",content:$s},{role:"user",content:$p}]')"
   else msgs="$(jq -cn --arg p "$PROMPT" '[{role:"user",content:$p}]')"; fi
-  body="$(jq -cn --arg m "$GW_MODEL" --argjson msgs "$msgs" '{model:$m, messages:$msgs, stream:false, temperature:0}')"
+  body="$(jq -cn --arg m "$GW_MODEL" --argjson msgs "$msgs" --arg tag "$TAG" '{model:$m, messages:$msgs, stream:false, temperature:0} + (if $tag == "" then {} else {metadata:{tags:[$tag]}} end)')"
   t0=$(now)
   if resp="$(curl -s --connect-timeout 3 --max-time "$TIMEOUT" -H "@$hf" -H 'Content-Type: application/json' "$GATEWAY/v1/chat/completions" --data-binary "$body" 2>/dev/null)"; then
     out="$(trim "$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty' 2>/dev/null || true)")"

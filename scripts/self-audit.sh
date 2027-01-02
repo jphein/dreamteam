@@ -230,8 +230,14 @@ if [ "$TEST_RC" -ne 0 ]; then
   # the digest (row 4159452b): the local lane's ≤3 sentences on the failing suites, printed as a draft after the
   # record. It never touches the CHECK line (that is measured); the lane unavailable prints nothing.
   JOBS="${DREAMTEAM_LOCAL_JOBS:-$ROOT/scripts/local-jobs.sh}"
-  if [ -f "$JOBS" ] && DIGEST=$(printf '%s\n' "$TEST_OUT" | bash "$JOBS" digest-audit 2>/dev/null) && [ -n "$DIGEST" ]; then
-    echo "--- digest (local lane, draft) ---"; printf '%s\n' "$DIGEST"
+  if [ -f "$JOBS" ]; then
+    JERR=$(mktemp "$STATE/.local-jobs.XXXXXX" 2>/dev/null) || JERR=/dev/null
+    if DIGEST=$(printf '%s\n' "$TEST_OUT" | bash "$JOBS" digest-audit 2>"$JERR") && [ -n "$DIGEST" ]; then
+      echo "--- digest (local lane, draft) ---"; printf '%s\n' "$DIGEST"
+    elif WHY=$(grep -m1 -E '^(local|check)-failed:[a-z0-9]' "$JERR"); then   # it answered and the answer failed its check: a finding, not an outage
+      echo "--- local lane: digest withheld: $WHY ---"
+    fi
+    [ "$JERR" = /dev/null ] || rm -f "$JERR"
   fi
 fi
 palace_card "self-audit" "$SUMMARY"
