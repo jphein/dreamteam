@@ -126,6 +126,36 @@ quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
 live fx-luna
 t "…and it is resumed on the run after a seat is back" grep -q 'fx-luna (resumed)' <<<"$(line)"
 
+# 2027-01-01 (Flow 3b0933ff): two lanes sat on a 429 wall for 5 min and nothing on disk showed whether this script had
+# seen it. The hold wrote nothing to the log (only the CHECK line, replaced every run). Now a hold's START is one log
+# line (pane, the error's own words, serves, the wait, the local resume time), then nothing until the hold ends or the
+# wall's key changes; a wall that leaves the screen before this script resumed it gets one closing line.
+LOGF() { cat "$S"/quota_resume.*.log 2>/dev/null; }
+quota '"live_seats":0,' "$(seat claude active 0.99 1)"
+printf '%s\n' '● Working on it' '' '∷ API Error: Request rejected (429) · No account can serve this request for claude-opus-5-5: all 8 accounts are at their quota or rate limit. Quota resets in 4m.' '' '────────' '❯ ' '────────' > "$T/fx-429"
+echo rec-429 > "$T/fx-429.turn"
+fresh_state; live fx-429
+t "hold log: a wall's first sighting writes one line: the pane, the 429 block, serves, the wait, the resume time" \
+  grep -qE '^[0-9-]{10} [0-9:]{8} wall seen fx-429: Request rejected \(429\); serves=False; holds 270s, resume at [0-9]{2}:[0-9]{2}:[0-9]{2} \(sooner once a seat serves\)$' <<<"$(LOGF)"
+live fx-429; live fx-429
+t "hold log: the same wall on two more runs writes no more lines" bash -c '[ "$(grep -c "fx-429" <<<"$1")" = 1 ]' _ "$(LOGF)"
+quota '"live_seats":2,' "$(seat claude active 0.2 0.4)"
+live fx-429
+t "hold log: serves turning True inside the hold writes no line either (the key is the same)" bash -c '[ "$(grep -c "fx-429" <<<"$1")" = 1 ]' _ "$(LOGF)"
+sed -i 's/Quota resets in 4m\./Quota resets in 9m./' "$T/fx-429"; echo rec-429b > "$T/fx-429.turn"
+live fx-429
+t "hold log: a new wall on the pane (the key changed) closes the old hold and opens a new one" \
+  bash -c 'grep -q "^.\{20\}wall gone fx-429: hold ended before its resume at [0-9:]\{8\}, after [0-9]\+s, no key sent by this script (resumed by someone else, the turn went on, or the pane changed)$" <<<"$1" && [ "$(grep -c "wall seen fx-429: Request rejected (429); serves=True; holds 570s" <<<"$1")" = 1 ]' _ "$(LOGF)"
+printf '%s\n' '● Carry on, resumed by hand.' '' '────────' '❯ ' '────────' > "$T/fx-429"
+live fx-429
+t "hold log: the wall gone before its resume time (someone else resumed it): one closing line" bash -c '[ "$(grep -c "wall gone fx-429" <<<"$1")" = 2 ]' _ "$(LOGF)"
+live fx-429
+t "hold log: nothing more once it is closed" bash -c '[ "$(grep -c "fx-429" <<<"$1")" = 4 ]' _ "$(LOGF)"
+fresh_state; live fx-luna; seed; live fx-luna
+printf '%s\n' '● Carried on.' '' '────────' '❯ ' '────────' > "$T/fx-luna"; live fx-luna
+t "hold log: a hold this script resumed gets no 'wall gone' line when the wall leaves" bash -c 'grep -q "would resume fx-luna" <<<"$1" && grep -q "wall seen fx-luna" <<<"$1" && ! grep -q "wall gone fx-luna" <<<"$1"' _ "$(LOGF)"
+mk fx-luna 'Quota resets in 5m.' '❯ '; echo rec-luna > "$T/fx-luna.turn"
+
 # 2026-12-12 (Sen 2026-12-11 20:05; mirrors plan 030f094, FRICTION 267): a quota that cannot be READ is a connection
 # fault, not a usage wall. It still holds (doubt holds), but the CHECK line and the lead must not read it as "no seat
 # can serve". The seam raises here (the file is gone, then it is not JSON); a real 0-seat quota keeps its own words.
