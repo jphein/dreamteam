@@ -258,9 +258,9 @@ reset
 #     waited with none: the marked ticket stepped down to cap 1 (set aside on=lane, so it counted nowhere) and an older ticket of
 #     another lane took the slot. The marked ticket skips the step-down; it stays under the plain cap, and the lane's other tickets
 #     still step down. markj PID WHO: the lead's mark on the live ticket of waiter PID, written as --next writes it.
-markj() { local t; t=$(cd "$T/lock.queue" 2>/dev/null && ls | grep -E "^[0-9]{20}\.$1\.[0-9]+$"); [ -n "$t" ] || return 1
-  printf 'ticket=%s who=%s by=lead at=%s reason=%s\n' "$t" "$2" "$(date +%Y-%m-%dT%H:%M:%S%z)" "lane test" > "$T/lock.next"; }
-qis() { [ "$(bash "$S" --queue --json 2>/dev/null | python3 -I -c 'import json,sys; print([(q["who"], q["lane_cap"], q["next"]) for q in json.load(sys.stdin)["queue"]])' 2>&1)" = "$1" ]; }
+markj() { local lk=${3:-$T/lock} t; t=$(cd "$lk.queue" 2>/dev/null && ls | grep -E "^[0-9]{20}\.$1\.[0-9]+$"); [ -n "$t" ] || return 1
+  printf 'ticket=%s who=%s by=lead at=%s reason=%s\n' "$t" "$2" "$(date +%Y-%m-%dT%H:%M:%S%z)" "lane test" > "$lk.next"; }
+qis() { [ "$(bash "$S" ${2:-} --queue --json 2>/dev/null | python3 -I -c 'import json,sys; print([(q["who"], q["lane_cap"], q["next"]) for q in json.load(sys.stdin)["queue"]])' 2>&1)" = "$1" ]; }
 export HEAVY_RUN_SLOTS=2
 # 20. one unit running, another lane waits with none: the marked ticket is not set aside (--queue --json) and takes the freed slot
 WHO=x J 91; J 1; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ]"
@@ -301,6 +301,21 @@ sleep 4   # several looks (QPOLL 1 s) with the mark on it
 touch "$T/rel.1"
 waitfor "[ -e '$T/st.3' ]" && ok "22. ...and it starts when one of the lane's two ends" || bad "22. the marked ticket never started after a finish"
 reset; rm -f "$T/lock.next"
+# 23. the same across classes: the lane's one running unit is a --long one, its marked ticket is --small (the small lock's own mark),
+#     and another lane's small ticket waits with none running. The marked small ticket takes the freed small slot (one small slot)
+WHO=x CLS=--small J 91; CLS=--long J 1; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ]"
+CLS=--small J 2; p2=${BGS[-1]}; waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null"
+WHO=other CLS=--small J 4; waitfor "grep -q 'waiting up to' '$T/err.4' 2>/dev/null"
+waitfor "grep -q 'lane cap: lane1 has 1 units running on this host (cap 1 while another lane waits' '$T/err.2' 2>/dev/null" || bad "23: lane1's small ticket never stepped down before the mark"
+markj "$p2" lane1 "$T/small.lock" || bad "23: no small ticket of waiter $p2 to mark"
+waitfor "qis \"[('lane1', False, 'lane test'), ('other', False, None)]\" --small" \
+  && ok "23. a long unit running, the marked small ticket is not set aside (--small --queue --json lane_cap false)" \
+  || bad "23. the marked small ticket stays set aside: $(bash "$S" --small --queue --json 2>&1 | cut -c1-300)"
+touch "$T/rel.91"
+waitfor "[ -e '$T/st.2' ] || [ -e '$T/st.4' ]"
+[ -e "$T/st.2" ] && [ ! -e "$T/st.4" ] && ok "23. the marked small ticket takes the freed small slot while the lane's long unit runs" \
+  || bad "23. the small slot went past the mark (st.2 $([ -e "$T/st.2" ] && echo yes || echo no), st.4 $([ -e "$T/st.4" ] && echo yes || echo no))"
+reset; rm -f "$T/small.lock.next"
 
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]

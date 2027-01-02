@@ -11,12 +11,15 @@ What it pins:
   lists it first, `lane_cap: false`, and the unmarked one `lane_cap: true`); the marked one takes the slot. Red at main.
 - 22: control. A lane at its plain cap (two running, free slots) with the mark on its third ticket: it does not start; it starts when
   one of the two ends. Green at main and after the fix.
+- 23: across classes. The lane's one running unit is a --long one, the mark (the small lock's own) is on its --small ticket, and
+  another lane's small ticket waits with none running: the marked small ticket is not set aside and takes the freed small slot.
+  Added after the fix (the fix already covers it); its red is the head's suite run against the red commit's script (LANE_CAP_SCRIPT).
 
 The mark is written by the test as `--next` writes it (`ticket= who= by= at= reason=`), on the ticket named by its waiter's pid.
 
 Mutants (`tests/mutants-heavy-run-lane-cap.py`, `tests/perturb-heavy-run-lane-cap.sh`, which now takes `ONLY=<regex>`):
-L31 the exemption dropped (20, 21 go red), L32 any live mark exempts every waiter (21 goes red), L33 the marked ticket's cap raised
+L31 the exemption dropped (20, 21, 23 go red), L32 any live mark exempts every waiter (21 goes red), L33 the marked ticket's cap raised
 past the plain cap (22 goes red).
 
 Not covered: the mark written by `--next` itself (case 23 of `tests/test-heavy-run.sh` covers that path); the small and long classes
-(the step-down and the exemption are the same code in every class); the memory floor with a mark (unchanged, not re-tested here).
+beyond case 23 (the step-down and the exemption are the same code in every class); the memory floor with a mark (unchanged, not re-tested here).
