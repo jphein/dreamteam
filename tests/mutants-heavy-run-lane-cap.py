@@ -40,6 +40,10 @@ M = [
     ("L28-json-lane-cap-never-true", '*" on=lane") lcap=true ;;', '*" on=lane") ;;'),
     ("L29-json-memory-never-true", '*) m=true ;; esac', '*) ;; esac'),
     ("L30-memory-ticket-says-lane", '{ mark mem; marked=mem; }', '{ mark lane; marked=mem; }'),
+    # the ticket the lead's next mark names skips the cap-1 step-down, nothing more (2027-01-01; cases 20-22)
+    ("L31-mark-exemption-dropped", 'if mk=$(markname) && [ "$mk" = "$ME" ]; then :', 'if false; then :'),
+    ("L32-mark-exempts-every-ticket", 'if mk=$(markname) && [ "$mk" = "$ME" ]; then :', 'if mk=$(markname); then :'),
+    ("L33-mark-lifts-the-plain-cap", 'if mk=$(markname) && [ "$mk" = "$ME" ]; then :', 'if mk=$(markname) && [ "$mk" = "$ME" ]; then capnow=$((LANECAP + 1))'),
 ]
 if __name__ == "__main__":
     if sys.argv[1] == "list":

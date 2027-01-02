@@ -193,7 +193,8 @@
 #   line says "cap 1 while another lane waits with fewer units running". Strictly fewer, so two lanes at one unit each never both step
 #   aside and leave a slot idle. A set-aside ticket (its line starts with "mem": waiting for memory, on its own lane cap (on=lane)
 #   or behind the lead's next mark (on=next)) waits on something a slot will not
-#   give it, and does not count. Cap 0 stays off; cap 1 is already 1. The scan is one python3 a look, and only while it could change the
+#   give it, and does not count. The ticket the lead's next mark names is exempt from this step-down (the lead's ruling, 2027-01-01),
+#   never from the plain cap. Cap 0 stays off; cap 1 is already 1. The scan is one python3 a look, and only while it could change the
 #   answer (cap 2+, 1 <= running < cap); it fails open to the plain cap.
 # - PARALLEL CAP (2026-12-30: a lane host stood at load 25-30 on 8 cores, over the admission cap, and the largest share was one unit
 #   running four mutants at once): on a lane host (HEAVY_RUN_LANE_HOSTS), in every class, a job runs at most HEAVY_RUN_PARALLEL mutants
@@ -262,7 +263,8 @@
 # waiter that is stopped (SIGSTOP) holds every other waiter until its own --wait deadline, as a stopped head of the line
 # does, but a mark can promote it from any place. The mark is LOCK.next (one line `ticket= who= reason= by= at=`); every mark is one line in LOCK.next.log
 # (`at= by= host= class= ticket= who= reason=`). The marked ticket counts no ticket ahead of it and every other
-# waiter counts it ahead, so it takes the next free slot; nothing else changes order. It never stops a running job and
+# waiter counts it ahead, so it takes the next free slot; nothing else changes order. Its lane does not step down to cap 1 for it
+# while another lane waits (the lead's ruling, 2027-01-01); the plain lane cap and the memory floor still hold it. It never stops a running job and
 # takes one slot like any run; a waiter that wins a slot and then finds the marked ticket ahead of it gives the slot
 # back, and so does one that holds the slot over the admission cap, at each reading, while its job has not started. The mark goes when its ticket leaves the line (started, or gave up). --queue lists the marked ticket first
 # with its reason ("next" in JSON, null on the others); a waiter's still-waiting line names it.
@@ -1803,7 +1805,9 @@ while :; do
   # 2026-12-26 17:40 rule: one slot per lane while another lane waits. A lane with a unit running steps down to cap 1 while some
   # other lane has a ticket waiting for a slot here with FEWER units running than this lane (strictly fewer: two lanes at one
   # unit each never both step aside and leave a slot idle). Scanned only when it could change the answer (cap 2+, 1 <= running < cap).
-  if [ "$LANECAP" -gt 1 ] && [ "$lr" -ge 1 ] && [ "$lr" -lt "$LANECAP" ] && [ "$(lane_behind "$lr")" -gt 0 ]; then
+  # The ticket the lead's next mark names does not step down (2027-01-01): it stays under the plain cap, never a third unit.
+  if mk=$(markname) && [ "$mk" = "$ME" ]; then :
+  elif [ "$LANECAP" -gt 1 ] && [ "$lr" -ge 1 ] && [ "$lr" -lt "$LANECAP" ] && [ "$(lane_behind "$lr")" -gt 0 ]; then
     capnow=1; capwhy="cap 1 while another lane waits with fewer units running; $LANECAP when none does, HEAVY_RUN_LANE_CAP"
   fi
   if [ "$LANECAP" != 0 ] && [ "$lr" -ge "$capnow" ]; then   # the lane is at its running cap: wait without a slot, marked, so other lanes go first
