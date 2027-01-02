@@ -996,12 +996,13 @@ base; rm -f "$T/fx/scrub.saw"; WHO=quillhost run "the tool" "it misfired once mo
 { [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ -s "$T/fx/scrub.saw" ] && ! grep -qi quillhost "$T/fx/scrub.saw"; } && ok "19 the Lane cell (the filer) is not scanned: a clean row from that lane is written" || bad "19 lane cell: rc=$rc err=[$(cat "$T/err")] saw=[$(cat "$T/fx/scrub.saw" 2>/dev/null)]"
 base; run "the tool" "it read GENERIC-ONLY-HIT twice" "open"; rc=$?
 { [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'home-path' "$T/err"; } && ok "19 a generic-only finding: a note, the row is written" || bad "19 generic: rc=$rc err=[$(cat "$T/err")]"
-# a missing or failing scanner refuses (smol's Oracle HOLD on #798, Sen 16:10): gitleaks stands in where the private
-# list is absent; neither of them refuses with the hosts that have one; any other scanner failure is 3, nothing sent
+# a missing or failing scanner refuses (smol's Oracle HOLD on #798, Sen 16:10; Flow 96130328, Sen 2027-01-02 02:14: a
+# scan that did not run is an instrument zero, so gitleaks no longer stands in for the names scan): no scrub-check or
+# no private deny-list refuses (3) with the hosts that have one; any other scanner failure is 3, nothing sent
 base; STUB_SCRUB_RC=2 NOGLX="$T/none" run "the tool" "it misfired again" "open"; rc=$?
-{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'no gitleaks' "$T/err"; } && ok "19 no deny-list here and no gitleaks: refused (3) before any call" || bad "19 rc2 nogl: rc=$rc err=[$(cat "$T/err")]"
+{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'no private deny-list on this host' "$T/err"; } && ok "19 no deny-list here: refused (3) before any call" || bad "19 rc2 nogl: rc=$rc err=[$(cat "$T/err")]"
 base; SCRUB="$T/none" NOGLX="$T/none" run "the tool" "it misfired again" "open"; rc=$?
-{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'no scanner on this host' "$T/err"; } && ok "19 no scrub-check and no gitleaks on this host: refused (3) before any call" || bad "19 none: rc=$rc err=[$(cat "$T/err")]"
+{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'no scrub-check on this host' "$T/err"; } && ok "19 no scrub-check on this host: refused (3) before any call" || bad "19 none: rc=$rc err=[$(cat "$T/err")]"
 mkdir -p "$T/home/.config/dreamteam"; printf '%s\n' hosta hostb > "$T/home/.config/dreamteam/scanner-hosts"
 base; SCRUB="$T/none" NOGLX="$T/none" run "the tool" "it misfired again" "open"; rc=$?
 { [ "$rc" = 3 ] && grep -q 'hosta hostb' "$T/err"; } && ok "19 …the refusal names the hosts that have a scanner (from a private list, never this public file)" || bad "19 hosts named: rc=$rc err=[$(cat "$T/err")]"
@@ -1010,9 +1011,10 @@ for g in 0 42 1; do
   for how in rc2 none; do
     rm -f "$T/fx/gl.calls"; base
     if [ "$how" = rc2 ]; then STUB_SCRUB_RC=2 NOGLX="$GL/gitleaks" STUB_GL_RC=$g run "the tool" "it misfired again" "open"; else SCRUB="$T/none" NOGLX="$GL/gitleaks" STUB_GL_RC=$g run "the tool" "it misfired again" "open"; fi; rc=$?
-    want=0; [ "$g" = 42 ] && want=22; [ "$g" = 1 ] && want=3
-    { [ "$rc" = "$want" ] && grep -q '^dir ' "$T/fx/gl.calls" 2>/dev/null && { [ "$want" = 0 ] && [ "$(puts)" = 1 ] && grep -q 'lane and host names were NOT checked' "$T/err" || [ "$(puts)" = 0 ]; }; } \
-      && ok "19 gitleaks stands in ($how, gitleaks exit $g): $want" || bad "19 gl stand-in $how/$g: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
+    # with gitleaks on PATH (clean, a finding or failing) the names scan still did not run: 3, nothing written, gitleaks
+    # not asked to stand in (it scans secrets, never lane or host names)
+    { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && [ ! -e "$T/fx/gl.calls" ] && grep -q 'cannot be checked for lane and host names' "$T/err"; } \
+      && ok "19 the names scan did not run ($how, a gitleaks on PATH exiting $g): refused (3), nothing written" || bad "19 no names scan $how/$g: rc=$rc puts=$(puts) err=[$(cat "$T/err")]"
   done
 done
 for r in 127 137 5; do
