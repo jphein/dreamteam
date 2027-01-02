@@ -106,6 +106,8 @@ run STUB_REPLY='test-x.sh failed: "the other thing".' -- digest-audit <<< "$A"
 failed source-line && pass "…a quoted line that is not in it: the same" || fail "audit invented quote (rc=$RC out=[$OUT] err=[$ERR])"
 run STUB_REPLY='test-x.sh failed: `no such line`.' -- digest-audit <<< "$A"
 failed source-line && pass "…in backticks too" || fail "audit backticks (rc=$RC out=[$OUT] err=[$ERR])"
+run STUB_REPLY='test-x.sh failed: “the other thing”.' -- digest-audit <<< "$A"
+failed source-line && pass "…and in curly quotes" || fail "audit curly quote (rc=$RC out=[$OUT] err=[$ERR])"
 run STUB_REPLY='test-x.sh failed: “FAIL: the thing.” One suite of 60.' -- digest-audit <<< "$A"
 passed && pass "names and quotes that are in it pass (curly quotes, a closing full stop and spacing aside)" || fail "audit good (rc=$RC out=[$OUT] err=[$ERR])"
 run LC_ALL=C STUB_REPLY='test-x.sh failed — one — suite.' -- digest-audit <<< "$A"
@@ -114,9 +116,9 @@ run STUB_REPLY='The plan is in notes/other.md.' -- digest-briefing "$B"
 failed source-line && pass "digest-briefing naming a file that is not in the briefing: local-failed:source-line" || fail "briefing (rc=$RC out=[$OUT] err=[$ERR])"
 run STUB_REPLY='nothing here' -- triage "q" <<< "scripts/a.sh"
 failed source-line && pass "triage naming nothing from the list: local-failed:source-line" || fail "triage tag (rc=$RC err=[$ERR])"
-n=0; for r in 'Here is a message' $'fix: do it\nno blank line' $'```\nfix: do it\n```' "fix: $(printf 'x%.0s' $(seq 70))" 'thing(x): do it' 'fix:do it' 'fix: '; do
+n=0; for r in 'Here is a message' $'fix: do it\nno blank line' $'```\nfix: do it\n```' "fix: $(printf 'x%.0s' $(seq 68))" 'thing(x): do it' 'fix:do it' 'fix: '; do
   run STUB_REPLY="$r" -- commit-stub <<< "+added"; failed format && n=$((n+1)) || fail "commit-stub [${r:0:30}] (rc=$RC out=[$OUT] err=[$ERR])"; done
-[ "$n" = 7 ] && pass "commit-stub that is not a conventional commit: 3, no header, local-failed:format (7 shapes)"
+[ "$n" = 7 ] && pass "commit-stub that is not a conventional commit: 3, no header, local-failed:format (7 shapes, a subject of 73 characters among them)"
 n=0; for r in 'fix: do it' 'feat(scope)!: do it' $'docs(a/b): do it\n\n- one\n- two' "fix: $(printf 'x%.0s' $(seq 67))"; do
   run STUB_REPLY="$r" -- commit-stub <<< "+added"; passed && n=$((n+1)) || fail "commit-stub good [${r:0:30}] (rc=$RC err=[$ERR])"; done
 [ "$n" = 4 ] && pass "a conventional commit passes (72 characters and a breaking mark included)"
