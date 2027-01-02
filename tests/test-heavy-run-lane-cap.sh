@@ -254,5 +254,68 @@ exec 7>&-
 waitfor "[ -e '$T/st.1' ]" && ok "19. and it starts when the lock is let go" || bad "19. it never started after the lock was let go: $(tr '\n' '|' < "$T/err.1" | cut -c1-200)"
 reset
 
+# 20-22. (2027-01-01) a slot freed while the lead's next mark named a lane's ticket, but that lane had one unit running and another lane
+#     waited with none: the marked ticket stepped down to cap 1 (set aside on=lane, so it counted nowhere) and an older ticket of
+#     another lane took the slot. The marked ticket skips the step-down; it stays under the plain cap, and the lane's other tickets
+#     still step down. markj PID WHO: the lead's mark on the live ticket of waiter PID, written as --next writes it.
+markj() { local lk=${3:-$T/lock} t; t=$(cd "$lk.queue" 2>/dev/null && ls | grep -E "^[0-9]{20}\.$1\.[0-9]+$"); [ -n "$t" ] || return 1
+  printf 'ticket=%s who=%s by=lead at=%s reason=%s\n' "$t" "$2" "$(date +%Y-%m-%dT%H:%M:%S%z)" "lane test" > "$lk.next"; }
+qis() { [ "$(bash "$S" ${2:-} --queue --json 2>/dev/null | python3 -I -c 'import json,sys; print([(q["who"], q["lane_cap"], q["next"]) for q in json.load(sys.stdin)["queue"]])' 2>&1)" = "$1" ]; }
+export HEAVY_RUN_SLOTS=2
+# 20. one unit running, another lane waits with none: the marked ticket is not set aside (--queue --json) and takes the freed slot
+WHO=x J 91; J 1; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ]"
+J 2; p2=${BGS[-1]}; waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null"
+WHO=other J 4; waitfor "grep -q 'waiting up to' '$T/err.4' 2>/dev/null"
+waitfor "grep -q 'lane cap: lane1 has 1 units running on this host (cap 1 while another lane waits' '$T/err.2' 2>/dev/null" || bad "20: lane1's second never stepped down before the mark"
+markj "$p2" lane1 || bad "20: no ticket of waiter $p2 to mark"
+waitfor "qis \"[('lane1', False, 'lane test'), ('other', False, None)]\"" \
+  && ok "20. --queue --json: the marked ticket of a lane with one unit running is not set aside (lane_cap false)" \
+  || bad "20. the marked ticket stays set aside: $(bash "$S" --queue --json 2>&1 | cut -c1-300)"
+touch "$T/rel.91"
+waitfor "[ -e '$T/st.2' ] || [ -e '$T/st.4' ]"
+[ -e "$T/st.2" ] && [ ! -e "$T/st.4" ] && ok "20. the marked ticket takes the freed slot although another lane waits with none running" \
+  || bad "20. the freed slot went past the mark (st.2 $([ -e "$T/st.2" ] && echo yes || echo no), st.4 $([ -e "$T/st.4" ] && echo yes || echo no))"
+reset; rm -f "$T/lock.next"
+# 21. the same with two tickets of the lane waiting: only the marked one skips the step-down; the unmarked one stays set aside
+WHO=x J 91; J 1; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ]"
+J 2; waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null"
+J 3; p3=${BGS[-1]}; waitfor "grep -q 'waiting up to' '$T/err.3' 2>/dev/null"
+WHO=other J 4; waitfor "grep -q 'waiting up to' '$T/err.4' 2>/dev/null"
+waitfor "grep -q 'cap 1 while another lane waits' '$T/err.2' 2>/dev/null && grep -q 'cap 1 while another lane waits' '$T/err.3' 2>/dev/null" || bad "21: lane1's two waiters never stepped down"
+markj "$p3" lane1 || bad "21: no ticket of waiter $p3 to mark"
+waitfor "qis \"[('lane1', False, 'lane test'), ('lane1', True, None), ('other', False, None)]\"" \
+  && ok "21. only the marked ticket skips the step-down: the lane's unmarked ticket stays set aside (on=lane)" \
+  || bad "21. queue: $(bash "$S" --queue --json 2>&1 | cut -c1-300)"
+touch "$T/rel.91"
+waitfor "[ -e '$T/st.3' ] || [ -e '$T/st.2' ] || [ -e '$T/st.4' ]"
+[ -e "$T/st.3" ] && [ ! -e "$T/st.2" ] && [ ! -e "$T/st.4" ] && ok "21. the marked ticket takes the slot; the unmarked one and the other lane's wait" \
+  || bad "21. st.3 $([ -e "$T/st.3" ] && echo yes || echo no), st.2 $([ -e "$T/st.2" ] && echo yes || echo no), st.4 $([ -e "$T/st.4" ] && echo yes || echo no)"
+reset; rm -f "$T/lock.next"
+# 22. at the plain cap (two units running, free slots) the marked ticket still waits: the mark never gives a lane a third unit
+export HEAVY_RUN_SLOTS=4
+J 1; J 2; waitfor "[ -e '$T/st.1' ] && [ -e '$T/st.2' ]"
+J 3; p3=${BGS[-1]}; neg 3 || bad "22: the third was not held by the lane cap"
+markj "$p3" lane1 || bad "22: no ticket of waiter $p3 to mark"
+sleep 4   # several looks (QPOLL 1 s) with the mark on it
+[ ! -e "$T/st.3" ] && ok "22. a marked ticket of a lane at its plain cap (2 running, free slots) does not start" || bad "22. the mark gave the lane a third unit"
+touch "$T/rel.1"
+waitfor "[ -e '$T/st.3' ]" && ok "22. ...and it starts when one of the lane's two ends" || bad "22. the marked ticket never started after a finish"
+reset; rm -f "$T/lock.next"
+# 23. the same across classes: the lane's one running unit is a --long one, its marked ticket is --small (the small lock's own mark),
+#     and another lane's small ticket waits with none running. The marked small ticket takes the freed small slot (one small slot)
+WHO=x CLS=--small J 91; CLS=--long J 1; waitfor "[ -e '$T/st.91' ] && [ -e '$T/st.1' ]"
+CLS=--small J 2; p2=${BGS[-1]}; waitfor "grep -q 'waiting up to' '$T/err.2' 2>/dev/null"
+WHO=other CLS=--small J 4; waitfor "grep -q 'waiting up to' '$T/err.4' 2>/dev/null"
+waitfor "grep -q 'lane cap: lane1 has 1 units running on this host (cap 1 while another lane waits' '$T/err.2' 2>/dev/null" || bad "23: lane1's small ticket never stepped down before the mark"
+markj "$p2" lane1 "$T/small.lock" || bad "23: no small ticket of waiter $p2 to mark"
+waitfor "qis \"[('lane1', False, 'lane test'), ('other', False, None)]\" --small" \
+  && ok "23. a long unit running, the marked small ticket is not set aside (--small --queue --json lane_cap false)" \
+  || bad "23. the marked small ticket stays set aside: $(bash "$S" --small --queue --json 2>&1 | cut -c1-300)"
+touch "$T/rel.91"
+waitfor "[ -e '$T/st.2' ] || [ -e '$T/st.4' ]"
+[ -e "$T/st.2" ] && [ ! -e "$T/st.4" ] && ok "23. the marked small ticket takes the freed small slot while the lane's long unit runs" \
+  || bad "23. the small slot went past the mark (st.2 $([ -e "$T/st.2" ] && echo yes || echo no), st.4 $([ -e "$T/st.4" ] && echo yes || echo no))"
+reset; rm -f "$T/small.lock.next"
+
 echo "heavy-run lane cap: $pass passed, $fail failed"
 [ "$fail" = 0 ]
