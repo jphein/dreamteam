@@ -11,6 +11,7 @@ trap '[ -n "$HOLD" ] && kill "$HOLD" 2>/dev/null; chmod -R u+rwx "$TMP" 2>/dev/n
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
+HOME0=$HOME UV0=$(command -v uv)   # the real uv, for 8.14 and 8.15 only
 export HOME="$TMP/home"
 mkdir -p "$TMP/bin" "$HOME"
 cat > "$TMP/bin/uv" <<EOF
@@ -106,7 +107,7 @@ fresh; touch "$TMP/fail-uv"; run --commit; rm -f "$TMP/fail-uv"
 
 # 8. a run stopped in the middle of a removal (Flow f05bfb5f): uv's index still names the entry, so half of one under its own
 #    name would be installed as it is. The entry leaves its name in one rename first. `rm` here deletes one file, then kills the run.
-T="$C/.reclaim-trash"
+T="$A/.reclaim-trash"   # inside archive-v0, so always on the entries' own mount (Flow 28f696f6); it is never counted as an entry
 mkdir -p "$TMP/cut"
 cat > "$TMP/cut/rm" <<'EOF'
 #!/usr/bin/env bash
@@ -120,7 +121,7 @@ fresh; PATH="$TMP/cut:$PATH" run --commit
 { [ $rc = 137 ] && [ ! -e "$A/orphan" ] && whole orphan2; } && ok "8.1 stopped midway: the entry is gone from its name, the next one is whole" || bad "8.1 ($rc: $(ls "$A/orphan/pkg" 2>&1 | tr '\n' ' '))"
 [ -e "$T/orphan/pkg/__init__.py" ] && ok "8.2 control: that run was stopped with files still to delete" || bad "8.2 no half entry in the trash"
 run
-{ [ $rc = 0 ] && has "1 left by a stopped run" && [ -e "$T/orphan" ]; } && ok "8.3 a dry run names what was left and removes nothing" || bad "8.3 ($rc: $out)"
+{ [ $rc = 0 ] && has "1 of 5 entries eligible" && has "1 left by a stopped run" && [ -e "$T/orphan" ]; } && ok "8.3 a dry run names what was left and removes nothing" || bad "8.3 ($rc: $out)"
 run --commit
 { [ $rc = 0 ] && [ ! -e "$T" ] && [ ! -e "$A/orphan2" ] && has "1 of 5 entries removed" && has "1 left by a stopped run cleared"; } && ok "8.4 the next run clears it and goes on" || bad "8.4 ($rc: $out)"
 run --commit
@@ -134,7 +135,7 @@ for form in link file; do
   rm -f "$T"; rm -rf "$TMP/mine"
 done
 fresh; chmod 555 "$A"; run --commit; chmod 755 "$A"
-{ [ $rc = 1 ] && has "removing orphan failed" && whole orphan && whole orphan2 && has "0 of 6 entries removed"; } && ok "8.7 an entry that cannot be moved stays whole and is named" || bad "8.7 ($rc: $out)"
+{ [ $rc = 1 ] && has "2 not moved out of archive-v0 in one step (the first: orphan;" && ! has "removing" && whole orphan && whole orphan2 && has "0 of 6 entries removed"; } && ok "8.7 an entry that cannot be moved stays whole and is named" || bad "8.7 ($rc: $out)"
 fresh; chmod 555 "$A/orphan/pkg"; run --commit
 { [ $rc = 1 ] && has "removing orphan failed" && [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ]; } && ok "8.8 one that cannot be deleted is named and not left under its name" || bad "8.8 ($rc: $out)"
 run --commit
@@ -143,6 +144,72 @@ chmod -R u+rwx "$T" 2>/dev/null
 fresh; mkdir -p "$T/orphan"; ( flock -s 9; sleep 30 ) 9< "$C/.lock" & HOLD=$!; sleep 0.3; run --commit
 { [ $rc = 0 ] && has "uv is running" && [ -d "$T/orphan" ]; } && ok "8.10 under a held cache lock the trash is left too" || bad "8.10 ($rc: $out)"
 kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; HOLD=""
+fresh; mkdir -p "$T/orphan/pkg"; echo x > "$T/orphan/pkg/mod.py"; chmod 555 "$T/orphan/pkg"; run --commit; chmod 755 "$T/orphan/pkg"
+{ [ $rc = 1 ] && whole orphan && [ ! -e "$A/orphan2" ] && has "1 left by a stopped run not cleared" && has "1 not moved out of archive-v0 in one step (the first: orphan;" \
+  && has "a leftover of the same name in $T"; } && ok "8.11 a leftover that cannot be cleared keeps its namesake whole, and the hint names it" || bad "8.11 ($rc: $out)"
+rm -rf "$T"
+fresh; entry .odd; run --commit
+{ [ $rc = 0 ] && [ ! -e "$A/.odd" ] && has "3 of 7 entries removed"; } && ok "8.12 only the trash is no entry: another dot-directory is judged like the rest" || bad "8.12 ($rc: $out)"
+# `uv cache prune` deletes what the index does not name in archive-v0, the trash too (probed, uv 0.13.9). That is safe because it
+# waits for the cache lock, and the lock is held for everything done in the trash. Both halves are pinned here.
+mkdir -p "$TMP/peek"
+for c in rm python3; do
+  printf '#!/usr/bin/env bash\nflock -n -s "%s/.lock" true && l=free || l=held\necho "%s $l ${*: -1}" >> "%s/peeks"\nexec %q "$@"\n' "$C" "$c" "$TMP" "$(command -v "$c")" > "$TMP/peek/$c"
+done
+cat > "$TMP/peek/uv" <<EOF
+#!/usr/bin/env bash
+flock -n -s "$C/.lock" true && l=free || l=held
+[ -e "$T" ] && t=trash || t=none
+echo "uv \$l \$t" >> "$TMP/peeks"
+EOF
+chmod +x "$TMP/peek/"*
+fresh; mkdir -p "$T/left"; /usr/bin/rm -f "$TMP/peeks"; PATH="$TMP/peek:$PATH" run --commit
+want="rm held $T|python3 held $T/orphan|rm held $T/orphan|python3 held $T/orphan2|rm held $T/orphan2|uv free none|"
+got=$(tr '\n' '|' < "$TMP/peeks")
+{ [ $rc = 0 ] && [ "$got" = "$want" ]; } && ok "8.13 the cache lock is held for every move into the trash and every delete there, and free with the trash gone when uv's prune starts" || bad "8.13 ($rc: $got)"
+ruv() { HOME="$HOME0" UV_CACHE_DIR="$C" UV_NO_CONFIG=1 timeout -k 5 "$1" "$UV0" "${@:2}" > /dev/null 2>&1; }
+if [ -n "$UV0" ] && ruv 20 --version; then
+  fresh; mkdir -p "$T/half"; echo x > "$T/half/mod.py"
+  ( flock -x 9; exec sleep 30 ) 9< "$C/.lock" & HOLD=$!; sleep 0.3
+  ruv 4 cache prune; r1=$?; [ -f "$T/half/mod.py" ] && k=kept || k=gone
+  kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; HOLD=""
+  { [ $r1 = 124 ] && [ $k = kept ]; } && ok "8.14 the real uv cache prune waits while the lock is held, the trash is untouched" || bad "8.14 (rc $r1, trash $k)"
+  ruv 60 cache prune; r2=$?
+  { [ $r2 = 0 ] && [ ! -e "$T" ]; } && ok "8.15 control: with the lock free it runs and clears the trash" || bad "8.15 (rc $r2: $(ls -A "$A" | tr '\n' ' '))"
+else echo "SKIP: 8.14-8.15 need a real uv"; fi
+
+# 9. an entry leaves in one rename or not at all (Flow 2e790020). `mv` copies and then deletes when a rename is refused, which a
+#    mount does. archive-v0 on a disk of its own, or a bind mount, is reclaimed like any other: the trash is inside it (Flow 28f696f6).
+mkdir -p "$TMP/slow"
+cat > "$TMP/slow/mv" <<'EOF'
+#!/usr/bin/env bash
+/usr/bin/find "${@: -2:1}" -name mod.py -delete
+kill -KILL "$PPID"
+EOF
+chmod +x "$TMP/slow/mv"
+fresh; PATH="$TMP/slow:$PATH" run --commit
+{ [ $rc = 0 ] && [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ] && has "2 of 6 entries removed"; } && ok "9.1 no command that could copy moves an entry" || bad "9.1 ($rc: $(ls "$A/orphan/pkg" 2>&1 | tr '\n' ' '))"
+fresh; chmod 555 "$A"; PATH="$TMP/slow:$PATH" run --commit; chmod 755 "$A"
+{ [ $rc = 1 ] && whole orphan && whole orphan2 && has "2 not moved" && has "is archive-v0 not writable" && has "is $T a mount of its own"; } && ok "9.1b nor is one tried after a refused rename" || bad "9.1b ($rc: $out)"
+box=(/usr/bin/bwrap --dev-bind / / --bind "$TMP/other" "$A")
+mounted() { out=$("${box[@]}" bash "$S" "$@" 2>"$TMP/err"); rc=$?; }
+rm -rf "$TMP/other"; mkdir -p "$TMP/other"
+if [ -x /usr/bin/bwrap ] && "${box[@]}" true 2>/dev/null; then
+  fresh; rm -rf "$TMP/other"; mv -T "$A" "$TMP/other"; mkdir "$A"; A0=$A; A="$TMP/other"
+  mounted --commit
+  { [ $rc = 0 ] && [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ] && has "2 of 6 entries removed" && ! has "not moved"; } \
+    && ok "9.2 archive-v0 that is a mount is reclaimed too" || bad "9.2 ($rc: $out)"
+  { whole linked && whole recent && whole symlinked && [ ! -e "$A/.reclaim-trash" ] && [ ! -e "$C/.reclaim-trash" ]; } && ok "9.3 the entries in use stay whole and no trash is left" || bad "9.3 $(ls -A "$A" "$C" | tr '\n' ' ')"
+  mounted
+  { [ $rc = 0 ] && has "0 of 4 entries eligible"; } && ok "9.4 control: the script sees the entries through the mount" || bad "9.4 ($rc: $out)"
+  A=$A0; rm -rf "$TMP/other"
+  fresh; A0=$A; box=(/usr/bin/bwrap --dev-bind / / --bind "$A" "$A"); mounted --commit
+  { [ $rc = 0 ] && [ ! -e "$A/orphan" ] && [ ! -e "$A/orphan2" ] && has "2 of 6 entries removed"; } && ok "9.5 the same for a bind mount of the directory onto itself" || bad "9.5 ($rc: $out)"
+  fresh; mkdir -p "$T" "$TMP/far"; box=(/usr/bin/bwrap --dev-bind / / --bind "$TMP/far" "$T"); mounted --commit
+  { [ $rc = 1 ] && whole orphan && whole orphan2 && has "0 of 6 entries removed" && has "2 not moved" && has "a mount of its own" && ! has "removing" && [ -z "$(ls -A "$TMP/far")" ]; } \
+    && ok "9.6 a trash that is a mount of its own: every entry stays whole, no copy, rc 1, and it says why" || bad "9.6 ($rc: $out)"
+  rm -rf "$T" "$TMP/far"
+else echo "SKIP: 9.2-9.6 need a mount without root (bwrap)"; fi
 
 echo "lanehost-uv-reclaim: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
