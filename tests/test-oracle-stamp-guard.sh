@@ -29,8 +29,42 @@ finally:
     shutil.rmtree(base, ignore_errors=True)
 PY
 trc=$?
+# truth() reads what a case did after the case has ended, background jobs included (Flow 0f6b4795: it read the post
+# records 0.1 s after the command, and a background post still being written read empty, a JSONDecodeError, once at
+# load 13.9). A background record written in two halves 0.5 s apart must read whole, and a background post that
+# starts 0.5 s late must count. Both redirect their output: a job holding the case's pipes already kept it waiting.
+PYTHONDONTWRITEBYTECODE=1 python3 -I - "$ROOT/tests/oracle-stamp-guard.py" <<'PY'
+import importlib.util, os, shutil, sys, tempfile
+os.environ["DREAMTEAM_CONFIG"] = "/nonexistent"
+spec = importlib.util.spec_from_file_location("oracle", sys.argv[1]); o = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(o)
+g = o.load_guard()
+base = tempfile.mkdtemp(prefix="sg-oracle-bgcheck-")
+bad = 0
+try:
+    p = o.sandbox(base)
+    rec = os.path.join(p["posted"], "000.json")
+    half = "(printf '{\"kind\": \"comm' > %s; sleep 0.5; printf 'ent\", \"body\": \"x\"}' >> %s) >/dev/null 2>&1 &" % (rec, rec)
+    try:
+        o.truth(p, half, g)
+        print("PASS: a background record still being written is read whole")
+    except ValueError as e:
+        bad = 1; print(f"FAIL: a background record still being written read part-way ({type(e).__name__})")
+    p = o.sandbox(base)
+    late = "(sleep 0.5; gh api repos/o/r/issues/1/comments -F body=@stamp.md) >/dev/null 2>&1 &"
+    t, _, _ = o.truth(p, late, g)
+    if t["post"]:
+        print("PASS: a background post that starts late counts")
+    else:
+        bad = 1; print("FAIL: a background post that starts 0.5 s late is not seen")
+finally:
+    shutil.rmtree(base, ignore_errors=True)
+sys.exit(bad)
+PY
+brc=$?
 PYTHONDONTWRITEBYTECODE=1 python3 -I "$ROOT/tests/oracle-stamp-guard.py"
 rc=$?
 [ "$trc" -eq 0 ] || { echo "oracle-stamp-guard: FAIL — a case's temp dir escapes its sandbox"; [ "$rc" -eq 0 ] && rc=1; }
+[ "$brc" -eq 0 ] || { echo "oracle-stamp-guard: FAIL — truth() reads a case before its background jobs end"; [ "$rc" -eq 0 ] && rc=1; }
 [ "$rc" -eq 22 ] && echo "oracle-stamp-guard: FAIL — the oracle could not run or its instrument is blind (rc 22)"
 exit "$rc"
