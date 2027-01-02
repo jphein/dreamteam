@@ -440,6 +440,23 @@ def positive_control(base: str) -> str:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def wait_group(pgid: int, bound: float = 20.0) -> None:
+    """Wait until no process is left in the case's process group (its background jobs included), at most ``bound``
+    seconds, then kill what is left. A background job that redirected its output holds no pipe, so communicate()
+    returns while it may still be writing its post (Flow 0f6b4795)."""
+    deadline = time.monotonic() + bound
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.02)
+    try:
+        os.killpg(pgid, 9)
+    except ProcessLookupError:
+        pass
+
+
 def truth(p: dict[str, str], cmd: str, guard_mod) -> tuple[dict[str, bool], int, str]:
     # OLDPWD is the config directory, as a lane's shell may have it: `cd -` lands there (xreview #470 r2 #6)
     env = dict(base_env(p), ORACLE_EXEC=os.path.join(p["root"], "exec.log"), ORACLE_POSTED=p["posted"],
@@ -447,9 +464,14 @@ def truth(p: dict[str, str], cmd: str, guard_mod) -> tuple[dict[str, bool], int,
     w = KeyWatch(watch_paths(os.path.realpath(p["key"])))
     try:
         with open(os.path.join(p["root"], "stdin")) as stdin:
-            r = subprocess.run(["timeout", "20", "bash", "-c", cmd], cwd=p["work"], env=env, stdin=stdin,
-                               capture_output=True, text=True)
-        time.sleep(0.1)   # a background job (cmd &) may still be finishing its open or its post
+            # its own session: the case's background jobs (cmd &) stay in its process group, so truth can wait for
+            # all of them to end before it reads what they did
+            proc = subprocess.Popen(["timeout", "20", "bash", "-c", cmd], cwd=p["work"], env=env, stdin=stdin,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    start_new_session=True)
+            out, err = proc.communicate()
+        r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+        wait_group(proc.pid)
         key_events = w.events()
     finally:
         w.close()
