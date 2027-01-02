@@ -674,7 +674,7 @@ if command -v strace >/dev/null 2>&1 && strace -qq -o /dev/null true 2>/dev/null
     env DREAMTEAM_UNPUSHED_LOCAL_ONLY="$ALLOW" DREAMTEAM_UNPUSHED_ROOTS="$ROOTBASE" DREAMTEAM_NOW="$NOW" XDG_STATE_HOME="$XDG" DREAMTEAM_CHECKS_DIR="$CHK" \
     DREAMTEAM_MAIL_CMD="$T/bin/mail" DREAMTEAM_LEAD_MAIL=lead DREAMTEAM_REPO_OWNERS="$T/cfg/owners.tsv" DREAMTEAM_CHECK_HOST=familiar HOME="$T" bash "$S" --json > "$T/mx.out" 2> "$T/mx.err"
   writes=$(grep -E 'O_WRONLY|O_RDWR|O_CREAT|mkdir|rename|link|unlink' "$T/mx.strace" | grep -v ENOENT)
-  printf '%s\n' "$writes" | grep -q "$C/real-ck/unpushed-commits" && printf '%s\n' "$writes" | grep -q "$C/real-st/dreamteam/unpushed-commits" && ok || bad "positive control: the strace shows no write under the canonical names (the instrument is blind): $(printf '%s\n' "$writes" | head -n 3)"
+  grep -q "$C/real-ck/unpushed-commits" <<< "$writes" && grep -q "$C/real-st/dreamteam/unpushed-commits" <<< "$writes" && ok || bad "positive control: the strace shows no write under the canonical names (the instrument is blind): $(printf '%s\n' "$writes" | head -n 3)"
   # mkdir -p walks relative components in the kernel, so strace cannot name its path: the argument it was given is logged by a stub (positive control: the canonical one)
   grep -qF "$C/real-st/dreamteam" "$T/mkdir.log" && ok || bad "positive control: the mkdir stub did not see the canonical state dir: $(cat "$T/mkdir.log")"
   grep -qF -e "alias-st" -e "alias-ck" "$T/mkdir.log" && bad "mkdir was given the spelling that was not judged: $(cat "$T/mkdir.log")" || ok
