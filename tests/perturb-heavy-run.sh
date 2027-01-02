@@ -209,5 +209,21 @@ mutant "record: write failure kills" '2>/dev/null || echo "heavy-run: cannot wri
 mutant "record: none on a memory give-up" '(now $(memavail) MB); CMD not run" >&2; jobrec 75 $((SECONDS - t_in)) 0 "$@"; exit 75; }' '(now $(memavail) MB); CMD not run" >&2; exit 75; }'
 mutant "record: slot 1 holder only" '  local k h p w' '  local k h p w SLOTS=1'   # the loop line has 6 sites: shadow SLOTS inside holder_who
 mutant "record: default path"       '${HEAVY_RUN_JOBLOG:-$HOME/.local/state/heavy-run/jobs.log}' '${HEAVY_RUN_JOBLOG:-$HOME/.cache/jobs.log}'
+# MUTANT-OK GATE HOSTS (Flow 654c8f86; r2: host-owned, narrow-only, never over ssh)
+mutant "mutant-ok: list ignored"    'for m in "${FL[@]}"; do [ "$(ident "$m")" != "$tgt" ] || mok=1; done; fi' 'for m in "${FL[@]}"; do [ "$(ident "$m")" != "$tgt" ] || mok=0; done; fi'
+mutant "mutant-ok: any gate host"   'for m in "${FL[@]}"; do [ "$(ident "$m")" != "$tgt" ] || mok=1; done' 'for m in "${FL[@]}"; do mok=1; done'
+mutant "mutant-ok: auto lifts too"  'if [ "$HOST" != auto ]; then for m in' 'if true; then tgt=${tgt:-$MYID}; for m in'
+mutant "mutant-ok: raw names"       'for m in "${FL[@]}"; do [ "$(ident "$m")" != "$tgt" ]' 'for m in "${FL[@]}"; do [ "$m" != "$tgt" ]'
+mutant "mutant-ok: no host list"    'mutokfile; hostlist "$MUTOK_FILE" "$MF"; FL=("${HL[@]}")' 'mutokfile; read -r -a FL <<< "$MF"'
+mutant "mutant-ok: over ssh"        'HEAVY_RUN_MAX_PAYLOAD; do   # never the mutant-ok set' 'HEAVY_RUN_MAX_PAYLOAD HEAVY_RUN_MUTANT_HOSTS; do   # never the mutant-ok set'
+mutant "mutant-ok: env widens"      'if [ "$HOST" != auto ]; then for m in "${FL[@]}"; do' 'if [ "$HOST" != auto ]; then for m in "${FL[@]}" "${NL[@]}"; do'
+mutant "mutant-ok: narrow ignored"  '[ "$mok" = 1 ] && [ -n "${HEAVY_RUN_MUTANT_HOSTS+set}" ]' '[ "$mok" = 1 ] && false'
+mutant "mutant-ok: any owner"       '[ "${m% *}" = "$MUTOK_OWNER" ] ||' 'true ||'
+mutant "mutant-ok: others may write" '[ $(( 8#${m#* } & 8#022 )) -eq 0 ] ||' 'true ||'
+mutant "mutant-ok: lead host listed" '[ "$(ident "$MUTOK_NEVER")" != "$tgt" ] ||' 'true ||'
+mutant "mutant-ok: file from env"   'MUTOK_FILE=/etc/heavy-run/mutant-ok-hosts' 'MUTOK_FILE=${HEAVY_RUN_MUTOK_FILE:-/etc/heavy-run/mutant-ok-hosts}'
+mutant "mutant-ok: owner from env"  'MUTOK_OWNER=0' 'MUTOK_OWNER=${HEAVY_RUN_MUTOK_OWNER:-0}'
+mutant "mutant-ok: any file kind"   'if [ -L "$MUTOK_FILE" ] || [ ! -f "$MUTOK_FILE" ]; then' 'if false; then'
+mutant "mutant-ok: bad entry stops all" 'e=$( (hostlist "$MUTOK_FILE" "$MF") 2>&1 >/dev/null ) ||' 'true ||'
 echo "$n mutants, problems=$problems"
 [ $problems -eq 0 ]
