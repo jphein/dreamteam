@@ -753,6 +753,22 @@ t "our left text, Enter taken but the notice still up over an empty box: bounced
 t "…once per 30 min on this path too: the next run sends no key and says when it tries again" bash -c '[ "$(grep -c "^tmux send-keys" "$1")" = 0 ] && grep -q "fx-seat (seat wall: tried 0 min ago, next try in 30 min)" <<<"$2"' _ "$T/tmux.log" "$(L)"
 sstart; sreal   # no second pane file: our text is still in the box after Enter, the notice up
 t "our left text still in the box after Enter, the notice up: bounced" bash -c 'grep -q "fx-seat (seat wall: our continue was left in its box, Enter pressed, bounced: the notice is still up" <<<"$1"' _ "$(L)"
+# Flow 1b956011 (Oracle r2 on PR 736, lows): the Enter-alone read-back's other cases, each with the notice still up.
+# The box back to Claude Code's FAINT placeholder (the bounced message put back): bounced (mutant 2 survived).
+sstart; cp "$SEATFX" "$T/seatpane.second"; sreal
+t "our left text, Enter taken, the faint placeholder back in the box under the notice: bounced" bash -c 'grep -q "fx-seat (seat wall: our continue was left in its box, Enter pressed, bounced: the notice is still up" <<<"$1"' _ "$(L)"
+# A working marker in the footer with the notice still up: the key was taken and the lane works: resumed (mutant 4).
+{ cat "$T/seatpane.emptied"; printf '%s\n' '✢ Wibbling… (3m 49s · ↓ 17.0k tokens)'; } > "$T/seatpane.workup"
+t "…the working fixture: look() reads it working, with the notice still up" python3 -I -c 'import sys
+sys.path.insert(0, sys.argv[2]); import quota_resume as q
+v = q.look(open(sys.argv[1], encoding="utf-8").read())
+sys.exit(not (v is not None and v["working"] and v["seat"]))' "$T/seatpane.workup" "$ROOT/scripts"
+sstart; cp "$T/seatpane.workup" "$T/seatpane.second"; sreal
+t "our left text, Enter taken, the lane working though the notice is still up: resumed" bash -c 'grep -q "fx-seat (seat wall: our continue was left in its box, Enter pressed, resumed)" <<<"$1"' _ "$(L)"
+# Someone else's TYPED text in the box with the notice still up: changed, never "resumed" (the report only; no key).
+sed 's/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/words someone else typed/' "$SEATFX" > "$T/seatpane.other"
+sstart; cp "$T/seatpane.other" "$T/seatpane.second"; sreal
+t "our left text, Enter taken, other typed text in the box under the notice: changed, not resumed, no second key" bash -c 'grep -q "fx-seat (seat wall: our continue was left in its box, Enter pressed, changed: the notice is still up and the box holds other text)" <<<"$1" && ! grep -q "Enter pressed, resumed" <<<"$1" && [ "$(grep -c "^tmux send-keys" "$2")" = 1 ]' _ "$(L)" "$T/tmux.log"
 for near in 'continue (seat wall)' 'continue (seat wall) [07:12:03] and more' 'please continue (seat wall) [07:12:03]' 'continue (auto-resume: per-seat usage wall, a seat serves again)' 'continue (auto-resume: per-seat usage wall, a seat serves again) [07:12:03] and more' 'please continue (auto-resume: per-seat usage wall, a seat serves again) [07:12:03]'; do
   sed "s/\x1b\[2mcontinue (Sen: pick up issue 339 from your HANDOFF)\x1b\[0m/$near/" "$SEATFX" > "$T/seatpane"
   sstart; working_pane "$T/seatpane.second"; sreal
