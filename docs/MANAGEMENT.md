@@ -222,6 +222,25 @@ then main was merged in, and a new gate line and restamp followed.
 "All comments must be resolved" as its own exit with the open thread ids, so a merge never tries to resolve threads
 itself. Tracked as Flow row 84fb2cfb, due 2026-12-31.
 
+## 11. A merge rerun for a PR that moves hook lines runs every suite aimed at that hook (2027-01-01)
+
+**Rule (lead, 2027-01-01):** when a PR changes a hook, and so moves its lines, the merger's rerun at the merged tree
+includes every anchors suite and every perturb suite under `hooks/tests/` that targets that hook, not only the PR's own
+suites. A mutant reported NOT APPLIED is red, the same as a failing unit (CLAUDE.md, Testing: a mutant that is not
+applied tests nothing).
+
+**Why.** On 2027-01-01 a PR moved a bail-out line in a hook. Its merge rerun ran the PR's own suites, which passed, but
+not the anchors suite of another perturb table aimed at the same hook. After the merge one mutant of that table no
+longer applied to the moved line, and main stayed red on that anchors suite until a test-only re-anchor PR landed.
+
+**How.** Before queuing the rerun, `grep -l <hook file name> hooks/tests/*` lists the suites; every `perturb-*` and
+every anchors suite in that list joins the rerun. A table too long for one run is split into parts; a shorter form
+needs the lead's word on the PR.
+
+**Mechanism.** None yet (2027-01-01). The rule is written here. The candidate: the merge script lists those suites
+from the hooks the PR changes and refuses a rerun line that does not name them. Tracked as Flow row af94aaf7, due
+2027-01-08.
+
 ## Sources
 
 1. Andrew S. Grove, *High Output Management*, Random House, 1983 (leverage, task-relevant maturity, indicators, one-on-ones).
