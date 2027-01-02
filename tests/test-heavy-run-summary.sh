@@ -128,7 +128,8 @@ bash "$S" --failed "$T/logs/plain.log" > /dev/null 2>"$T/err"; rc=$?
 bash "$S" --failed "$T/logs/none.log" > /dev/null 2>"$T/err"; rc=$?
 [ $rc = 22 ] && grep -q "^heavy-run: .*none.log" "$T/err" && ok "--failed of a missing log: 22, said" || bad "--failed missing rc $rc"
 
-hrt() { timeout -k 5 60 bash "$S" --wait 5 --who t-sum "$@"; }   # a hang is a FAIL, never a stalled suite (timeout signals its process group)
+# the shell between them is on purpose: a run whose parent is timeout(1) says so on stderr (test-heavy-run-timeout-parent.sh)
+hrt() { timeout -k 5 60 bash -c 'bash "$@"; exit $?' hrt "$S" --wait 5 --who t-sum "$@"; }   # a hang is a FAIL, never a stalled suite (timeout signals its process group)
 # 6. xreview r1 of #633. (1) the run again drops exactly the --summary LOG the parser took, by position: an option
 #    VALUE that reads "--summary" or "--" stays, and the run never re-enters --summary
 nstart() { grep -c '^heavy-run: --summary run ' "$1"; }
