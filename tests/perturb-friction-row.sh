@@ -250,4 +250,8 @@ m "r6: NUL not counted"                  '[ "$(tr -d '"'"'\000'"'"' < "$W/cur" |
 m "r6: the time not read back"           '    && [ "$(date -d "$at" -Iseconds 2>/dev/null)" = "$at" ] || die 3' '    || die 3'
 # (the shape check alone, unanchored or gone, is equivalent while the read-back stands: a value that reads back equal to
 # date -d ... -Iseconds has that shape; the read-back alone is "the time not read back" above)
+# Flow 96130328 (Sen 2027-01-02 02:14): a names scan that did not run is a 3, never a note and a write
+m "96130328: no scrub-check writes"      '[ -f "$sc" ] || die 3 "no scrub-check on this host' '[ -f "$sc" ] || return 0; : die 3 "no scrub-check on this host'
+m "96130328: no deny-list writes"        '       die 3 "no private deny-list on this host' '       return 0; die 3 "no private deny-list on this host'
+m "96130328: the share clone not looked" '[ -f "$sc" ] || sc="$HOME/.local/share/fax-console/scripts/scrub-check.sh"' ':'
 echo "perturb-friction-row: $red red, $notred still green, $na not applied"; [ "$notred" -eq 0 ] && [ "$na" -eq 0 ]
