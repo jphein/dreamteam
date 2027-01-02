@@ -81,7 +81,7 @@ comments() {
   local out='[]' id assoc body
   while [ $# -ge 3 ]; do
     id=$1 assoc=$2 body=$3; shift 3
-    out=$(jq --argjson id "$id" --arg a "$assoc" --arg b "$body" '. + [{id: $id, author_association: $a, body: $b}]' <<<"$out")
+    out=$(jq --argjson id "$id" --arg a "$assoc" --arg b "$body" --arg at "${AT-2026-12-30T12:00:00Z}" '. + [{id: $id, author_association: $a, body: $b, created_at: $at}]' <<<"$out")
   done
   printf '%s' "$out" > "$T/gh/comments.json"
 }
@@ -245,6 +245,61 @@ rule "$GOOD"$'\n<!-- a marker -->\nüber: a note · “quoted” … 模型\nп�
 ok "a raw block with harmless non-ASCII text and an HTML comment that declares nothing still signs (rc $rc)" '[ "$rc" = 0 ] && [ -e "$T/gh/posted.md" ]'
 reset; comments 7300000005 OWNER "$(roundlog 3 "$HEAD" 'VERDICT: MERGE')"$'\n<!-- a marker -->\nüber: “quoted” …'; rc=$(run_ls o/r#7 --mail lane@host)
 ok "a stamp on such a raw block still signs (rc $rc)" '[ "$rc" = 0 ] && [ -e "$T/gh/posted.md" ]'
+
+# ---- a ruling on an Oracle read (realmwatch Flow e50afc6a): the one line lanes post while Azure is off, as the gate reads it
+OL="oracle: CHANGES · opus · rounds 2 · $VSHA"
+for m in opus claude-opus-5-6; do for v in CHANGES MERGE MERGE-WITH-ROWS MERGE-AFTER-NITS MERGE-AFTER-FIXES DO-NOT-MERGE; do
+  rule "**oracle: $v · $m · rounds 2 · $VSHA**"$'\n\n1. LOW: a test gap'; RTOK=$(sed -n 's/^lead-ruling: v1 //p' "$T/gh/posted.md" 2>/dev/null)
+  ok "THE RED: a ruling on an Oracle read by $m that says $v signs its own fields (rc $rc)" \
+    '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 $v $m 2 $VSHA" "$RTOK" && ! grep -q "raw block" "$T/err"'
+done; done
+rule "$OL" NONE; ok "an Oracle read by an untrusted author is refused (rc $rc)" 'refused "not a trusted comment"'
+for l in "oracle: CHANGES · sonnet · rounds 2 · $VSHA" "oracle: CHANGES · opus · rounds 2 · ${VSHA:0:12}" "oracle: HOLD · opus · rounds 2 · $VSHA" \
+         "oracle: changes · opus · rounds 2 · $VSHA" "$OL (delta read)" "> $OL" "see $OL"; do
+  rule "$l"; ok "an Oracle line the gate does not read is refused: '${l:0:46}' (rc $rc)" 'refused "comment 7300000005"'
+done
+rule "$OL"$'\n'"oracle: MERGE · opus · rounds 3 · $VSHA"; ok "a comment with two Oracle lines is refused (rc $rc)" 'refused "2 canonical"'
+rule "$OL"$'\n'"$LINE"; ok "a comment with an Oracle line and an xreview line is refused (rc $rc)" 'refused "2 canonical"'
+rule "$OL"$'\n'"xreview: DO-NOT-MERGE · $MODEL · round three · $VSHA"; ok "an Oracle line beside a malformed xreview line is refused, not read past it (rc $rc)" 'refused "canonical"'
+# the Oracle line, too, is signed only as a reader and the gate both see it (review r1 on dt#885)
+OL2="oracle: DO-NOT-MERGE · opus · rounds 3 · $VSHA"
+for c in "led by a zero-width space|$Z$OL2" "with one inside its first word|o${Z}${OL2#o}" "in an HTML comment|<!-- $OL2 -->" \
+         "in an HTML comment of three lines|<!--"$'\n'"$OL2"$'\n'"-->" "with a Cyrillic first letter|"$'\u043e'"${OL2#o}" \
+         "with a Cyrillic letter in its outcome|${OL2/NOT-ME/$'NOT-M\u0415'}" "with a fullwidth colon|${OL2/:/$'\uff1a'}" \
+         "with bullets for its dots|${OL2//·/•}" "that says CHANGES with bullets|${OL//·/•}" "that says MERGE-WITH-ROWS with bullets|oracle: MERGE-WITH-ROWS • opus • rounds 3 • $VSHA" \
+         "that says MERGE-AFTER-NITS with commas|oracle: MERGE-AFTER-NITS, opus, rounds 3, $VSHA" "in a list|- $OL2" "in a heading|## $OL2" "in bold HTML|<b>$OL2</b>" "after other words|see $OL2" \
+         "indented like code|    $OL2" "after a U+2028|"$'notes\u2028'"$OL2" "that says HOLD|${OL2/DO-NOT-MERGE/HOLD}" "in small letters|${OL2/DO-NOT-MERGE/changes}" \
+         "with a short sha|${OL2:0:50}" "by another model|${OL2/opus/sonnet}" "with words after it|$OL2 (delta read)"; do
+  rule "$OL"$'\n\n'"${c#*|}"; ok "an Oracle line beside another one ${c%%|*} is refused (rc $rc)" 'refused "Oracle"'
+done
+for c in "in a fence|"$'```\n'"$OL"$'\n```' "in a fence that never ends|"$'~~~\n'"$OL" "in an HTML comment of three lines|<!--"$'\n'"$OL"$'\n-->' \
+         "in an HTML comment that never ends|<!--"$'\n'"$OL" "in a pre block|<pre>"$'\n'"$OL"$'\n</pre>' "indented like code|    $OL"; do
+  rule "${c#*|}"; ok "an Oracle line only ${c%%|*} is refused: the gate does not read it (rc $rc)" 'refused .'
+done
+for c in "another one in a fence|"$'```\n'"$OL2"$'\n```' "another one in a tilde fence that holds backticks|"$'~~~\n```\n'"$OL2"$'\n~~~' "another one in a quotation|> $OL2" \
+         "prose about an oracle|The oracle said no. Oracle: see below"$'\nпример: слово\n<!-- a marker -->'; do
+  rule "$OL"$'\n\n'"${c#*|}"; ok "an Oracle line beside ${c%%|*} still signs its own fields (rc $rc)" \
+    '[ "$rc" = 0 ] && verify lead-ruling "lead-ruling v1 o/r#7 7300000005 CHANGES opus 2 $VSHA" "$(sed -n "s/^lead-ruling: v1 //p" "$T/gh/posted.md")"'
+done
+for c in "2026-12-27T17:26:59Z:refused" "2026-12-27T17:27:00Z:signed" "2027-03-01T07:59:59Z:signed" "2027-03-01T08:00:00Z:refused" ":refused"; do
+  AT="${c%:*}" rule "$OL"; if [ "${c##*:}" = signed ]; then ok "an Oracle line posted at ${c%:*} is signed: Azure is off (rc $rc)" '[ "$rc" = 0 ]'
+  else ok "an Oracle line posted at '${c%:*}' is refused: the gate does not count it (rc $rc)" 'refused "2026-12-27T17:27:00Z"'; fi
+done
+AT=2027-04-01T00:00:00Z rule "$LINE"; ok "an xreview line has no such dates (rc $rc)" '[ "$rc" = 0 ]'
+
+# The gate's Oracle dates and line, as realmwatch plugins/system-updates/fleetwatch_infra_prs.py has them (ORACLE_FROM,
+# ORACLE_UNTIL, _ORACLE). The signer holds a copy, and a ruling signed by another rule never counts at the gate. To change one:
+# change the gate, the signer and this row together, then regenerate realmwatch's fixture (fixtures/lead_stamp_oracle_rulings.json).
+# The one intended difference: the signer takes at most 3 leading spaces, because more is a code block to a reader.
+cat > "$T/gate-oracle" <<'GATE'
+2026-12-27T17:27:00Z
+2027-03-01T08:00:00Z
+^\s*(?i:oracle):\s*(DO-NOT-MERGE|CHANGES|MERGE-AFTER-FIXES|MERGE-AFTER-NITS|MERGE-WITH-ROWS|MERGE)\s*[·|]\s*((?:claude-)?opus[-\w.]*)\s*[·|]\s*rounds?\s*(\d+)\s*[·|]\s*([0-9a-f]{40})\s*$
+GATE
+python3 -I -B -c 'import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("ls", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ls", ld)); ld.exec_module(m)
+print(m.ORACLE_FROM, m.ORACLE_UNTIL, m.ORACLE.pattern.replace("^ {0,3}", r"^\s*", 1), sep="\n")' "$LS" > "$T/signer-oracle" 2>&1
+ok "the signer's Oracle dates and line are the gate's" 'cmp -s "$T/gate-oracle" "$T/signer-oracle"'
 
 # ---- --am-i-lead
 FAKE_PANE=lanes:0.0

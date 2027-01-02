@@ -50,7 +50,9 @@ what a reader of the comment sees: hidden or look-alike characters or an HTML co
 comments are read twice, before signing and again just before posting; any difference refuses. For a ruling: a
 verdict comment that is not a trusted comment on this PR with one canonical verdict line, or, when it has no such line,
 with a round header and exactly one model and one verdict declaration (the raw block, read as for a stamp, any outcome;
-Flow a10cc09a); or a text whose first line is not "Lead ruling (Sen" or that does not cite that comment id. The gate
+Flow a10cc09a). While Azure is off an Oracle line, "oracle: <OUTCOME> · opus · rounds N · <40-hex sha>", counts as that
+one line (realmwatch Flow e50afc6a), read as the gate reads it; one that only a reader or only the gate would see refuses. Also
+refused: a text whose first line is not "Lead ruling (Sen" or that does not cite that comment id. The gate
 reads only the canonical line: after a ruling on a raw block, add the line this prints to the cited comment. It holds
 the same fields, so the ruling's signature stays valid.
 
@@ -126,6 +128,17 @@ OUTCOME = r"(DO-NOT-MERGE|MERGE-AFTER-FIXES|MERGE|NO-GO|GO|BLOCK|APPROVED?|CLEAN
 CANONICAL = re.compile(r"^\s*(?i:x-?review):\s*" + OUTCOME + r"\s*[·|]\s*"
                        r"(" + MODEL_NAME + r")\s*[·|]\s*"
                        r"(?i:rounds?)\s*(\d+)\s*[·|]\s*([0-9a-fA-F]{7,40})\s*$")
+# the gate's Oracle line (fleetwatch_infra_prs._ORACLE): another lane's Opus read, a verdict a ruling may cite while Azure is
+# off. The gate takes one only from its own dates, copied here. A line in a fence, a quotation, an indented block, <pre> or an
+# HTML comment is not one, there or here (review r1 on dt#885).
+ORACLE_FROM, ORACLE_UNTIL = "2026-12-27T17:27:00Z", "2027-03-01T08:00:00Z"
+ORACLE = re.compile(r"^ {0,3}(?i:oracle):\s*(DO-NOT-MERGE|CHANGES|MERGE-AFTER-FIXES|MERGE-AFTER-NITS|MERGE-WITH-ROWS|MERGE)\s*[·|]\s*"
+                    r"((?:claude-)?opus[-\w.]*)\s*[·|]\s*rounds?\s*(\d+)\s*[·|]\s*([0-9a-f]{40})\s*$")
+# a line a reader takes for one, in any place, case, outcome, model or sha: one the strict form above misses refuses
+ORACLE_CANDIDATE = re.compile(r"(?i:oracle)\s*:\s*(?:[^\W\d_]|-)+\s*[·|]|^(?i:oracle)\s*:\s*(?i:" + OUTCOME[1:-1] +
+                              r"|CHANGES|MERGE-AFTER-NITS|MERGE-WITH-ROWS)(?![A-Za-z-])")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+UNRENDERED = re.compile(r"<!--.*?(?:-->|\Z)|<pre\b.*?(?:</pre\s*>|\Z)", re.DOTALL | re.IGNORECASE)
 # a line that tries to be canonical (the gate's _CANONICAL_CANDIDATE): beside a raw block, one the strict form rejects refuses
 CANDIDATE = re.compile(r"(?i:x-?review)\s*:\s*(?i:" + OUTCOME[1:-1] + r")(?![A-Za-z-])")
 # one whose outcome is spelled with a letter that is not ASCII: neither pattern above sees it, a reader does
@@ -388,6 +401,38 @@ def _lookalike(line: str, words: tuple[str, ...]) -> bool:
         len(head) == len(w) and all(a == b or not a.isascii() for a, b in zip(head, w)) for w in words)
 
 
+def _outside(text: str) -> list[str]:
+    """TEXT's lines, ends kept, that are in no code fence and no quotation: the gate's reading (fleetwatch_infra_prs._lines)."""
+    out, fence = [], ""
+    for line in text.splitlines(keepends=True):
+        if f := FENCE.match(line):
+            d = f.group(1)
+            if not fence:
+                fence = d
+            elif d[0] == fence[0] and len(d) >= len(fence) and not line.strip()[len(d):].strip():
+                fence = ""
+        elif not fence and not line.lstrip().startswith(">"):
+            out.append(line)
+    return out
+
+
+def oracle_lines(v: dict, what: str) -> list[re.Match]:
+    """The Oracle lines the gate reads in comment V. One that a reader sees and the gate does not, or the other way round,
+    refuses, and so does one posted outside the gate's dates: a ruling on it would never count."""
+    body = v.get("body") or ""
+    lines = [re.sub("[*`]", "", x).rstrip() for x in _outside(UNRENDERED.sub("", body))]
+    found = [m for x in lines if (m := ORACLE.match(x))]
+    seen = _agreed(_views("".join(_outside(body))),
+                   lambda w: [(m := ORACLE.match(x)) and m.groups() for x in w if ORACLE_CANDIDATE.search(x)],
+                   lambda x: _lookalike(x, ("oracle",)) and re.search(r":\s*[\w-]+\s*[·|]", x), what, "Oracle")
+    if seen != [m.groups() for m in found]:
+        raise Refused(f"{what}: its Oracle lines are not all in the form the gate reads, 'oracle: <OUTCOME> · opus · rounds N · "
+                      "<40-hex sha>' alone on a line of plain text: nothing signed")
+    if found and not ORACLE_FROM <= (v.get("created_at") or "") < ORACLE_UNTIL:
+        raise Refused(f"{what} was posted outside the dates the gate counts an Oracle line, {ORACLE_FROM} to {ORACLE_UNTIL}")
+    return found
+
+
 def _agreed(views: list[list[str]], read, is_odd, what: str, kind: str) -> list:
     """What READ finds in the lines, the same in every reading; a difference, or a line IS_ODD names, refuses."""
     first = read(views[0])
@@ -557,12 +602,15 @@ def verdict_fields(cs: list[dict], verdict_id: str, target: str) -> tuple[str, s
             lambda x: ODD_CANDIDATE.search(x) or _lookalike(x, ("xreview", "x-review")), f"comment {verdict_id}", "canonical")
     plain = views[0]
     found = [m for x in plain if (m := CANONICAL.match(x))]
-    if not found and not any(CANDIDATE.search(x) for x in plain):
+    broken = not found and any(CANDIDATE.search(x) for x in plain)
+    found += oracle_lines(v, f"comment {verdict_id}")
+    if not found and not broken:
         return (*raw_fields(v.get("body") or "", f"comment {verdict_id}"), True)
-    if len(found) != 1:
+    if len(found) != 1 or broken:
         # exactly one: the gate rebuilds the message from that line, so two would leave which one was ruled on open
         raise Refused(f"comment {verdict_id} carries {len(found)} canonical 'xreview: <OUTCOME> · <model> · rounds N · "
-                      "<sha>' lines, not one")
+                      "<sha>' or 'oracle: …' lines"
+                      + (" and a malformed xreview line" if broken else ", not one"))
     return found[0].group(1), found[0].group(2), int(found[0].group(3)), found[0].group(4), False
 
 
