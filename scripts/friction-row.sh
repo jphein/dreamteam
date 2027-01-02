@@ -49,13 +49,15 @@
 #   3, nothing sent either way; without gitleaks a note says the redactor alone checked it.
 # The private deny-list (Flow 96f3a497, 2026-12-27: a row naming a lane reached this public ledger, the tool never
 #   scrubbed): a new row's text (the Lane cell left out: it names the filer by design) and a --closed reason go through
-#   scrub-check --message --require-deny (fax-console's, DREAMTEAM_FRICTION_SCRUB overrides) before any call. A
+#   scrub-check --message --require-deny (fax-console's: ~/Projects/fax-console, else a clone at
+#   ~/.local/share/fax-console; DREAMTEAM_FRICTION_SCRUB overrides) before any call. A
 #   deny-list hit (a lane, host or account name) refuses (22), the rule named, never the value, unless
 #   --lane-names-ok '<reason>' is given with a row from three arguments: the row is written with "; lane names ok:
 #   <reason>" in its what-happened cell (the row only: the commit message is refused all the same). A finding of the
-#   generic rules alone is a note. Where the private deny-list is not (no scrub-check, or none with its list), gitleaks
-#   scans the text instead and says lane and host names were NOT checked; with neither it is 3, the hosts that have
-#   one named from a private file (~/.config/dreamteam/scanner-hosts); a broken list or a scanner that fails is 3. A --dated mark is not scanned: its owner
+#   generic rules alone is a note. Where the private deny-list is not (no scrub-check, or none with its list), the
+#   names scan did not run, and that is 3, never a note and a write (Flow 96130328, Sen 2027-01-02: an instrument
+#   zero; gitleaks no longer stands in, it scans secrets, never names), the hosts that have one named from a private
+#   file (~/.config/dreamteam/scanner-hosts); a broken list or a scanner that fails is 3. A --dated mark is not scanned: its owner
 #   is a lane name by design. The commit message names no lane in any mode (the filer is in the Lane cell, a --dated
 #   owner on its mark) and goes through the same scrub-check before any write (Sen 2026-12-27 08:1x).
 # --shipped (Sen 2026-12-17: "tooling fixes shipped" must be countable): <row> is the commit that added the row (a sha;
@@ -524,35 +526,25 @@ scanner_hosts() {  # the hosts that have a scanner, from a PRIVATE file (this re
   h=$(grep -E '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' -- "$f" | head -n 12 | tr '\n' ' ')
   [ -z "$h" ] || printf ' (hosts that have one: %s)' "${h% }"
 }
-gl_scan() {  # $1 a file, $2 what it is: gitleaks over it when the private deny-list is not here. 1 = no gitleaks
-  local g="${DREAMTEAM_FRICTION_GITLEAKS-$(command -v gitleaks 2>/dev/null)}" grc
-  [ -n "$g" ] && [ -x "$g" ] || return 1
-  rm -rf -- "$W/gscan"; mkdir "$W/gscan" && cp -- "$1" "$W/gscan/text.txt" || die 3 "scratch copy failed"
-  "$g" dir --no-banner --log-level error --redact --ignore-gitleaks-allow --exit-code 42 -i "$W/gscan" "$W/gscan/text.txt" >/dev/null 2>&1; grc=$?
-  [ "$grc" -ne 42 ] || die 22 "gitleaks flags ${2:-the row}: a secret is in it; take it out: nothing sent"
-  [ "$grc" -eq 0 ] || die 3 "gitleaks could not scan ${2:-the row} (exit $grc): nothing sent"
-  return 0
-}
 scrub_check() {  # $1 a file of what is written, $2 what it is (for the refusal), $3 "strict": a deny-list hit refuses even
   # with --lane-names-ok (the commit message). The Lane cell is left out (it names the filer by design). The PRIVATE
   # deny-list (lane, host and account names) through scrub-check --require-deny (Flow 96f3a497); its output names the
-  # rule and never the value. A scanner that is missing or fails REFUSES (smol's review of #798, Sen 12-27 16:10):
-  #   exit 0 clean · exit 1 with a finding line (": [rule]") a finding · exit 2 saying the private deny-list is NOT FOUND:
-  #   gitleaks scans it instead (secrets only: the note says names were NOT checked), and without gitleaks it is 3 · no
-  #   scrub-check on the host: the same · a list that is there but broken (no entries, a bad regex), any other exit, or
-  #   exit 1 with no finding line (a traceback): 3, never a gitleaks fallback (Sen 12-27 16:20). Nothing is sent then.
+  # rule and never the value. A scanner that is missing or fails REFUSES (smol's review of #798, Sen 12-27 16:10), and a
+  # names scan that did not run is never a pass (Flow 96130328, Sen 2027-01-02 02:14: an instrument zero; gitleaks no longer
+  # stands in, it scans secrets, never names): exit 0 clean · exit 1 with a finding line (": [rule]") a finding · exit 2
+  # saying the private deny-list is NOT FOUND, or no scrub-check on the host: 3, the hosts that have one named · a list
+  # that is there but broken (no entries, a bad regex), any other exit, or exit 1 with no finding line (a traceback): 3.
+  # Nothing is sent then. The scanner is fax-console's, at ~/Projects/fax-console (a synced host) or else a clone at
+  # ~/.local/share/fax-console (a host whose ~/Projects does not carry it); DREAMTEAM_FRICTION_SCRUB overrides both.
   # The scan reads the text as written plus, when it holds any, a copy with its \xNN escapes as spaces: the command
   # encoder writes a control byte as \xNN, and its last letter glued to a name would hide it from a \b<name>\b rule.
-  local sc="${DREAMTEAM_FRICTION_SCRUB:-$HOME/Projects/fax-console/scripts/scrub-check.sh}" r rules dl
+  local sc="${DREAMTEAM_FRICTION_SCRUB:-}" r rules dl
+  if [ -z "$sc" ]; then sc="$HOME/Projects/fax-console/scripts/scrub-check.sh"; [ -f "$sc" ] || sc="$HOME/.local/share/fax-console/scripts/scrub-check.sh"; fi
   # \xNN, a typed escape (\n, \t, \e, \033) and a colour sequence after it ([1m, [01;32m), and a URL's %NN all become a
   # space (the reviewer's round 2 on #798): the last letter or digit of any of them glued to a name hides it from \b
   sed -E 's/\\(x[0-9A-Fa-f]{2}|0?[0-7]{1,3}|[a-zA-Z])(\[[0-9;?]*[A-Za-z])?/ /g; s/%[0-9A-Fa-f]{2}/ /g' -- "$1" > "$W/scan.dex" || die 3 "scratch copy failed"
   if cmp -s -- "$1" "$W/scan.dex"; then cp -- "$1" "$W/scan.in"; else cat -- "$1" "$W/scan.dex" > "$W/scan.in"; fi || die 3 "scratch copy failed"
-  if [ ! -f "$sc" ]; then
-    gl_scan "$W/scan.in" "${2:-}" || die 3 "no scanner on this host for ${2:-the row}: neither the private scrub-check nor gitleaks; file it from a host that has one$(scanner_hosts): nothing sent"
-    echo "friction-row: note: no scrub-check on this host: gitleaks alone scanned ${2:-the row} (secrets only): lane and host names were NOT checked" >&2
-    return 0
-  fi
+  [ -f "$sc" ] || die 3 "no scrub-check on this host: ${2:-the row} cannot be checked for lane and host names (a scan that did not run is not a pass); file it from a host that has one$(scanner_hosts): nothing sent"
   bash "$sc" --message "$W/scan.in" --require-deny > "$W/scrub.out" 2>&1; r=$?
   case "$r" in
     0) ;;
@@ -570,8 +562,7 @@ scrub_check() {  # $1 a file of what is written, $2 what it is (for the refusal)
        # "not found" from a scanner that tests isfile: a dangling link or a directory there is a broken list, not an absent one
        dl="${FAX_CONSOLE_SCRUB_DENY:-$HOME/.config/fax-console/scrub-deny.txt}"
        if [ -e "$dl" ] || [ -L "$dl" ]; then die 3 "the private deny-list is there but is not a readable file (a dangling link or a directory): nothing sent"; fi
-       gl_scan "$W/scan.in" "${2:-}" || die 3 "no private deny-list here and no gitleaks on PATH to scan ${2:-the row}; file it from a host that has one$(scanner_hosts): nothing sent"
-       echo "friction-row: note: no private deny-list here: gitleaks alone scanned ${2:-the row} (secrets only): lane and host names were NOT checked" >&2 ;;
+       die 3 "no private deny-list on this host: ${2:-the row} cannot be checked for lane and host names (a scan that did not run is not a pass); file it from a host that has one$(scanner_hosts): nothing sent" ;;
     *) die 3 "scrub-check could not run on ${2:-the row} (exit $r): nothing sent" ;;
   esac
 }

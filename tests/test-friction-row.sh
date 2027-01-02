@@ -1003,6 +1003,14 @@ base; STUB_SCRUB_RC=2 NOGLX="$T/none" run "the tool" "it misfired again" "open";
 { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'no private deny-list on this host' "$T/err"; } && ok "19 no deny-list here: refused (3) before any call" || bad "19 rc2 nogl: rc=$rc err=[$(cat "$T/err")]"
 base; SCRUB="$T/none" NOGLX="$T/none" run "the tool" "it misfired again" "open"; rc=$?
 { [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && [ ! -e "$T/fx/calls" ] && grep -q 'no scrub-check on this host' "$T/err"; } && ok "19 no scrub-check on this host: refused (3) before any call" || bad "19 none: rc=$rc err=[$(cat "$T/err")]"
+# with no override the scanner is looked for at ~/Projects/fax-console, then at a clone in ~/.local/share/fax-console
+# (a host whose ~/Projects does not carry fax-console): neither is a 3; the clone is found and scans the row
+base; SCRUB="" run "the tool" "it misfired again" "open"; rc=$?
+{ [ "$rc" = 3 ] && [ "$(puts)" = 0 ] && grep -q 'no scrub-check on this host' "$T/err"; } && ok "19 no override, neither default path: refused (3)" || bad "19 no paths: rc=$rc err=[$(cat "$T/err")]"
+mkdir -p "$T/home/.local/share/fax-console/scripts"; cp "$T/bin/scrub-check" "$T/home/.local/share/fax-console/scripts/scrub-check.sh"
+base; rm -f "$T/fx/scrub.saw"; SCRUB="" run "the tool" "it misfired again" "open"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(puts)" = 1 ] && [ -s "$T/fx/scrub.saw" ]; } && ok "19 no override: the ~/.local/share/fax-console clone scans the row" || bad "19 share clone: rc=$rc err=[$(cat "$T/err")]"
+rm -rf "$T/home/.local/share/fax-console"
 mkdir -p "$T/home/.config/dreamteam"; printf '%s\n' hosta hostb > "$T/home/.config/dreamteam/scanner-hosts"
 base; SCRUB="$T/none" NOGLX="$T/none" run "the tool" "it misfired again" "open"; rc=$?
 { [ "$rc" = 3 ] && grep -q 'hosta hostb' "$T/err"; } && ok "19 …the refusal names the hosts that have a scanner (from a private list, never this public file)" || bad "19 hosts named: rc=$rc err=[$(cat "$T/err")]"
